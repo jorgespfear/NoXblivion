@@ -13,6 +13,7 @@
 *.gcda
 *.dksh
 work/
+/SD_NoXblivion/
 disco1/
 hdd/
 ppc_out*/

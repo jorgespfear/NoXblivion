@@ -55,6 +55,7 @@ grep -h -B1 '__builtin_debugtrap' ppc_out/ppc_recomp.*.cpp | grep '^ *//' | sed 
 echo "   instrucciones sin traducir: $(grep -c Unrecognized recomp.log || true)"
 echo "   errores de tablas de saltos: $(grep -c 'jump outside' recomp.log || true)"
 
+if [ "${SOLO_SWITCH:-0}" = 1 ]; then echo "   (SOLO_SWITCH=1: no se compila la version de PC)"; exit 0; fi   # 29GX: el instalador solo necesita el codigo generado
 echo "== 3/4  Compilación ($JOBS procesos)"
 mkdir -p obj
 INC="-I$HERE/runtime -Ippc_out -I$R/XenonUtils -I$R/thirdparty/simde"

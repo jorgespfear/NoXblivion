@@ -8,7 +8,7 @@
 set -euo pipefail
 WORK=$(readlink -f "${1:-./work}"); HERE=$(cd "$(dirname "$0")/.." && pwd)
 L=$HOME/local/root
-export PATH=$L/usr/bin:$PATH PYTHONPATH=$L/usr/lib/python3/dist-packages BISON_PKGDATADIR=$L/usr/share/bison M4=$L/usr/bin/m4 LD_LIBRARY_PATH=$L/usr/lib/x86_64-linux-gnu
+[ -d "$L/usr/bin" ] && export PATH=$L/usr/bin:$PATH PYTHONPATH=$L/usr/lib/python3/dist-packages BISON_PKGDATADIR=$L/usr/share/bison M4=$L/usr/bin/m4 LD_LIBRARY_PATH=$L/usr/lib/x86_64-linux-gnu
 U=$WORK/uam; COMMIT=5a5afc2
 [ -d $U ] || git clone -q https://github.com/devkitPro/uam.git $U
 cd $U && git checkout -q -- . && git checkout -q $COMMIT && git apply $HERE/patches/uam-dksh-memoria.patch

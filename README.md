@@ -78,7 +78,33 @@ SD:/
 
 Launch it from the Homebrew Menu opened by **holding R while starting any game** (not from the Album: too little memory). In the settings window, **Y** saves and **+** plays.
 
-## Building
+## Installing (the easy way)
+
+The installer contains nothing from the game: it takes **your** `default.xex`, checks that it is the supported version, installs the tools it needs (asking first), builds the port and leaves a folder ready to copy to the SD card.
+
+**Windows 10/11**
+1. Once only: open PowerShell as administrator, run the command below, restart and open *Ubuntu* once to create your user.
+
+```powershell
+wsl --install -d Ubuntu
+```
+
+2. Download this project ([Code → Download ZIP](https://github.com/jorgespfear/NoXblivion/archive/refs/heads/main.zip)) and unzip it.
+3. Drag your `default.xex` (or the folder of the extracted disc) onto **`NoXblivion-Installer.bat`**.
+4. Copy the contents of `SD_NoXblivion` to the root of the SD card.
+
+**Linux** (Debian/Ubuntu; on other systems install the tools yourself first)
+
+```bash
+./install.sh /path/to/disc/default.xex
+```
+
+- About 15 minutes on a 12-thread laptop, 4 GB of free disk and Internet for the first run. Later runs only redo what changed.
+- If `data` and `Data2` are next to `default.xex`, it offers to copy them too. `--help` lists the options.
+- Your saves, `config.txt` and settings on the SD card are not overwritten when updating.
+- Tested on Ubuntu 26.04 under WSL with the tools already installed; automatic installation of the tools on a clean system is untested.
+
+## Building by hand
 
 Linux or WSL with `git`, `cmake`, `ninja`, `clang` (15+), `python3` and devkitPro (`switch-dev switch-mesa switch-sdl2 switch-ffmpeg deko3d`):
 
@@ -119,8 +145,9 @@ The result is `work/switch/oblivion.nro`. `build_uam_switch.sh` also needs `meso
 | --- | --- |
 | [`runtime/`](runtime) | System layer, graphics, audio and Switch platform |
 | [`tools/`](tools) | Scripts to translate, build and measure |
-| [`config/`](config) | Addresses and jump tables XenonRecomp needs |
+| [`config/`](config) | Addresses and jump tables XenonRecomp needs, and the profile (execution counters, no game code) |
 | [`patches/`](patches) | XenonRecomp and uam patches |
+| [`install.sh`](install.sh), [`NoXblivion-Installer.bat`](NoXblivion-Installer.bat) | Installer |
 | [`sd/`](sd) | Sample `config.txt` |
 | [`switch/icono/`](switch/icono) | Original project icon |
 | [`docs/`](docs) | deko3d engine notes (Spanish) |
@@ -219,7 +246,33 @@ SD:/
 3. Entra en *NoXblivion*. En la ventana de configuración, **Y** guarda y **+** juega.
 4. La primera vez que aparece algo nuevo en pantalla se compilan sus shaders; puede haber parones que luego desaparecen.
 
-## Cómo generarlo
+## Instalación (la forma fácil)
+
+El instalador no lleva nada del juego: usa **tu** `default.xex`, comprueba que es la versión admitida, instala los programas que falten (preguntando antes), genera el port y deja una carpeta lista para copiar a la SD.
+
+**Windows 10/11**
+1. Solo la primera vez: abre PowerShell como administrador, ejecuta esta orden, reinicia y abre *Ubuntu* una vez para crear tu usuario.
+
+```powershell
+wsl --install -d Ubuntu
+```
+
+2. Descarga este proyecto ([Code → Download ZIP](https://github.com/jorgespfear/NoXblivion/archive/refs/heads/main.zip)) y descomprímelo.
+3. Arrastra tu `default.xex` (o la carpeta del disco extraído) sobre **`NoXblivion-Installer.bat`**.
+4. Copia el contenido de `SD_NoXblivion` a la raíz de la SD.
+
+**Linux** (Debian/Ubuntu; en otros sistemas instala antes los programas)
+
+```bash
+./install.sh /ruta/al/disco/default.xex
+```
+
+- Unos 15 minutos en un portátil de 12 hilos, 4 GB libres e Internet la primera vez. Después solo rehace lo que cambie.
+- Si `data` y `Data2` están junto a `default.xex`, ofrece copiarlas también. `--help` muestra las opciones.
+- Al actualizar no se pisan tus partidas, `config.txt` ni tus ajustes de la SD.
+- Probado en Ubuntu 26.04 con WSL y los programas ya instalados; la instalación automática de los programas en un sistema limpio está sin probar.
+
+## Generarlo a mano
 
 En Linux o WSL (Ubuntu). Hace falta `git`, `cmake`, `ninja`, `clang` (15 o más), `python3` y [devkitPro](https://devkitpro.org/wiki/Getting_Started) con estos paquetes:
 
@@ -270,8 +323,9 @@ bash tools/build_switch.sh work
 | --- | --- |
 | [`runtime/`](runtime) | Capa de sistema, gráficos, sonido y plataforma Switch |
 | [`tools/`](tools) | Scripts para traducir, compilar y medir |
-| [`config/`](config) | Direcciones y tablas de saltos que necesita XenonRecomp |
+| [`config/`](config) | Direcciones y tablas de saltos que necesita XenonRecomp, y el perfil (contadores de ejecución, sin código del juego) |
 | [`patches/`](patches) | Parches de XenonRecomp y de uam |
+| [`install.sh`](install.sh), [`NoXblivion-Installer.bat`](NoXblivion-Installer.bat) | Instalador |
 | [`sd/`](sd) | `config.txt` de ejemplo |
 | [`switch/icono/`](switch/icono) | Icono original del proyecto |
 | [`docs/`](docs) | Notas del motor deko3d |
