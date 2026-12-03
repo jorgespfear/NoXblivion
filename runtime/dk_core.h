@@ -1,0 +1,34 @@
+// Nucleo deko3d (API propia de la GPU de la Switch): dispositivo, cola, memoria, ordenes y pantalla. Ver docs/deko3d_plan.md.
+// Lo usan dk_core.cpp (fotogramas desde memoria) y dkgl.cpp (las funciones de OpenGL del motor, hechas con deko3d).
+// Todo desde el hilo de la GPU (deko3d no es seguro con varios hilos sobre el mismo buffer de ordenes).
+#pragma once
+#ifdef __SWITCH__
+#include <cstdint>
+#include <deko3d.hpp>
+
+namespace dkc
+{
+bool Enabled();                                              // OBLIVION_RENDER=deko3d
+bool Init();                                                 // se llama sola la primera vez; false si deko3d no arranca
+bool ShowPixels(const uint32_t* argb, uint32_t w, uint32_t h);   // fotograma en memoria (ARGB8888, fila 0 arriba) a la pantalla
+
+// ---- servicios para dkgl ----
+dk::Device Dev();
+dk::CmdBuf Cmd();                                            // buffer de ordenes en grabacion (se amplia solo)
+uint64_t SubNo();                                            // numero del envio en grabacion
+uint64_t Submit();                                           // envia lo grabado; devuelve su numero
+bool WaitSub(uint64_t n, int64_t timeoutNs = -1);            // espera a que la GPU termine el envio n (lo envia si hace falta)
+bool SubDone(uint64_t n);                                    // ya terminado (sin esperar)
+// memoria transitoria (CPU escribe, GPU lee) valida hasta que la GPU termine el envio en curso
+bool Transient(uint32_t size, uint32_t align, uint8_t*& cpu, DkGpuAddr& gpu);
+// bloque propio (texturas, buferes persistentes, shaders); DestroyLater lo libera cuando la GPU ya no lo use
+dk::MemBlock MakeBlock(uint32_t size, uint32_t flags);
+void DestroyLater(dk::MemBlock b);
+// pantalla
+int AcquireFb(dk::Image*& img);                              // imagen de la pantalla del fotograma actual (la pide una vez)
+void SubmitBeforeAcquire();                                  // 29GW: envia lo dibujado y luego pide la imagen de la pantalla
+void Present();                                              // envia y presenta lo dibujado en ella
+constexpr uint32_t kFbW = 1280, kFbH = 720;
+extern double g_msPres, g_msAcq, g_msFenceRing, g_msFenceOther, g_msRead;   // 29EG: esperas medidas (las suma dkgl)
+}
+#endif

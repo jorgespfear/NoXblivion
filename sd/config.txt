@@ -1,0 +1,7 @@
+# NoXblivion: copiar en sdmc:/oblivion/config.txt
+# Motor deko3d, resolucion dinamica (minimo 50 %), sin perfilador.
+# Las opciones de calidad se eligen en la ventana que sale al abrir el juego.
+OBLIVION_RENDER=deko3d
+OBLIVION_ESCALA=din
+OBLIVION_ESCALA_MIN=50
+OBLIVION_PERFIL=0

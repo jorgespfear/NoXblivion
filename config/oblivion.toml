@@ -1,0 +1,3914 @@
+[main]
+file_path = "default.xex"
+out_directory_path = "ppc_out"
+switch_table_file_path = "switch_tables_fixed.toml"
+restgprlr_14_address = 0x828CE500
+savegprlr_14_address = 0x828CE4B0
+
+[[main.functions]]
+address = 0x8211E320
+size = 0x7C
+
+[[main.functions]]
+address = 0x82120118
+size = 0x1A4
+
+[[main.functions]]
+address = 0x821202C0
+size = 0x134
+
+[[main.functions]]
+address = 0x82120F90
+size = 0x17C
+
+[[main.functions]]
+address = 0x82121968
+size = 0x7C
+
+[[main.functions]]
+address = 0x821314A8
+size = 0x84
+
+[[main.functions]]
+address = 0x82131530
+size = 0x70
+
+[[main.functions]]
+address = 0x82132840
+size = 0x80
+
+[[main.functions]]
+address = 0x82132968
+size = 0xEC
+
+[[main.functions]]
+address = 0x82134C38
+size = 0x188
+
+[[main.functions]]
+address = 0x82140958
+size = 0x70
+
+[[main.functions]]
+address = 0x82158A80
+size = 0x64
+
+[[main.functions]]
+address = 0x8218EF48
+size = 0x140
+
+[[main.functions]]
+address = 0x821910D0
+size = 0x9C
+
+[[main.functions]]
+address = 0x82199D08
+size = 0xE0
+
+[[main.functions]]
+address = 0x821AB3E8
+size = 0x238
+
+[[main.functions]]
+address = 0x821B40E8
+size = 0xA4
+
+[[main.functions]]
+address = 0x821C9348
+size = 0x1D4
+
+[[main.functions]]
+address = 0x821D4D98
+size = 0xA0
+
+[[main.functions]]
+address = 0x821DAC70
+size = 0x130
+
+[[main.functions]]
+address = 0x8228CBB8
+size = 0x124
+
+[[main.functions]]
+address = 0x82296798
+size = 0x128
+
+[[main.functions]]
+address = 0x822968C0
+size = 0xC0
+
+[[main.functions]]
+address = 0x822A9060
+size = 0x128
+
+[[main.functions]]
+address = 0x822A9CA8
+size = 0x188
+
+[[main.functions]]
+address = 0x822AC230
+size = 0x70
+
+[[main.functions]]
+address = 0x822C1570
+size = 0x78
+
+[[main.functions]]
+address = 0x822C1790
+size = 0x78
+
+[[main.functions]]
+address = 0x822CB5A0
+size = 0x84
+
+[[main.functions]]
+address = 0x822CE6F0
+size = 0x8C
+
+[[main.functions]]
+address = 0x822D0BF0
+size = 0x7C
+
+[[main.functions]]
+address = 0x822DA8C8
+size = 0x50
+
+[[main.functions]]
+address = 0x822DD490
+size = 0x258
+
+[[main.functions]]
+address = 0x823023F0
+size = 0x114
+
+[[main.functions]]
+address = 0x82308DF8
+size = 0x60
+
+[[main.functions]]
+address = 0x82313C88
+size = 0xC8
+
+[[main.functions]]
+address = 0x82314D68
+size = 0x13C
+
+[[main.functions]]
+address = 0x82316908
+size = 0x130
+
+[[main.functions]]
+address = 0x82319098
+size = 0x94
+
+[[main.functions]]
+address = 0x82321708
+size = 0x60
+
+[[main.functions]]
+address = 0x82328378
+size = 0x88
+
+[[main.functions]]
+address = 0x8232CC28
+size = 0x54
+
+[[main.functions]]
+address = 0x82330508
+size = 0xC8
+
+[[main.functions]]
+address = 0x82334128
+size = 0x1C0
+
+[[main.functions]]
+address = 0x823421B0
+size = 0x9C
+
+[[main.functions]]
+address = 0x823534F0
+size = 0x64
+
+[[main.functions]]
+address = 0x82354110
+size = 0x6C
+
+[[main.functions]]
+address = 0x82355830
+size = 0xC0
+
+[[main.functions]]
+address = 0x8235B3F8
+size = 0x100
+
+[[main.functions]]
+address = 0x8235D3A0
+size = 0x60
+
+[[main.functions]]
+address = 0x8235FC88
+size = 0xD4
+
+[[main.functions]]
+address = 0x823616E0
+size = 0x84
+
+[[main.functions]]
+address = 0x82366FA0
+size = 0xAC
+
+[[main.functions]]
+address = 0x823971A0
+size = 0x434
+
+[[main.functions]]
+address = 0x823975EC
+size = 0xC
+
+[[main.functions]]
+address = 0x823C2A40
+size = 0x2F4
+
+[[main.functions]]
+address = 0x823C6E40
+size = 0x94
+
+[[main.functions]]
+address = 0x823EBDE8
+size = 0x118
+
+[[main.functions]]
+address = 0x82412310
+size = 0x154
+
+[[main.functions]]
+address = 0x82412B00
+size = 0x2D4
+
+[[main.functions]]
+address = 0x8242F750
+size = 0xF4
+
+[[main.functions]]
+address = 0x8242F8C8
+size = 0x50
+
+[[main.functions]]
+address = 0x8247B1D0
+size = 0x4D8
+
+[[main.functions]]
+address = 0x824BC99C
+size = 0x578
+
+[[main.functions]]
+address = 0x824BCA30
+size = 0x4E4
+
+[[main.functions]]
+address = 0x824BCDD4
+size = 0x140
+
+[[main.functions]]
+address = 0x824BCE44
+size = 0xD0
+
+[[main.functions]]
+address = 0x824BCF0C
+size = 0x8
+
+[[main.functions]]
+address = 0x824CB2A8
+size = 0x114
+
+[[main.functions]]
+address = 0x82518908
+size = 0x100
+
+[[main.functions]]
+address = 0x825A4490
+size = 0x49C
+
+[[main.functions]]
+address = 0x825BD5F0
+size = 0x248
+
+[[main.functions]]
+address = 0x825CF758
+size = 0x60
+
+[[main.functions]]
+address = 0x825F0DF8
+size = 0x104
+
+[[main.functions]]
+address = 0x82628D20
+size = 0xD0
+
+[[main.functions]]
+address = 0x82628DF0
+size = 0x68
+
+[[main.functions]]
+address = 0x8263AA50
+size = 0x84
+
+[[main.functions]]
+address = 0x826448B0
+size = 0x118
+
+[[main.functions]]
+address = 0x8265B848
+size = 0xAC
+
+[[main.functions]]
+address = 0x82660F80
+size = 0x470
+
+[[main.functions]]
+address = 0x826E10D0
+size = 0xF4
+
+[[main.functions]]
+address = 0x82703E40
+size = 0x1A8
+
+[[main.functions]]
+address = 0x8274CDC0
+size = 0x84
+
+[[main.functions]]
+address = 0x82761540
+size = 0x84
+
+[[main.functions]]
+address = 0x827615D0
+size = 0x6C
+
+[[main.functions]]
+address = 0x82789138
+size = 0x5C
+
+[[main.functions]]
+address = 0x827C8FB0
+size = 0x9E0
+
+[[main.functions]]
+address = 0x827E8448
+size = 0x5C
+
+[[main.functions]]
+address = 0x827EB360
+size = 0x1A0
+
+[[main.functions]]
+address = 0x827EB608
+size = 0xCC
+
+[[main.functions]]
+address = 0x8281B620
+size = 0x664
+
+[[main.functions]]
+address = 0x8281BC88
+size = 0x6B4
+
+[[main.functions]]
+address = 0x8281C3C8
+size = 0x134
+
+[[main.functions]]
+address = 0x8281C500
+size = 0x58C
+
+[[main.functions]]
+address = 0x82823150
+size = 0x5D4
+
+[[main.functions]]
+address = 0x82823728
+size = 0x118C
+
+[[main.functions]]
+address = 0x82825688
+size = 0x300
+
+[[main.functions]]
+address = 0x8283A2E0
+size = 0x130
+
+[[main.functions]]
+address = 0x8283A41C
+size = 0x1DC
+
+[[main.functions]]
+address = 0x8283A5EC
+size = 0xC
+
+[[main.functions]]
+address = 0x82878328
+size = 0x9C
+
+[[main.functions]]
+address = 0x82881808
+size = 0x8
+
+[[main.functions]]
+address = 0x828824F8
+size = 0x8
+
+[[main.functions]]
+address = 0x82882898
+size = 0x8
+
+[[main.functions]]
+address = 0x82883504
+size = 0x14
+
+[[main.functions]]
+address = 0x828836E4
+size = 0x18
+
+[[main.functions]]
+address = 0x828838CC
+size = 0x14
+
+[[main.functions]]
+address = 0x82883AAC
+size = 0x14
+
+[[main.functions]]
+address = 0x82883C8C
+size = 0x14
+
+[[main.functions]]
+address = 0x82883ED0
+size = 0x14
+
+[[main.functions]]
+address = 0x828840B4
+size = 0x14
+
+[[main.functions]]
+address = 0x828842D0
+size = 0x8
+
+[[main.functions]]
+address = 0x828844E0
+size = 0x8
+
+[[main.functions]]
+address = 0x8288475C
+size = 0x1C
+
+[[main.functions]]
+address = 0x82884910
+size = 0x14
+
+[[main.functions]]
+address = 0x82884B04
+size = 0x14
+
+[[main.functions]]
+address = 0x82884D18
+size = 0xC
+
+[[main.functions]]
+address = 0x82884F58
+size = 0x8
+
+[[main.functions]]
+address = 0x828850FC
+size = 0x14
+
+[[main.functions]]
+address = 0x8288534C
+size = 0x18
+
+[[main.functions]]
+address = 0x828856CC
+size = 0x8
+
+[[main.functions]]
+address = 0x828858FC
+size = 0x8
+
+[[main.functions]]
+address = 0x828865F8
+size = 0x8
+
+[[main.functions]]
+address = 0x82886984
+size = 0x18
+
+[[main.functions]]
+address = 0x82886B34
+size = 0x14
+
+[[main.functions]]
+address = 0x82887244
+size = 0xC
+
+[[main.functions]]
+address = 0x828875B4
+size = 0x8
+
+[[main.functions]]
+address = 0x8288777C
+size = 0x18
+
+[[main.functions]]
+address = 0x82887E3C
+size = 0x8
+
+[[main.functions]]
+address = 0x828C966C
+size = 0x8
+
+[[main.functions]]
+address = 0x828DC918
+size = 0xE8
+
+[[main.functions]]
+address = 0x828DC9BC
+size = 0x44
+
+[[main.functions]]
+address = 0x828DC9F8
+size = 0x8
+
+[[main.functions]]
+address = 0x828DCB10
+size = 0x14
+
+[[main.functions]]
+address = 0x828DCE8C
+size = 0x8
+
+[[main.functions]]
+address = 0x828DCFBC
+size = 0x8
+
+[[main.functions]]
+address = 0x828DD6A8
+size = 0xA8
+
+[[main.functions]]
+address = 0x828DD744
+size = 0xC
+
+[[main.functions]]
+address = 0x828DD748
+size = 0x8
+
+[[main.functions]]
+address = 0x828DE0F0
+size = 0x14
+
+[[main.functions]]
+address = 0x828E6DEC
+size = 0x4E8
+
+[[main.functions]]
+address = 0x828E6DF4
+size = 0x4E0
+
+[[main.functions]]
+address = 0x828E6E00
+size = 0x4D4
+
+[[main.functions]]
+address = 0x828E858C
+size = 0x150
+
+[[main.functions]]
+address = 0x828E8670
+size = 0x6C
+
+[[main.functions]]
+address = 0x828E8678
+size = 0x64
+
+[[main.functions]]
+address = 0x828E86A4
+size = 0x38
+
+[[main.functions]]
+address = 0x828E86C4
+size = 0x18
+
+[[main.functions]]
+address = 0x828E86D4
+size = 0x8
+
+[[main.functions]]
+address = 0x828F0E88
+size = 0xC
+
+[[main.functions]]
+address = 0x828F0E8C
+size = 0x8
+
+[[main.functions]]
+address = 0x828F340C
+size = 0x5C
+
+[[main.functions]]
+address = 0x828F3440
+size = 0x28
+
+[[main.functions]]
+address = 0x828F3460
+size = 0x8
+
+[[main.functions]]
+address = 0x828F3600
+size = 0x5C
+
+[[main.functions]]
+address = 0x828F3634
+size = 0x28
+
+[[main.functions]]
+address = 0x828F3654
+size = 0x8
+
+[[main.functions]]
+address = 0x829039D0
+size = 0x70
+
+[[main.functions]]
+address = 0x8295D1C0
+size = 0x78
+
+[[main.functions]]
+address = 0x829A4F68
+size = 0x68
+
+[[main.functions]]
+address = 0x829A4FD0
+size = 0x64
+
+[[main.functions]]
+address = 0x829A5038
+size = 0x5C
+
+[[main.functions]]
+address = 0x829A5098
+size = 0x198
+
+[[main.functions]]
+address = 0x829A5230
+size = 0x16C
+
+[[main.functions]]
+address = 0x821118C0
+size = 0xA8
+
+[[main.functions]]
+address = 0x82112678
+size = 0x108
+
+[[main.functions]]
+address = 0x82113AB4
+size = 0xA4
+
+[[main.functions]]
+address = 0x82113BE0
+size = 0x37C
+
+[[main.functions]]
+address = 0x8211E344
+size = 0x58
+
+[[main.functions]]
+address = 0x82120144
+size = 0x178
+
+[[main.functions]]
+address = 0x821202E8
+size = 0x10C
+
+[[main.functions]]
+address = 0x82120424
+size = 0x1E8
+
+[[main.functions]]
+address = 0x821204E4
+size = 0x128
+
+[[main.functions]]
+address = 0x82120688
+size = 0x3DC
+
+[[main.functions]]
+address = 0x82121990
+size = 0x54
+
+[[main.functions]]
+address = 0x8212DCCC
+size = 0x1B0
+
+[[main.functions]]
+address = 0x8212E144
+size = 0x250
+
+[[main.functions]]
+address = 0x82130AB8
+size = 0x9C
+
+[[main.functions]]
+address = 0x821314CC
+size = 0x60
+
+[[main.functions]]
+address = 0x82131558
+size = 0x48
+
+[[main.functions]]
+address = 0x821315D4
+size = 0x88
+
+[[main.functions]]
+address = 0x82132860
+size = 0x60
+
+[[main.functions]]
+address = 0x8213298C
+size = 0xC8
+
+[[main.functions]]
+address = 0x82133D3C
+size = 0x128
+
+[[main.functions]]
+address = 0x82134310
+size = 0x8C0
+
+[[main.functions]]
+address = 0x82134C64
+size = 0x15C
+
+[[main.functions]]
+address = 0x82140978
+size = 0x50
+
+[[main.functions]]
+address = 0x82158AB4
+size = 0x30
+
+[[main.functions]]
+address = 0x82163CE4
+size = 0x704
+
+[[main.functions]]
+address = 0x8216443C
+size = 0xAB4
+
+[[main.functions]]
+address = 0x821678E4
+size = 0x104C
+
+[[main.functions]]
+address = 0x82168F6C
+size = 0xDF4
+
+[[main.functions]]
+address = 0x82169E78
+size = 0x124
+
+[[main.functions]]
+address = 0x821774E4
+size = 0x184
+
+[[main.functions]]
+address = 0x821776DC
+size = 0x7C
+
+[[main.functions]]
+address = 0x8217CB64
+size = 0x200
+
+[[main.functions]]
+address = 0x8217E94C
+size = 0x5EB4
+
+[[main.functions]]
+address = 0x8218EF74
+size = 0x114
+
+[[main.functions]]
+address = 0x821909B0
+size = 0x278
+
+[[main.functions]]
+address = 0x82190B00
+size = 0x128
+
+[[main.functions]]
+address = 0x821910F8
+size = 0x74
+
+[[main.functions]]
+address = 0x8219248C
+size = 0x14C
+
+[[main.functions]]
+address = 0x82192618
+size = 0x134
+
+[[main.functions]]
+address = 0x82192CE8
+size = 0x74
+
+[[main.functions]]
+address = 0x82199D38
+size = 0xB0
+
+[[main.functions]]
+address = 0x8219B3A4
+size = 0xAA4
+
+[[main.functions]]
+address = 0x8219DF84
+size = 0x304
+
+[[main.functions]]
+address = 0x8219E5D0
+size = 0xCC
+
+[[main.functions]]
+address = 0x8219E720
+size = 0xA8
+
+[[main.functions]]
+address = 0x8219EDA8
+size = 0x90
+
+[[main.functions]]
+address = 0x821A8718
+size = 0x358
+
+[[main.functions]]
+address = 0x821AB410
+size = 0x210
+
+[[main.functions]]
+address = 0x821AB68C
+size = 0x408
+
+[[main.functions]]
+address = 0x821AC024
+size = 0xB0
+
+[[main.functions]]
+address = 0x821B00F4
+size = 0x5C
+
+[[main.functions]]
+address = 0x821B4114
+size = 0x78
+
+[[main.functions]]
+address = 0x821B649C
+size = 0x374
+
+[[main.functions]]
+address = 0x821B7418
+size = 0x5F0
+
+[[main.functions]]
+address = 0x821B7B64
+size = 0x5DC
+
+[[main.functions]]
+address = 0x821C7C50
+size = 0x194
+
+[[main.functions]]
+address = 0x821C8CFC
+size = 0xAC
+
+[[main.functions]]
+address = 0x821C936C
+size = 0x1B0
+
+[[main.functions]]
+address = 0x821CA210
+size = 0x1D4
+
+[[main.functions]]
+address = 0x821D0AA0
+size = 0xF4
+
+[[main.functions]]
+address = 0x821D2480
+size = 0x314
+
+[[main.functions]]
+address = 0x821D4DC0
+size = 0x78
+
+[[main.functions]]
+address = 0x821D6E20
+size = 0x258
+
+[[main.functions]]
+address = 0x821D8DA0
+size = 0x1E0
+
+[[main.functions]]
+address = 0x821DACA8
+size = 0xF8
+
+[[main.functions]]
+address = 0x821DAF7C
+size = 0x110
+
+[[main.functions]]
+address = 0x821DBA60
+size = 0xFC
+
+[[main.functions]]
+address = 0x821DBBFC
+size = 0x250
+
+[[main.functions]]
+address = 0x821E730C
+size = 0x584
+
+[[main.functions]]
+address = 0x821E8044
+size = 0x1B8
+
+[[main.functions]]
+address = 0x821F3FD8
+size = 0x8
+
+[[main.functions]]
+address = 0x82206098
+size = 0x490
+
+[[main.functions]]
+address = 0x82206584
+size = 0x230
+
+[[main.functions]]
+address = 0x82206EE4
+size = 0x170
+
+[[main.functions]]
+address = 0x82210544
+size = 0x88
+
+[[main.functions]]
+address = 0x822197BC
+size = 0x17C
+
+[[main.functions]]
+address = 0x82219C74
+size = 0x134
+
+[[main.functions]]
+address = 0x8221D388
+size = 0x100
+
+[[main.functions]]
+address = 0x8221D80C
+size = 0x1D0
+
+[[main.functions]]
+address = 0x8222AE40
+size = 0x444
+
+[[main.functions]]
+address = 0x8223A078
+size = 0x1FC
+
+[[main.functions]]
+address = 0x8223A2D8
+size = 0xF0
+
+[[main.functions]]
+address = 0x8223C7B4
+size = 0x9C
+
+[[main.functions]]
+address = 0x822415A4
+size = 0x88
+
+[[main.functions]]
+address = 0x82241720
+size = 0x88
+
+[[main.functions]]
+address = 0x822442E8
+size = 0x78
+
+[[main.functions]]
+address = 0x82244414
+size = 0x80
+
+[[main.functions]]
+address = 0x8224454C
+size = 0x80
+
+[[main.functions]]
+address = 0x82244698
+size = 0x260
+
+[[main.functions]]
+address = 0x82244F74
+size = 0x2F0
+
+[[main.functions]]
+address = 0x82248B14
+size = 0x24C
+
+[[main.functions]]
+address = 0x8224B7DC
+size = 0x514
+
+[[main.functions]]
+address = 0x8224DD60
+size = 0xB40
+
+[[main.functions]]
+address = 0x822571E0
+size = 0x9C
+
+[[main.functions]]
+address = 0x82257320
+size = 0x64
+
+[[main.functions]]
+address = 0x8225DC64
+size = 0xFC
+
+[[main.functions]]
+address = 0x8226255C
+size = 0x84
+
+[[main.functions]]
+address = 0x82271B60
+size = 0x2E8
+
+[[main.functions]]
+address = 0x82271E80
+size = 0x310
+
+[[main.functions]]
+address = 0x822721C8
+size = 0x340
+
+[[main.functions]]
+address = 0x822777EC
+size = 0xAC
+
+[[main.functions]]
+address = 0x8228CBDC
+size = 0x100
+
+[[main.functions]]
+address = 0x8228E380
+size = 0x98
+
+[[main.functions]]
+address = 0x82293D98
+size = 0xC0
+
+[[main.functions]]
+address = 0x822967B8
+size = 0x108
+
+[[main.functions]]
+address = 0x822968E0
+size = 0xA0
+
+[[main.functions]]
+address = 0x82296B0C
+size = 0xB0
+
+[[main.functions]]
+address = 0x822993B8
+size = 0x5C
+
+[[main.functions]]
+address = 0x822A80A4
+size = 0xAC
+
+[[main.functions]]
+address = 0x822A90D4
+size = 0xB4
+
+[[main.functions]]
+address = 0x822A9ADC
+size = 0x1CC
+
+[[main.functions]]
+address = 0x822A9CEC
+size = 0x144
+
+[[main.functions]]
+address = 0x822A9EB4
+size = 0x184
+
+[[main.functions]]
+address = 0x822AA52C
+size = 0x88
+
+[[main.functions]]
+address = 0x822ABD60
+size = 0xF8
+
+[[main.functions]]
+address = 0x822AC250
+size = 0x50
+
+[[main.functions]]
+address = 0x822ACCC4
+size = 0x430
+
+[[main.functions]]
+address = 0x822ACD94
+size = 0x360
+
+[[main.functions]]
+address = 0x822AE0F4
+size = 0x268
+
+[[main.functions]]
+address = 0x822C1598
+size = 0x50
+
+[[main.functions]]
+address = 0x822C17B8
+size = 0x50
+
+[[main.functions]]
+address = 0x822CB5B8
+size = 0x6C
+
+[[main.functions]]
+address = 0x822CB664
+size = 0x8
+
+[[main.functions]]
+address = 0x822CB9E8
+size = 0x16C
+
+[[main.functions]]
+address = 0x822CBCDC
+size = 0x50
+
+[[main.functions]]
+address = 0x822CC7D4
+size = 0x164
+
+[[main.functions]]
+address = 0x822CC98C
+size = 0x11C
+
+[[main.functions]]
+address = 0x822CCB1C
+size = 0x34C
+
+[[main.functions]]
+address = 0x822CCEBC
+size = 0xA0
+
+[[main.functions]]
+address = 0x822CDC18
+size = 0x6B8
+
+[[main.functions]]
+address = 0x822CDDAC
+size = 0x524
+
+[[main.functions]]
+address = 0x822CDE38
+size = 0x498
+
+[[main.functions]]
+address = 0x822CDEEC
+size = 0x3E4
+
+[[main.functions]]
+address = 0x822CE720
+size = 0x5C
+
+[[main.functions]]
+address = 0x822CED48
+size = 0x108
+
+[[main.functions]]
+address = 0x822CF908
+size = 0x2A8
+
+[[main.functions]]
+address = 0x822CFC04
+size = 0x400
+
+[[main.functions]]
+address = 0x822CFD7C
+size = 0x288
+
+[[main.functions]]
+address = 0x822CFDD8
+size = 0x22C
+
+[[main.functions]]
+address = 0x822CFE40
+size = 0x1C4
+
+[[main.functions]]
+address = 0x822CFF9C
+size = 0x68
+
+[[main.functions]]
+address = 0x822D0C2C
+size = 0x40
+
+[[main.functions]]
+address = 0x822D0CE4
+size = 0x180
+
+[[main.functions]]
+address = 0x822D1584
+size = 0x8
+
+[[main.functions]]
+address = 0x822D1FC8
+size = 0xC4
+
+[[main.functions]]
+address = 0x822DA8F0
+size = 0x28
+
+[[main.functions]]
+address = 0x822DD4B4
+size = 0x234
+
+[[main.functions]]
+address = 0x822E1784
+size = 0xC8
+
+[[main.functions]]
+address = 0x822E8730
+size = 0x5FC
+
+[[main.functions]]
+address = 0x822ED628
+size = 0x1E4
+
+[[main.functions]]
+address = 0x822EDA04
+size = 0x278
+
+[[main.functions]]
+address = 0x822EE110
+size = 0x15C
+
+[[main.functions]]
+address = 0x822F2FF4
+size = 0x15FC
+
+[[main.functions]]
+address = 0x822F6C48
+size = 0x298
+
+[[main.functions]]
+address = 0x82302414
+size = 0xF0
+
+[[main.functions]]
+address = 0x823025E8
+size = 0x80
+
+[[main.functions]]
+address = 0x823071C0
+size = 0x170
+
+[[main.functions]]
+address = 0x82308E1C
+size = 0x3C
+
+[[main.functions]]
+address = 0x82313CAC
+size = 0xA4
+
+[[main.functions]]
+address = 0x82314D8C
+size = 0x118
+
+[[main.functions]]
+address = 0x8231692C
+size = 0x10C
+
+[[main.functions]]
+address = 0x82316AA4
+size = 0x23C
+
+[[main.functions]]
+address = 0x823190BC
+size = 0x70
+
+[[main.functions]]
+address = 0x8231916C
+size = 0x47C
+
+[[main.functions]]
+address = 0x8231AA10
+size = 0xEC0
+
+[[main.functions]]
+address = 0x8231FC2C
+size = 0x120
+
+[[main.functions]]
+address = 0x8232172C
+size = 0x3C
+
+[[main.functions]]
+address = 0x823226A8
+size = 0x370
+
+[[main.functions]]
+address = 0x82322D58
+size = 0x3F8
+
+[[main.functions]]
+address = 0x823260E4
+size = 0x184
+
+[[main.functions]]
+address = 0x823276A8
+size = 0x2E0
+
+[[main.functions]]
+address = 0x8232839C
+size = 0x64
+
+[[main.functions]]
+address = 0x8232A794
+size = 0x290
+
+[[main.functions]]
+address = 0x8232BEF4
+size = 0x4F0
+
+[[main.functions]]
+address = 0x8232CC4C
+size = 0x30
+
+[[main.functions]]
+address = 0x8232CEF8
+size = 0x454
+
+[[main.functions]]
+address = 0x8232F2D8
+size = 0x170
+
+[[main.functions]]
+address = 0x8233052C
+size = 0xA4
+
+[[main.functions]]
+address = 0x82331628
+size = 0xB68
+
+[[main.functions]]
+address = 0x82331844
+size = 0x94C
+
+[[main.functions]]
+address = 0x82332BC4
+size = 0x154
+
+[[main.functions]]
+address = 0x8233414C
+size = 0x19C
+
+[[main.functions]]
+address = 0x8233E77C
+size = 0xE4
+
+[[main.functions]]
+address = 0x8233EC30
+size = 0x124
+
+[[main.functions]]
+address = 0x8233EF0C
+size = 0x4E8
+
+[[main.functions]]
+address = 0x8233F6A0
+size = 0xEC
+
+[[main.functions]]
+address = 0x8233F7D0
+size = 0xB0
+
+[[main.functions]]
+address = 0x82340C18
+size = 0x1C0
+
+[[main.functions]]
+address = 0x823421D4
+size = 0x78
+
+[[main.functions]]
+address = 0x82342620
+size = 0x234
+
+[[main.functions]]
+address = 0x82344434
+size = 0x1E0
+
+[[main.functions]]
+address = 0x82353514
+size = 0x40
+
+[[main.functions]]
+address = 0x82354134
+size = 0x48
+
+[[main.functions]]
+address = 0x82355854
+size = 0x9C
+
+[[main.functions]]
+address = 0x82357C58
+size = 0xC40
+
+[[main.functions]]
+address = 0x82357E50
+size = 0xA48
+
+[[main.functions]]
+address = 0x8235B41C
+size = 0xDC
+
+[[main.functions]]
+address = 0x8235D3C4
+size = 0x3C
+
+[[main.functions]]
+address = 0x8235FCAC
+size = 0xB0
+
+[[main.functions]]
+address = 0x82361704
+size = 0x60
+
+[[main.functions]]
+address = 0x82366FC4
+size = 0x88
+
+[[main.functions]]
+address = 0x82369DA0
+size = 0x260
+
+[[main.functions]]
+address = 0x8236A2C0
+size = 0x8C
+
+[[main.functions]]
+address = 0x8236A3EC
+size = 0xA0
+
+[[main.functions]]
+address = 0x823706E0
+size = 0x110
+
+[[main.functions]]
+address = 0x82371458
+size = 0x130
+
+[[main.functions]]
+address = 0x823723BC
+size = 0x19E0
+
+[[main.functions]]
+address = 0x823767E4
+size = 0x64C
+
+[[main.functions]]
+address = 0x8237C97C
+size = 0x16C
+
+[[main.functions]]
+address = 0x8237D418
+size = 0x1DC
+
+[[main.functions]]
+address = 0x8237D724
+size = 0x178
+
+[[main.functions]]
+address = 0x8237EB70
+size = 0x2200
+
+[[main.functions]]
+address = 0x8237FB30
+size = 0x1240
+
+[[main.functions]]
+address = 0x82380338
+size = 0xA38
+
+[[main.functions]]
+address = 0x82380764
+size = 0x60C
+
+[[main.functions]]
+address = 0x823807CC
+size = 0x5A4
+
+[[main.functions]]
+address = 0x82380900
+size = 0x470
+
+[[main.functions]]
+address = 0x82380A70
+size = 0x300
+
+[[main.functions]]
+address = 0x8238768C
+size = 0xB8
+
+[[main.functions]]
+address = 0x8238A734
+size = 0x3CC
+
+[[main.functions]]
+address = 0x8238BE58
+size = 0x88
+
+[[main.functions]]
+address = 0x82397254
+size = 0x380
+
+[[main.functions]]
+address = 0x82399ED4
+size = 0x284
+
+[[main.functions]]
+address = 0x8239A194
+size = 0x148
+
+[[main.functions]]
+address = 0x8239D510
+size = 0x1A0
+
+[[main.functions]]
+address = 0x8239E600
+size = 0x270
+
+[[main.functions]]
+address = 0x8239EF5C
+size = 0x88
+
+[[main.functions]]
+address = 0x823A5B00
+size = 0x10B0
+
+[[main.functions]]
+address = 0x823AC9BC
+size = 0x210
+
+[[main.functions]]
+address = 0x823ACDF8
+size = 0x12C
+
+[[main.functions]]
+address = 0x823AE864
+size = 0x474
+
+[[main.functions]]
+address = 0x823AED10
+size = 0x204
+
+[[main.functions]]
+address = 0x823B8044
+size = 0x148
+
+[[main.functions]]
+address = 0x823B97E8
+size = 0x37C
+
+[[main.functions]]
+address = 0x823BAC1C
+size = 0x180
+
+[[main.functions]]
+address = 0x823BB64C
+size = 0x2C4
+
+[[main.functions]]
+address = 0x823BE410
+size = 0x2B4
+
+[[main.functions]]
+address = 0x823C1028
+size = 0x220
+
+[[main.functions]]
+address = 0x823C2A64
+size = 0x2D0
+
+[[main.functions]]
+address = 0x823C6DC0
+size = 0x7C
+
+[[main.functions]]
+address = 0x823C6E6C
+size = 0x68
+
+[[main.functions]]
+address = 0x823C7A90
+size = 0x1EC
+
+[[main.functions]]
+address = 0x823CBC8C
+size = 0x5B0
+
+[[main.functions]]
+address = 0x823CEC40
+size = 0x1020
+
+[[main.functions]]
+address = 0x823CFF10
+size = 0x2FC
+
+[[main.functions]]
+address = 0x823D5238
+size = 0x374
+
+[[main.functions]]
+address = 0x823D9C04
+size = 0x1C90
+
+[[main.functions]]
+address = 0x823DA480
+size = 0x1414
+
+[[main.functions]]
+address = 0x823DFF1C
+size = 0x1C2C
+
+[[main.functions]]
+address = 0x823E00E8
+size = 0x1A60
+
+[[main.functions]]
+address = 0x823E3BF4
+size = 0x23EC
+
+[[main.functions]]
+address = 0x823E9380
+size = 0xB88
+
+[[main.functions]]
+address = 0x823EBE0C
+size = 0xF4
+
+[[main.functions]]
+address = 0x823ECB5C
+size = 0xA4
+
+[[main.functions]]
+address = 0x823EEE64
+size = 0x350
+
+[[main.functions]]
+address = 0x823F0C30
+size = 0xF30
+
+[[main.functions]]
+address = 0x823F1800
+size = 0x360
+
+[[main.functions]]
+address = 0x823F5FFC
+size = 0x518
+
+[[main.functions]]
+address = 0x823F639C
+size = 0x178
+
+[[main.functions]]
+address = 0x823F6588
+size = 0x15C
+
+[[main.functions]]
+address = 0x823F6758
+size = 0x144
+
+[[main.functions]]
+address = 0x823F6904
+size = 0xD8
+
+[[main.functions]]
+address = 0x823F79CC
+size = 0x768
+
+[[main.functions]]
+address = 0x823FFAC8
+size = 0x974
+
+[[main.functions]]
+address = 0x82402F30
+size = 0x1B8
+
+[[main.functions]]
+address = 0x82405940
+size = 0x720
+
+[[main.functions]]
+address = 0x824068B4
+size = 0x430
+
+[[main.functions]]
+address = 0x82406DF0
+size = 0x64C
+
+[[main.functions]]
+address = 0x8240B248
+size = 0x550
+
+[[main.functions]]
+address = 0x8240D324
+size = 0xC5C
+
+[[main.functions]]
+address = 0x8240FE6C
+size = 0x134
+
+[[main.functions]]
+address = 0x82410120
+size = 0x4C
+
+[[main.functions]]
+address = 0x8241061C
+size = 0x38C
+
+[[main.functions]]
+address = 0x8241210C
+size = 0x204
+
+[[main.functions]]
+address = 0x82412340
+size = 0x124
+
+[[main.functions]]
+address = 0x824124B4
+size = 0x28C
+
+[[main.functions]]
+address = 0x8241278C
+size = 0x1DC
+
+[[main.functions]]
+address = 0x82412B2C
+size = 0x2A8
+
+[[main.functions]]
+address = 0x82416E8C
+size = 0x364
+
+[[main.functions]]
+address = 0x82421168
+size = 0x148
+
+[[main.functions]]
+address = 0x82421CDC
+size = 0x75C
+
+[[main.functions]]
+address = 0x8242AA84
+size = 0x1E8
+
+[[main.functions]]
+address = 0x8242AB28
+size = 0x144
+
+[[main.functions]]
+address = 0x8242ABCC
+size = 0xA0
+
+[[main.functions]]
+address = 0x8242BEAC
+size = 0x1A8
+
+[[main.functions]]
+address = 0x8242F774
+size = 0xD0
+
+[[main.functions]]
+address = 0x8242F8E8
+size = 0x30
+
+[[main.functions]]
+address = 0x82431050
+size = 0xA8
+
+[[main.functions]]
+address = 0x82431140
+size = 0xA0
+
+[[main.functions]]
+address = 0x824423A8
+size = 0x5DC
+
+[[main.functions]]
+address = 0x82443B20
+size = 0x154
+
+[[main.functions]]
+address = 0x82464628
+size = 0x8
+
+[[main.functions]]
+address = 0x82466C24
+size = 0x1B0
+
+[[main.functions]]
+address = 0x82467AFC
+size = 0x184
+
+[[main.functions]]
+address = 0x82479604
+size = 0x334
+
+[[main.functions]]
+address = 0x8247A4B4
+size = 0x378
+
+[[main.functions]]
+address = 0x8247AB9C
+size = 0x2A4
+
+[[main.functions]]
+address = 0x8247AEE8
+size = 0x2E8
+
+[[main.functions]]
+address = 0x8247AFA0
+size = 0x230
+
+[[main.functions]]
+address = 0x8247B1F8
+size = 0x4B0
+
+[[main.functions]]
+address = 0x8247B864
+size = 0x2A4
+
+[[main.functions]]
+address = 0x82495058
+size = 0x24
+
+[[main.functions]]
+address = 0x8249D3D4
+size = 0x490
+
+[[main.functions]]
+address = 0x8249FF6C
+size = 0x148
+
+[[main.functions]]
+address = 0x824A00E0
+size = 0x130
+
+[[main.functions]]
+address = 0x824A43B4
+size = 0x5E0
+
+[[main.functions]]
+address = 0x824A5E24
+size = 0x180
+
+[[main.functions]]
+address = 0x824A6CB0
+size = 0x190
+
+[[main.functions]]
+address = 0x824AA058
+size = 0x12C
+
+[[main.functions]]
+address = 0x824B0678
+size = 0x6BC0
+
+[[main.functions]]
+address = 0x824B9FF8
+size = 0x1B58
+
+[[main.functions]]
+address = 0x824BC9C8
+size = 0x54C
+
+[[main.functions]]
+address = 0x824BC9E8
+size = 0x52C
+
+[[main.functions]]
+address = 0x824C29EC
+size = 0xF8
+
+[[main.functions]]
+address = 0x824D5C50
+size = 0x274
+
+[[main.functions]]
+address = 0x824D721C
+size = 0x498
+
+[[main.functions]]
+address = 0x824D7BC8
+size = 0x7CC
+
+[[main.functions]]
+address = 0x824E04A4
+size = 0x650
+
+[[main.functions]]
+address = 0x824F1DEC
+size = 0x210
+
+[[main.functions]]
+address = 0x824F8624
+size = 0x164
+
+[[main.functions]]
+address = 0x82518DE4
+size = 0x100
+
+[[main.functions]]
+address = 0x82519B34
+size = 0xC0
+
+[[main.functions]]
+address = 0x8251A584
+size = 0x2B0
+
+[[main.functions]]
+address = 0x8251AB88
+size = 0x1578
+
+[[main.functions]]
+address = 0x8251C048
+size = 0xB8
+
+[[main.functions]]
+address = 0x82527174
+size = 0x1394
+
+[[main.functions]]
+address = 0x82543A08
+size = 0x7C
+
+[[main.functions]]
+address = 0x8254E39C
+size = 0x2FC
+
+[[main.functions]]
+address = 0x8255FFE4
+size = 0x2F0
+
+[[main.functions]]
+address = 0x8256A888
+size = 0x468
+
+[[main.functions]]
+address = 0x8257D480
+size = 0x54
+
+[[main.functions]]
+address = 0x8257D7DC
+size = 0x130
+
+[[main.functions]]
+address = 0x82582318
+size = 0x88
+
+[[main.functions]]
+address = 0x8259B120
+size = 0x58
+
+[[main.functions]]
+address = 0x8259B1E0
+size = 0x78
+
+[[main.functions]]
+address = 0x8259E234
+size = 0x4B8
+
+[[main.functions]]
+address = 0x825A44D4
+size = 0x458
+
+[[main.functions]]
+address = 0x825AECF8
+size = 0xC8
+
+[[main.functions]]
+address = 0x825AEE28
+size = 0x98
+
+[[main.functions]]
+address = 0x825AFE58
+size = 0x98
+
+[[main.functions]]
+address = 0x825AFF58
+size = 0x78
+
+[[main.functions]]
+address = 0x825B0038
+size = 0x58
+
+[[main.functions]]
+address = 0x825B8ED8
+size = 0x78
+
+[[main.functions]]
+address = 0x825B925C
+size = 0x648
+
+[[main.functions]]
+address = 0x825BD624
+size = 0x214
+
+[[main.functions]]
+address = 0x825BE550
+size = 0x890
+
+[[main.functions]]
+address = 0x825C729C
+size = 0x794
+
+[[main.functions]]
+address = 0x825CAABC
+size = 0x5C
+
+[[main.functions]]
+address = 0x825CAB8C
+size = 0x7C
+
+[[main.functions]]
+address = 0x825CE0EC
+size = 0x22C
+
+[[main.functions]]
+address = 0x825CE498
+size = 0x374
+
+[[main.functions]]
+address = 0x825CE624
+size = 0x1E8
+
+[[main.functions]]
+address = 0x825CF77C
+size = 0x3C
+
+[[main.functions]]
+address = 0x825D11D0
+size = 0x21C
+
+[[main.functions]]
+address = 0x825D6278
+size = 0x58
+
+[[main.functions]]
+address = 0x825D6338
+size = 0x68
+
+[[main.functions]]
+address = 0x825E911C
+size = 0x174C
+
+[[main.functions]]
+address = 0x825EBD80
+size = 0x2478
+
+[[main.functions]]
+address = 0x825F05A0
+size = 0x74
+
+[[main.functions]]
+address = 0x825F0680
+size = 0x64
+
+[[main.functions]]
+address = 0x825F0E30
+size = 0xCC
+
+[[main.functions]]
+address = 0x825FEDB4
+size = 0x1C30
+
+[[main.functions]]
+address = 0x8260BA74
+size = 0x94
+
+[[main.functions]]
+address = 0x82610904
+size = 0x25C
+
+[[main.functions]]
+address = 0x8261FE08
+size = 0x74
+
+[[main.functions]]
+address = 0x82620234
+size = 0xEC
+
+[[main.functions]]
+address = 0x82620390
+size = 0x84
+
+[[main.functions]]
+address = 0x82628D60
+size = 0x90
+
+[[main.functions]]
+address = 0x82628E18
+size = 0x40
+
+[[main.functions]]
+address = 0x82629110
+size = 0x100
+
+[[main.functions]]
+address = 0x8263A73C
+size = 0x104
+
+[[main.functions]]
+address = 0x8263AA70
+size = 0x64
+
+[[main.functions]]
+address = 0x8263DA18
+size = 0x440
+
+[[main.functions]]
+address = 0x82643658
+size = 0x88
+
+[[main.functions]]
+address = 0x82643854
+size = 0xE4
+
+[[main.functions]]
+address = 0x826448D4
+size = 0xF4
+
+[[main.functions]]
+address = 0x8265B874
+size = 0x80
+
+[[main.functions]]
+address = 0x8265DF84
+size = 0x144
+
+[[main.functions]]
+address = 0x82660FA8
+size = 0x448
+
+[[main.functions]]
+address = 0x82665A38
+size = 0x530
+
+[[main.functions]]
+address = 0x8266E924
+size = 0x2A8
+
+[[main.functions]]
+address = 0x82679BF4
+size = 0x5C4
+
+[[main.functions]]
+address = 0x826831E4
+size = 0x560
+
+[[main.functions]]
+address = 0x8268421C
+size = 0xD0
+
+[[main.functions]]
+address = 0x826A00A0
+size = 0x64
+
+[[main.functions]]
+address = 0x826C6D18
+size = 0x384
+
+[[main.functions]]
+address = 0x826E10F0
+size = 0xD4
+
+[[main.functions]]
+address = 0x826E11F4
+size = 0x37C
+
+[[main.functions]]
+address = 0x82703E74
+size = 0x174
+
+[[main.functions]]
+address = 0x8270421C
+size = 0x384
+
+[[main.functions]]
+address = 0x8271B80C
+size = 0x218
+
+[[main.functions]]
+address = 0x8271F184
+size = 0x24C
+
+[[main.functions]]
+address = 0x827224A0
+size = 0x238
+
+[[main.functions]]
+address = 0x82743928
+size = 0x494
+
+[[main.functions]]
+address = 0x82744604
+size = 0x700
+
+[[main.functions]]
+address = 0x8274ACD4
+size = 0x1AC
+
+[[main.functions]]
+address = 0x8274CB4C
+size = 0x270
+
+[[main.functions]]
+address = 0x8274CDFC
+size = 0x48
+
+[[main.functions]]
+address = 0x8274DBA8
+size = 0x2BC
+
+[[main.functions]]
+address = 0x8274F4A4
+size = 0x11F4
+
+[[main.functions]]
+address = 0x82750EA4
+size = 0xB28
+
+[[main.functions]]
+address = 0x82761170
+size = 0x2E0
+
+[[main.functions]]
+address = 0x8276156C
+size = 0x58
+
+[[main.functions]]
+address = 0x827615FC
+size = 0x40
+
+[[main.functions]]
+address = 0x82761718
+size = 0x2D54
+
+[[main.functions]]
+address = 0x8276AF58
+size = 0x78
+
+[[main.functions]]
+address = 0x8276B31C
+size = 0x4CC
+
+[[main.functions]]
+address = 0x8276CA48
+size = 0x68C
+
+[[main.functions]]
+address = 0x8276D288
+size = 0x108
+
+[[main.functions]]
+address = 0x82770A30
+size = 0x994
+
+[[main.functions]]
+address = 0x827736D0
+size = 0x884
+
+[[main.functions]]
+address = 0x82777B34
+size = 0x1BE4
+
+[[main.functions]]
+address = 0x82778FE8
+size = 0x730
+
+[[main.functions]]
+address = 0x82788D98
+size = 0x1B0
+
+[[main.functions]]
+address = 0x82789158
+size = 0x3C
+
+[[main.functions]]
+address = 0x827894F4
+size = 0x1B8
+
+[[main.functions]]
+address = 0x82796D94
+size = 0xC18
+
+[[main.functions]]
+address = 0x8279BF5C
+size = 0x23C
+
+[[main.functions]]
+address = 0x827A3FDC
+size = 0x668
+
+[[main.functions]]
+address = 0x827A4044
+size = 0x600
+
+[[main.functions]]
+address = 0x827A7DD0
+size = 0x11C8
+
+[[main.functions]]
+address = 0x827A8AB0
+size = 0x4E8
+
+[[main.functions]]
+address = 0x827A903C
+size = 0x11C
+
+[[main.functions]]
+address = 0x827A90AC
+size = 0xAC
+
+[[main.functions]]
+address = 0x827AB4C4
+size = 0x304
+
+[[main.functions]]
+address = 0x827AE078
+size = 0x60C
+
+[[main.functions]]
+address = 0x827B0788
+size = 0x26C
+
+[[main.functions]]
+address = 0x827B7340
+size = 0x388
+
+[[main.functions]]
+address = 0x827B73F0
+size = 0x2D8
+
+[[main.functions]]
+address = 0x827B74C0
+size = 0x208
+
+[[main.functions]]
+address = 0x827B78F4
+size = 0x120
+
+[[main.functions]]
+address = 0x827B94D8
+size = 0x430
+
+[[main.functions]]
+address = 0x827B95FC
+size = 0x30C
+
+[[main.functions]]
+address = 0x827B970C
+size = 0x1FC
+
+[[main.functions]]
+address = 0x827B9804
+size = 0x104
+
+[[main.functions]]
+address = 0x827C8FD8
+size = 0x9B8
+
+[[main.functions]]
+address = 0x827CEAC0
+size = 0x50C
+
+[[main.functions]]
+address = 0x827D3400
+size = 0x250
+
+[[main.functions]]
+address = 0x827D3F80
+size = 0xEA8
+
+[[main.functions]]
+address = 0x827D6CF0
+size = 0xC7C
+
+[[main.functions]]
+address = 0x827D6F88
+size = 0x9E4
+
+[[main.functions]]
+address = 0x827D71B0
+size = 0x7BC
+
+[[main.functions]]
+address = 0x827DA9F4
+size = 0xAB4
+
+[[main.functions]]
+address = 0x827DF86C
+size = 0xC54
+
+[[main.functions]]
+address = 0x827DFC98
+size = 0x828
+
+[[main.functions]]
+address = 0x827E846C
+size = 0x38
+
+[[main.functions]]
+address = 0x827E92A0
+size = 0x274
+
+[[main.functions]]
+address = 0x827E92E4
+size = 0x230
+
+[[main.functions]]
+address = 0x827E9550
+size = 0x274
+
+[[main.functions]]
+address = 0x827E9594
+size = 0x230
+
+[[main.functions]]
+address = 0x827E9C94
+size = 0x330
+
+[[main.functions]]
+address = 0x827E9D28
+size = 0x29C
+
+[[main.functions]]
+address = 0x827EA74C
+size = 0x360
+
+[[main.functions]]
+address = 0x827EA944
+size = 0x168
+
+[[main.functions]]
+address = 0x827EB384
+size = 0x17C
+
+[[main.functions]]
+address = 0x827EB63C
+size = 0x98
+
+[[main.functions]]
+address = 0x827EC2D8
+size = 0x274
+
+[[main.functions]]
+address = 0x827EC31C
+size = 0x230
+
+[[main.functions]]
+address = 0x827EC588
+size = 0x274
+
+[[main.functions]]
+address = 0x827EC5CC
+size = 0x230
+
+[[main.functions]]
+address = 0x827ECA40
+size = 0xF1C
+
+[[main.functions]]
+address = 0x827ED75C
+size = 0x200
+
+[[main.functions]]
+address = 0x827EDFA0
+size = 0xB4
+
+[[main.functions]]
+address = 0x827EE0D4
+size = 0xC40
+
+[[main.functions]]
+address = 0x827EEC7C
+size = 0x98
+
+[[main.functions]]
+address = 0x827EED58
+size = 0x1614
+
+[[main.functions]]
+address = 0x827F00E8
+size = 0x284
+
+[[main.functions]]
+address = 0x827F0BEC
+size = 0x120
+
+[[main.functions]]
+address = 0x828031D0
+size = 0x3CBC
+
+[[main.functions]]
+address = 0x82808160
+size = 0x325C
+
+[[main.functions]]
+address = 0x82810064
+size = 0x690
+
+[[main.functions]]
+address = 0x8281B658
+size = 0x62C
+
+[[main.functions]]
+address = 0x8281B960
+size = 0x324
+
+[[main.functions]]
+address = 0x8281BCCC
+size = 0x670
+
+[[main.functions]]
+address = 0x8281C120
+size = 0x21C
+
+[[main.functions]]
+address = 0x8281C49C
+size = 0x60
+
+[[main.functions]]
+address = 0x8281C538
+size = 0x554
+
+[[main.functions]]
+address = 0x8281C76C
+size = 0x320
+
+[[main.functions]]
+address = 0x82821354
+size = 0x2F0
+
+[[main.functions]]
+address = 0x82822A38
+size = 0xAC
+
+[[main.functions]]
+address = 0x82823230
+size = 0x4F4
+
+[[main.functions]]
+address = 0x828233C4
+size = 0x360
+
+[[main.functions]]
+address = 0x82825714
+size = 0x274
+
+[[main.functions]]
+address = 0x82827C80
+size = 0x8C
+
+[[main.functions]]
+address = 0x82827CDC
+size = 0x30
+
+[[main.functions]]
+address = 0x8282DCB0
+size = 0x24
+
+[[main.functions]]
+address = 0x8283A3C0
+size = 0x50
+
+[[main.functions]]
+address = 0x8283A444
+size = 0x1B4
+
+[[main.functions]]
+address = 0x8283CF10
+size = 0x604
+
+[[main.functions]]
+address = 0x82845724
+size = 0x1644
+
+[[main.functions]]
+address = 0x828600A0
+size = 0x205C
+
+[[main.functions]]
+address = 0x828600E0
+size = 0x201C
+
+[[main.functions]]
+address = 0x828612CC
+size = 0xE30
+
+[[main.functions]]
+address = 0x82868284
+size = 0x1BC0
+
+[[main.functions]]
+address = 0x8286E234
+size = 0x340
+
+[[main.functions]]
+address = 0x82876E80
+size = 0x164
+
+[[main.functions]]
+address = 0x82877020
+size = 0x248
+
+[[main.functions]]
+address = 0x828772C4
+size = 0x95C
+
+[[main.functions]]
+address = 0x8287783C
+size = 0x3E4
+
+[[main.functions]]
+address = 0x82877CD4
+size = 0x650
+
+[[main.functions]]
+address = 0x82878370
+size = 0x54
+
+[[main.functions]]
+address = 0x8288179C
+size = 0x74
+
+[[main.functions]]
+address = 0x82881800
+size = 0x10
+
+[[main.functions]]
+address = 0x8288180C
+size = 0x4
+
+[[main.functions]]
+address = 0x82881828
+size = 0x98
+
+[[main.functions]]
+address = 0x828818BC
+size = 0x4
+
+[[main.functions]]
+address = 0x82881954
+size = 0x4
+
+[[main.functions]]
+address = 0x82882430
+size = 0xD0
+
+[[main.functions]]
+address = 0x828824DC
+size = 0x24
+
+[[main.functions]]
+address = 0x828824FC
+size = 0x4
+
+[[main.functions]]
+address = 0x82882518
+size = 0x98
+
+[[main.functions]]
+address = 0x828825AC
+size = 0x4
+
+[[main.functions]]
+address = 0x82882644
+size = 0x4
+
+[[main.functions]]
+address = 0x82882670
+size = 0x230
+
+[[main.functions]]
+address = 0x82882890
+size = 0x10
+
+[[main.functions]]
+address = 0x8288289C
+size = 0x4
+
+[[main.functions]]
+address = 0x828828B8
+size = 0x98
+
+[[main.functions]]
+address = 0x8288294C
+size = 0x4
+
+[[main.functions]]
+address = 0x828829E4
+size = 0x4
+
+[[main.functions]]
+address = 0x8288349C
+size = 0x7C
+
+[[main.functions]]
+address = 0x828834FC
+size = 0x1C
+
+[[main.functions]]
+address = 0x82883530
+size = 0x98
+
+[[main.functions]]
+address = 0x82883690
+size = 0x6C
+
+[[main.functions]]
+address = 0x828836D4
+size = 0x28
+
+[[main.functions]]
+address = 0x828836E0
+size = 0x1C
+
+[[main.functions]]
+address = 0x82883714
+size = 0x98
+
+[[main.functions]]
+address = 0x8288386C
+size = 0x74
+
+[[main.functions]]
+address = 0x828838C4
+size = 0x1C
+
+[[main.functions]]
+address = 0x828838F8
+size = 0x98
+
+[[main.functions]]
+address = 0x82883A4C
+size = 0x74
+
+[[main.functions]]
+address = 0x82883AA4
+size = 0x1C
+
+[[main.functions]]
+address = 0x82883AD8
+size = 0x98
+
+[[main.functions]]
+address = 0x82883C2C
+size = 0x74
+
+[[main.functions]]
+address = 0x82883C84
+size = 0x1C
+
+[[main.functions]]
+address = 0x82883CB8
+size = 0x98
+
+[[main.functions]]
+address = 0x82883E7C
+size = 0x68
+
+[[main.functions]]
+address = 0x82883EC8
+size = 0x1C
+
+[[main.functions]]
+address = 0x82883EFC
+size = 0x98
+
+[[main.functions]]
+address = 0x82884054
+size = 0x74
+
+[[main.functions]]
+address = 0x828840AC
+size = 0x1C
+
+[[main.functions]]
+address = 0x828840E0
+size = 0x98
+
+[[main.functions]]
+address = 0x82884238
+size = 0xA0
+
+[[main.functions]]
+address = 0x828842C8
+size = 0x10
+
+[[main.functions]]
+address = 0x828842D4
+size = 0x4
+
+[[main.functions]]
+address = 0x828842F0
+size = 0x98
+
+[[main.functions]]
+address = 0x82884384
+size = 0x4
+
+[[main.functions]]
+address = 0x8288441C
+size = 0x4
+
+[[main.functions]]
+address = 0x82884448
+size = 0xA0
+
+[[main.functions]]
+address = 0x828844D8
+size = 0x10
+
+[[main.functions]]
+address = 0x828844E4
+size = 0x4
+
+[[main.functions]]
+address = 0x82884500
+size = 0x98
+
+[[main.functions]]
+address = 0x82884594
+size = 0x4
+
+[[main.functions]]
+address = 0x8288462C
+size = 0x4
+
+[[main.functions]]
+address = 0x82884670
+size = 0x108
+
+[[main.functions]]
+address = 0x8288474C
+size = 0x2C
+
+[[main.functions]]
+address = 0x82884758
+size = 0x20
+
+[[main.functions]]
+address = 0x82884790
+size = 0x98
+
+[[main.functions]]
+address = 0x828848E4
+size = 0x40
+
+[[main.functions]]
+address = 0x82884908
+size = 0x1C
+
+[[main.functions]]
+address = 0x8288493C
+size = 0x98
+
+[[main.functions]]
+address = 0x82884A94
+size = 0x84
+
+[[main.functions]]
+address = 0x82884AFC
+size = 0x1C
+
+[[main.functions]]
+address = 0x82884B30
+size = 0x98
+
+[[main.functions]]
+address = 0x82884C88
+size = 0x9C
+
+[[main.functions]]
+address = 0x82884D10
+size = 0x14
+
+[[main.functions]]
+address = 0x82884D20
+size = 0x4
+
+[[main.functions]]
+address = 0x82884D3C
+size = 0x98
+
+[[main.functions]]
+address = 0x82884DD0
+size = 0x4
+
+[[main.functions]]
+address = 0x82884E68
+size = 0x4
+
+[[main.functions]]
+address = 0x82884EF4
+size = 0x6C
+
+[[main.functions]]
+address = 0x82884F50
+size = 0x10
+
+[[main.functions]]
+address = 0x82884F5C
+size = 0x4
+
+[[main.functions]]
+address = 0x82884F78
+size = 0x98
+
+[[main.functions]]
+address = 0x8288500C
+size = 0x4
+
+[[main.functions]]
+address = 0x828850A4
+size = 0x4
+
+[[main.functions]]
+address = 0x828850D4
+size = 0x3C
+
+[[main.functions]]
+address = 0x828850F0
+size = 0x20
+
+[[main.functions]]
+address = 0x828850F8
+size = 0x18
+
+[[main.functions]]
+address = 0x82885128
+size = 0x98
+
+[[main.functions]]
+address = 0x828852CC
+size = 0x98
+
+[[main.functions]]
+address = 0x82885344
+size = 0x20
+
+[[main.functions]]
+address = 0x8288537C
+size = 0x98
+
+[[main.functions]]
+address = 0x828854D4
+size = 0x200
+
+[[main.functions]]
+address = 0x828856C4
+size = 0x10
+
+[[main.functions]]
+address = 0x828856D0
+size = 0x4
+
+[[main.functions]]
+address = 0x828856EC
+size = 0x98
+
+[[main.functions]]
+address = 0x82885780
+size = 0x4
+
+[[main.functions]]
+address = 0x82885818
+size = 0x4
+
+[[main.functions]]
+address = 0x82885854
+size = 0xB0
+
+[[main.functions]]
+address = 0x828858F4
+size = 0x10
+
+[[main.functions]]
+address = 0x82885900
+size = 0x4
+
+[[main.functions]]
+address = 0x8288591C
+size = 0x98
+
+[[main.functions]]
+address = 0x828859B0
+size = 0x4
+
+[[main.functions]]
+address = 0x82885A48
+size = 0x4
+
+[[main.functions]]
+address = 0x82886138
+size = 0x4C8
+
+[[main.functions]]
+address = 0x828865DC
+size = 0x24
+
+[[main.functions]]
+address = 0x828865FC
+size = 0x4
+
+[[main.functions]]
+address = 0x82886618
+size = 0x98
+
+[[main.functions]]
+address = 0x828866AC
+size = 0x4
+
+[[main.functions]]
+address = 0x82886744
+size = 0x4
+
+[[main.functions]]
+address = 0x82886770
+size = 0x22C
+
+[[main.functions]]
+address = 0x8288697C
+size = 0x20
+
+[[main.functions]]
+address = 0x828869B4
+size = 0x98
+
+[[main.functions]]
+address = 0x82886B0C
+size = 0x3C
+
+[[main.functions]]
+address = 0x82886B2C
+size = 0x1C
+
+[[main.functions]]
+address = 0x82886B60
+size = 0x98
+
+[[main.functions]]
+address = 0x82886FFC
+size = 0x254
+
+[[main.functions]]
+address = 0x82887234
+size = 0x1C
+
+[[main.functions]]
+address = 0x82887240
+size = 0x10
+
+[[main.functions]]
+address = 0x8288724C
+size = 0x4
+
+[[main.functions]]
+address = 0x82887268
+size = 0x98
+
+[[main.functions]]
+address = 0x828872FC
+size = 0x4
+
+[[main.functions]]
+address = 0x82887394
+size = 0x4
+
+[[main.functions]]
+address = 0x828874AC
+size = 0x110
+
+[[main.functions]]
+address = 0x828875A4
+size = 0x18
+
+[[main.functions]]
+address = 0x828875B0
+size = 0xC
+
+[[main.functions]]
+address = 0x828875B8
+size = 0x4
+
+[[main.functions]]
+address = 0x828875D4
+size = 0x98
+
+[[main.functions]]
+address = 0x82887668
+size = 0x4
+
+[[main.functions]]
+address = 0x82887700
+size = 0x4
+
+[[main.functions]]
+address = 0x8288773C
+size = 0x58
+
+[[main.functions]]
+address = 0x82887770
+size = 0x24
+
+[[main.functions]]
+address = 0x82887778
+size = 0x1C
+
+[[main.functions]]
+address = 0x828877AC
+size = 0x98
+
+[[main.functions]]
+address = 0x82887B1C
+size = 0x328
+
+[[main.functions]]
+address = 0x82887E2C
+size = 0x18
+
+[[main.functions]]
+address = 0x82887E38
+size = 0xC
+
+[[main.functions]]
+address = 0x82887E40
+size = 0x4
+
+[[main.functions]]
+address = 0x82887E5C
+size = 0x98
+
+[[main.functions]]
+address = 0x82887EF0
+size = 0x4
+
+[[main.functions]]
+address = 0x82887F88
+size = 0x4
+
+[[main.functions]]
+address = 0x82887FC0
+size = 0x20C
+
+[[main.functions]]
+address = 0x82888084
+size = 0x148
+
+[[main.functions]]
+address = 0x82888088
+size = 0x144
+
+[[main.functions]]
+address = 0x828881BC
+size = 0x10
+
+[[main.functions]]
+address = 0x828881C0
+size = 0xC
+
+[[main.functions]]
+address = 0x828881C8
+size = 0x4
+
+[[main.functions]]
+address = 0x828881E4
+size = 0x90
+
+[[main.functions]]
+address = 0x82888270
+size = 0x4
+
+[[main.functions]]
+address = 0x82888300
+size = 0x4
+
+[[main.functions]]
+address = 0x828A86CC
+size = 0x200
+
+[[main.functions]]
+address = 0x828BCEBC
+size = 0x1B4
+
+[[main.functions]]
+address = 0x828C737C
+size = 0x20
+
+[[main.functions]]
+address = 0x828C743C
+size = 0x20
+
+[[main.functions]]
+address = 0x828C7800
+size = 0xC
+
+[[main.functions]]
+address = 0x828C7808
+size = 0x4
+
+[[main.functions]]
+address = 0x828C79A8
+size = 0x20
+
+[[main.functions]]
+address = 0x828C7A24
+size = 0x38
+
+[[main.functions]]
+address = 0x828C7B44
+size = 0x78
+
+[[main.functions]]
+address = 0x828C7B58
+size = 0x64
+
+[[main.functions]]
+address = 0x828C7B6C
+size = 0x50
+
+[[main.functions]]
+address = 0x828C7BAC
+size = 0x10
+
+[[main.functions]]
+address = 0x828C7BB8
+size = 0x4
+
+[[main.functions]]
+address = 0x828C7EA4
+size = 0x84
+
+[[main.functions]]
+address = 0x828C7F00
+size = 0x28
+
+[[main.functions]]
+address = 0x828C8504
+size = 0xE4
+
+[[main.functions]]
+address = 0x828C85D0
+size = 0x18
+
+[[main.functions]]
+address = 0x828C8870
+size = 0xE4
+
+[[main.functions]]
+address = 0x828C888C
+size = 0xC8
+
+[[main.functions]]
+address = 0x828C892C
+size = 0x28
+
+[[main.functions]]
+address = 0x828C8B78
+size = 0x58
+
+[[main.functions]]
+address = 0x828C8BB8
+size = 0x18
+
+[[main.functions]]
+address = 0x828C94D8
+size = 0x19C
+
+[[main.functions]]
+address = 0x828C9630
+size = 0x44
+
+[[main.functions]]
+address = 0x828C97A4
+size = 0x1B0
+
+[[main.functions]]
+address = 0x828C993C
+size = 0x18
+
+[[main.functions]]
+address = 0x828C9A80
+size = 0x70
+
+[[main.functions]]
+address = 0x828C9AD0
+size = 0x20
+
+[[main.functions]]
+address = 0x828C9AE4
+size = 0xC
+
+[[main.functions]]
+address = 0x828C9CF0
+size = 0x34
+
+[[main.functions]]
+address = 0x828C9CFC
+size = 0x28
+
+[[main.functions]]
+address = 0x828CB3C8
+size = 0x34
+
+[[main.functions]]
+address = 0x828CB3D4
+size = 0x28
+
+[[main.functions]]
+address = 0x828CB5B8
+size = 0x2C
+
+[[main.functions]]
+address = 0x828CB5CC
+size = 0x18
+
+[[main.functions]]
+address = 0x828D00D4
+size = 0x30
+
+[[main.functions]]
+address = 0x828D00EC
+size = 0x18
+
+[[main.functions]]
+address = 0x828D0404
+size = 0x30
+
+[[main.functions]]
+address = 0x828D041C
+size = 0x18
+
+[[main.functions]]
+address = 0x828D05E4
+size = 0x22C
+
+[[main.functions]]
+address = 0x828D07E4
+size = 0x2C
+
+[[main.functions]]
+address = 0x828D11B0
+size = 0xF4
+
+[[main.functions]]
+address = 0x828D127C
+size = 0x28
+
+[[main.functions]]
+address = 0x828D13C0
+size = 0x3C
+
+[[main.functions]]
+address = 0x828D13CC
+size = 0x30
+
+[[main.functions]]
+address = 0x828D176C
+size = 0x164
+
+[[main.functions]]
+address = 0x828D18B8
+size = 0x18
+
+[[main.functions]]
+address = 0x828D2280
+size = 0x34
+
+[[main.functions]]
+address = 0x828D22A0
+size = 0x14
+
+[[main.functions]]
+address = 0x828D22A8
+size = 0xC
+
+[[main.functions]]
+address = 0x828D2798
+size = 0x164
+
+[[main.functions]]
+address = 0x828D28E4
+size = 0x18
+
+[[main.functions]]
+address = 0x828D29D4
+size = 0x1B0
+
+[[main.functions]]
+address = 0x828D2B6C
+size = 0x18
+
+[[main.functions]]
+address = 0x828D2E3C
+size = 0x28
+
+[[main.functions]]
+address = 0x828D2E4C
+size = 0x18
+
+[[main.functions]]
+address = 0x828D2F80
+size = 0xA8
+
+[[main.functions]]
+address = 0x828D3010
+size = 0x18
+
+[[main.functions]]
+address = 0x828D32D4
+size = 0x5C
+
+[[main.functions]]
+address = 0x828D3304
+size = 0x2C
+
+[[main.functions]]
+address = 0x828D3680
+size = 0x7C
+
+[[main.functions]]
+address = 0x828D36D8
+size = 0x24
+
+[[main.functions]]
+address = 0x828D38C8
+size = 0x64
+
+[[main.functions]]
+address = 0x828D3914
+size = 0x18
+
+[[main.functions]]
+address = 0x828D4E68
+size = 0x150
+
+[[main.functions]]
+address = 0x828D4FA0
+size = 0x18
+
+[[main.functions]]
+address = 0x828D5144
+size = 0xCC
+
+[[main.functions]]
+address = 0x828D51C0
+size = 0x50
+
+[[main.functions]]
+address = 0x828D51F8
+size = 0x18
+
+[[main.functions]]
+address = 0x828D6E98
+size = 0x64
+
+[[main.functions]]
+address = 0x828D6EE4
+size = 0x18
+
+[[main.functions]]
+address = 0x828DA4F0
+size = 0x64
+
+[[main.functions]]
+address = 0x828DA53C
+size = 0x18
+
+[[main.functions]]
+address = 0x828DA8E8
+size = 0x64
+
+[[main.functions]]
+address = 0x828DA934
+size = 0x18
+
+[[main.functions]]
+address = 0x828DAC44
+size = 0xB8
+
+[[main.functions]]
+address = 0x828DACE4
+size = 0x18
+
+[[main.functions]]
+address = 0x828DB2F4
+size = 0x5C
+
+[[main.functions]]
+address = 0x828DB314
+size = 0x3C
+
+[[main.functions]]
+address = 0x828DC168
+size = 0x78
+
+[[main.functions]]
+address = 0x828DC1C8
+size = 0x18
+
+[[main.functions]]
+address = 0x828DC4BC
+size = 0x9C
+
+[[main.functions]]
+address = 0x828DC540
+size = 0x18
+
+[[main.functions]]
+address = 0x828DC91C
+size = 0xE4
+
+[[main.functions]]
+address = 0x828DC958
+size = 0xA8
+
+[[main.functions]]
+address = 0x828DC994
+size = 0x6C
+
+[[main.functions]]
+address = 0x828DCAF4
+size = 0x30
+
+[[main.functions]]
+address = 0x828DCB00
+size = 0x24
+
+[[main.functions]]
+address = 0x828DCC88
+size = 0x20C
+
+[[main.functions]]
+address = 0x828DCE6C
+size = 0x28
+
+[[main.functions]]
+address = 0x828DCEE8
+size = 0xDC
+
+[[main.functions]]
+address = 0x828DCFAC
+size = 0x18
+
+[[main.functions]]
+address = 0x828DD678
+size = 0xD8
+
+[[main.functions]]
+address = 0x828DD684
+size = 0xCC
+
+[[main.functions]]
+address = 0x828DD794
+size = 0x24
+
+[[main.functions]]
+address = 0x828DD7A4
+size = 0x14
+
+[[main.functions]]
+address = 0x828DD7AC
+size = 0xC
+
+[[main.functions]]
+address = 0x828DD7FC
+size = 0x18
+
+[[main.functions]]
+address = 0x828DD808
+size = 0xC
+
+[[main.functions]]
+address = 0x828DD810
+size = 0x4
+
+[[main.functions]]
+address = 0x828DD9CC
+size = 0x110
+
+[[main.functions]]
+address = 0x828DDA5C
+size = 0x80
+
+[[main.functions]]
+address = 0x828DDE08
+size = 0x34
+
+[[main.functions]]
+address = 0x828DDE14
+size = 0x28
+
+[[main.functions]]
+address = 0x828DDFB0
+size = 0x2C
+
+[[main.functions]]
+address = 0x828DDFC4
+size = 0x18
+
+[[main.functions]]
+address = 0x828DE0B4
+size = 0x50
+
+[[main.functions]]
+address = 0x828DE0C4
+size = 0x40
+
+[[main.functions]]
+address = 0x828DE64C
+size = 0x74
+
+[[main.functions]]
+address = 0x828DE680
+size = 0x40
+
+[[main.functions]]
+address = 0x828DE76C
+size = 0x1B0
+
+[[main.functions]]
+address = 0x828DE904
+size = 0x18
+
+[[main.functions]]
+address = 0x828DEA1C
+size = 0x148
+
+[[main.functions]]
+address = 0x828DEB50
+size = 0x14
+
+[[main.functions]]
+address = 0x828DF0BC
+size = 0x40
+
+[[main.functions]]
+address = 0x828DF0D8
+size = 0x24
+
+[[main.functions]]
+address = 0x828DF150
+size = 0x34
+
+[[main.functions]]
+address = 0x828DF15C
+size = 0x28
+
+[[main.functions]]
+address = 0x828E0C80
+size = 0x64
+
+[[main.functions]]
+address = 0x828E0CCC
+size = 0x18
+
+[[main.functions]]
+address = 0x828E1EA4
+size = 0x40
+
+[[main.functions]]
+address = 0x828E4CC4
+size = 0x1AC
+
+[[main.functions]]
+address = 0x828E4E5C
+size = 0x14
+
+[[main.functions]]
+address = 0x828E4E64
+size = 0xC
+
+[[main.functions]]
+address = 0x828E6DA8
+size = 0x52C
+
+[[main.functions]]
+address = 0x828E6DC8
+size = 0x50C
+
+[[main.functions]]
+address = 0x828E7380
+size = 0x7E0
+
+[[main.functions]]
+address = 0x828E7B48
+size = 0x18
+
+[[main.functions]]
+address = 0x828E7C60
+size = 0x1E4
+
+[[main.functions]]
+address = 0x828E7E2C
+size = 0x18
+
+[[main.functions]]
+address = 0x828E7FB4
+size = 0x728
+
+[[main.functions]]
+address = 0x828E7FDC
+size = 0x700
+
+[[main.functions]]
+address = 0x828E8510
+size = 0x1CC
+
+[[main.functions]]
+address = 0x828E8530
+size = 0x1AC
+
+[[main.functions]]
+address = 0x828E8E70
+size = 0x74
+
+[[main.functions]]
+address = 0x828EA760
+size = 0x34
+
+[[main.functions]]
+address = 0x828EA784
+size = 0x10
+
+[[main.functions]]
+address = 0x828EA78C
+size = 0x8
+
+[[main.functions]]
+address = 0x828F0DFC
+size = 0x98
+
+[[main.functions]]
+address = 0x828F0E50
+size = 0x44
+
+[[main.functions]]
+address = 0x828F2F40
+size = 0x11C
+
+[[main.functions]]
+address = 0x828F32C0
+size = 0x1A8
+
+[[main.functions]]
+address = 0x828F33DC
+size = 0x8C
+
+[[main.functions]]
+address = 0x828F3420
+size = 0x48
+
+[[main.functions]]
+address = 0x828F3430
+size = 0x38
+
+[[main.functions]]
+address = 0x828F34E0
+size = 0x17C
+
+[[main.functions]]
+address = 0x828F35D8
+size = 0x84
+
+[[main.functions]]
+address = 0x828F3614
+size = 0x48
+
+[[main.functions]]
+address = 0x828F3624
+size = 0x38
+
+[[main.functions]]
+address = 0x828F4AB0
+size = 0x42C
+
+[[main.functions]]
+address = 0x828F7CA4
+size = 0x1D8
+
+[[main.functions]]
+address = 0x828F9FE0
+size = 0x810
+
+[[main.functions]]
+address = 0x82902278
+size = 0x8EC
+
+[[main.functions]]
+address = 0x82903A0C
+size = 0x34
+
+[[main.functions]]
+address = 0x82913D94
+size = 0x4F8
+
+[[main.functions]]
+address = 0x8295815C
+size = 0x248
+
+[[main.functions]]
+address = 0x8295D1F4
+size = 0x44
+
+[[main.functions]]
+address = 0x82961A78
+size = 0x248
+
+[[main.functions]]
+address = 0x82961D6C
+size = 0x3CC
+
+[[main.functions]]
+address = 0x8296BD7C
+size = 0x788
+
+[[main.functions]]
+address = 0x82974A74
+size = 0x234
+
+[[main.functions]]
+address = 0x82975978
+size = 0xC8
+
+[[main.functions]]
+address = 0x82978574
+size = 0x4BC
+
+[[main.functions]]
+address = 0x8298BDB4
+size = 0xF8
+
+[[main.functions]]
+address = 0x82990FAC
+size = 0x68
+
+[[main.functions]]
+address = 0x829A4F98
+size = 0x38
+
+[[main.functions]]
+address = 0x829A5004
+size = 0x30
+
+[[main.functions]]
+address = 0x829A506C
+size = 0x28
+
+[[main.functions]]
+address = 0x829A50CC
+size = 0x164
+
+[[main.functions]]
+address = 0x829A5268
+size = 0x134
+
+[[main.functions]]
+address = 0x829BC388
+size = 0xB18
+
+[[main.functions]]
+address = 0x829CEDCC
+size = 0x28
+
+[[main.functions]]
+address = 0x82A1489C
+size = 0x1C

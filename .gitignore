@@ -1,0 +1,21 @@
+# Nada del juego ni generado a partir de el
+*.xex
+*.iso
+*.esm
+*.bsa
+*.bik
+*.nro
+*.elf
+*.nso
+*.nacp
+*.o
+*.a
+*.gcda
+*.dksh
+work/
+disco1/
+hdd/
+ppc_out*/
+__pycache__/
+*.log
+log.txt

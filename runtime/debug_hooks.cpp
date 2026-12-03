@@ -1,0 +1,1190 @@
+#include <cstring>
+#include <atomic>
+#include <ctime>
+// Ganchos de diagnóstico: sustituyen (por ser débiles las originales) funciones del juego
+// para registrar lo que ocurre sin tocar el código recompilado.
+#include "guest.h"
+#include <chrono>
+#include <cstdio>
+
+extern "C" PPC_FUNC(__imp__sub_82110650);
+extern "C" PPC_FUNC(__imp__sub_8255CE38);
+extern "C" PPC_FUNC(__imp__sub_82789040);
+extern "C" PPC_FUNC(__imp__sub_827890A0);
+extern "C" PPC_FUNC(__imp__sub_82789018);
+void GpuDumpState();
+uint32_t GpuSwapCount();
+uint32_t CurrentThreadId();
+static uint32_t CurrentThreadIdForDebug() { return CurrentThreadId(); }
+
+// sub_82110650(pool, tamaño, alineación?) = reserva de memoria del juego. Si devuelve 0 lo anotamos.
+PPC_FUNC(sub_82110650)
+{
+    uint32_t pool = ctx.r3.u32, size = ctx.r4.u32, r5 = ctx.r5.u32, lr = (uint32_t)ctx.lr;
+    __imp__sub_82110650(ctx, base);
+    {   // 24CH: OBLIVION_VTRAP=1 vigila los bloques de 16 KB (bufer de floats FaceGen de 32x32) reservados tras 40 s
+        static const bool vt = std::getenv("OBLIVION_VTRAP") != nullptr;
+        static int armed = 0;
+        static const char* vlr = std::getenv("OBLIVION_VTRAP_LR");   // solo bloques reservados desde este lr (hex)
+        static const uint32_t wantLr = vlr ? (uint32_t)std::strtoul(vlr, nullptr, 16) : 0u;
+        if (vt && size == 16384 && ctx.r3.u32 && !wantLr) { static int nl = 0; if (nl++ < 300) std::fprintf(stderr, "[alloc16k] %08X lr=%08X\n", ctx.r3.u32, lr); }
+        if (vt && size == 16384 && ctx.r3.u32 && armed < 1 && wantLr && lr == wantLr)
+        {
+            static auto t0 = std::chrono::steady_clock::now();
+            if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(0))
+            {
+                armed++;
+                static const bool vs = std::getenv("OBLIVION_VSTEP") != nullptr;
+                if (vs) { static bool en = false; if (!en) { en = true; void VStepEnable(); VStepEnable(); } }
+                void VTrapArmMulti(uint32_t, uint32_t, int); VTrapArmMulti(ctx.r3.u32, ctx.r3.u32 + 16384, vs ? 1000000 : 30);
+                std::fprintf(stderr, "[vtrap] bloque de 16 KB reservado en %08X (lr=%08X): vigilando 5 escrituras\n", ctx.r3.u32, lr);
+            }
+        }
+    }
+    static int fallos = 0;
+    if (ctx.r3.u32 == 0 && fallos < 40)
+    {
+        fallos++;
+        uint32_t w[16] = {};
+        if (pool > 0x1000 && GuestIsCommitted(pool) && GuestIsCommitted(pool + 0x40))
+            for (int i = 0; i < 16; i++) w[i] = __builtin_bswap32(*(uint32_t*)((char*)base + pool + 4 * i));
+        fprintf(stderr, "[ALLOC-NULL] reserva fallida: pool=%08X tam=%u r5=%u lr=%08X\n  pool:", pool, size, r5, lr);
+        for (int i = 0; i < 16; i++) fprintf(stderr, " %08X", w[i]);
+        fprintf(stderr, "\n");
+    }
+}
+
+// Recorre la cadena de marcos de pila del invitado y escribe las direcciones de retorno guardadas.
+void GuestDumpStack(const char* tag, PPCContext& ctx)
+{
+    std::fprintf(stderr, "[pila] %s hilo=%u lr=%08X r1=%08X\n  retornos:", tag, CurrentThreadIdForDebug(), (unsigned)ctx.lr, ctx.r1.u32);
+    uint32_t sp = ctx.r1.u32;
+    for (int i = 0; i < 16 && sp > 0x1000 && GuestIsCommitted(sp); i++)
+    {
+        uint32_t next = GLoad32(sp);
+        if (next <= sp || (next & 3) || next >= 0xF0000000u || !GuestIsCommitted(next - 8)) break;
+        std::fprintf(stderr, " %08X", GLoad32(next - 8));
+        sp = next;
+    }
+    std::fprintf(stderr, "\n");
+}
+
+// ---- Vigilante: cada 10 s escribe dónde está cada hilo del juego --------------------------------
+// ctx.lr se actualiza antes de cada llamada del código recompilado, así que indica la última
+// llamada que hizo el hilo; junto con la cadena de marcos da una idea de en qué punto está.
+#include <unordered_map>
+#include <cmath>
+#include <map>
+#include <mutex>
+#include <thread>
+#include <chrono>
+#include <algorithm>
+#include <tuple>
+#include <vector>
+#include <cstdlib>
+static std::mutex g_wdMutex;
+static std::map<uint32_t, PPCContext*> g_wdThreads;
+
+void WatchdogRegister(uint32_t id, PPCContext* ctx)
+{
+    std::lock_guard<std::mutex> g(g_wdMutex);
+    g_wdThreads[id] = ctx;
+}
+void WatchdogUnregister(uint32_t id)
+{
+    std::lock_guard<std::mutex> g(g_wdMutex);
+    g_wdThreads.erase(id);
+}
+static std::atomic<long> g_fenceWaitUs{0};
+static std::atomic<long> g_realWaits{0};   // 29FX: esperas con la valla aun pendiente
+static std::atomic<uint32_t> g_fenceWaits{0};
+// Perfilador por muestreo (OBLIVION_PROFILE=1): 1000 veces por segundo anota el lr (ultima llamada) de cada hilo
+// del juego y cada 20 s escribe los 12 lr mas frecuentes por hilo. lr apunta justo despues de la llamada.
+static void Report640();
+static void ProfilerStart()
+{
+    if (!std::getenv("OBLIVION_PROFILE")) return;
+    std::thread([] {
+        std::map<uint32_t, std::map<std::tuple<uint32_t, uint32_t, uint32_t>, uint32_t>> hist;   // hilo -> (lr, retorno 1, retorno 2) -> muestras
+        auto last = std::chrono::steady_clock::now();
+        for (;;)
+        {
+            std::this_thread::sleep_for(std::chrono::microseconds(1000));
+            {
+                std::lock_guard<std::mutex> g(g_wdMutex);
+                for (auto& kv : g_wdThreads)
+                {
+                    uint32_t r[2] = {0, 0}, sp = kv.second->r1.u32;
+                    for (int i = 0; i < 2 && sp > 0x1000 && sp < 0xF0000000u && !(sp & 3) && GuestIsCommitted(sp); i++)
+                    {
+                        uint32_t next = GLoad32(sp);
+                        if (next <= sp || (next & 3) || next >= 0xF0000000u || !GuestIsCommitted(next - 8)) break;
+                        r[i] = GLoad32(next - 8); sp = next;
+                    }
+                    hist[kv.first][{(uint32_t)kv.second->lr, r[0], r[1]}]++;
+                }
+            }
+            static const int every = [] { const char* e = std::getenv("OBLIVION_PROFILE_S"); return e ? std::atoi(e) : 20; }();
+            if (std::chrono::steady_clock::now() - last < std::chrono::seconds(every)) continue;
+            last = std::chrono::steady_clock::now();
+            for (auto& th : hist)
+            {
+                uint64_t tot = 0; std::vector<std::pair<uint32_t, std::tuple<uint32_t, uint32_t, uint32_t>>> v;
+                for (auto& e : th.second) { tot += e.second; v.push_back({e.second, e.first}); }
+                std::sort(v.rbegin(), v.rend());
+                std::fprintf(stderr, "[perfil] hilo=%u muestras=%llu:", th.first, (unsigned long long)tot);
+                for (size_t i = 0; i < v.size() && i < 10; i++)
+                    if (v[i].first * 50 >= tot)
+                        std::fprintf(stderr, " %08X<%08X<%08X=%.0f%%", std::get<0>(v[i].second), std::get<1>(v[i].second), std::get<2>(v[i].second), 100.0 * v[i].first / tot);
+                std::fprintf(stderr, "\n");
+            }
+            hist.clear();
+            Report640();
+        }
+    }).detach();
+}
+
+// Vigia de memoria (OBLIVION_WATCH=<direccion hex>): cuando cambia el valor de esa palabra del invitado, anota el lr de cada hilo.
+static void MemWatchStart()
+{
+    const char* e = std::getenv("OBLIVION_WATCH");
+    if (!e) return;
+    uint32_t addr = (uint32_t)std::strtoul(e, nullptr, 16);
+    std::thread([addr] {
+        std::map<std::pair<uint32_t, uint32_t>, uint32_t> hist; long changes = 0, down = 0, up = 0;
+        uint32_t last = 0; auto tl = std::chrono::steady_clock::now();
+        for (;;)
+        {
+            if (!GuestIsCommitted(addr)) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); continue; }
+            uint32_t v = GLoad32(addr);
+            if (v != last)
+            {
+                static int imm = 0;
+                if (imm++ < 40)
+                {
+                    std::fprintf(stderr, "[vigia %08X] %08X -> %08X; hilos:", addr, last, v);
+                    std::lock_guard<std::mutex> g(g_wdMutex);
+                    for (auto& kv : g_wdThreads) std::fprintf(stderr, " %u/%08X", kv.first, (uint32_t)kv.second->lr);
+                    std::fprintf(stderr, "\n");
+                }
+                changes++; if (v < last) down++; else up++;
+                std::lock_guard<std::mutex> g(g_wdMutex);
+                for (auto& kv : g_wdThreads) hist[{kv.first, (uint32_t)kv.second->lr}]++;
+                last = v;
+            }
+            if (std::chrono::steady_clock::now() - tl > std::chrono::seconds(10))
+            {
+                tl = std::chrono::steady_clock::now();
+                std::vector<std::pair<uint32_t, std::pair<uint32_t, uint32_t>>> vv;
+                for (auto& h : hist) vv.push_back({h.second, h.first});
+                std::sort(vv.rbegin(), vv.rend());
+                std::fprintf(stderr, "[vigia %08X] valor=%u cambios=%ld (bajadas %ld, subidas %ld); hilo/lr al cambiar:", addr, last, changes, down, up);
+                for (size_t i = 0; i < vv.size() && i < 16; i++) std::fprintf(stderr, " %u/%08X=%u", vv[i].second.first, vv[i].second.second, vv[i].first);
+                std::fprintf(stderr, "\n");
+                hist.clear(); changes = down = up = 0;
+            }
+        }
+    }).detach();
+}
+
+// 23AX: detector de parones: si pasan mas de 0,8 s sin fotograma nuevo, anota que hace cada hilo del juego (varias veces
+// durante el paron) y cuanto duro. OBLIVION_STALLDET=0 lo quita.
+std::atomic<uint32_t> g_waitDev{0}, g_waitArg{0};
+static void DumpGuestThreads(const char* tag)
+{
+    for (auto& kv : g_wdThreads)
+    {
+        PPCContext& c = *kv.second;
+        uint32_t sp = c.r1.u32;
+        std::fprintf(stderr, "%s hilo=%u lr=%08X r3=%08X ret:", tag, kv.first, (unsigned)c.lr, c.r3.u32);
+        for (int i = 0; i < 12 && sp > 0x1000 && sp < 0xF0000000u && !(sp & 3) && GuestIsCommitted(sp); i++)
+        {
+            uint32_t next = GLoad32(sp);
+            if (next <= sp || (next & 3) || next >= 0xF0000000u || !GuestIsCommitted(next - 8)) break;
+            std::fprintf(stderr, " %08X", GLoad32(next - 8));
+            sp = next;
+        }
+        std::fprintf(stderr, "\n");
+    }
+}
+void DumpGuestThreadsPub(const char* tag) { std::lock_guard<std::mutex> g(g_wdMutex); DumpGuestThreads(tag); }
+static void StallDetectorStart()
+{
+    const char* e = std::getenv("OBLIVION_STALLDET"); if (e && std::atoi(e) == 0) return;
+    std::thread([] {
+        uint32_t last = GpuSwapCount(); auto tLast = std::chrono::steady_clock::now(); int dumps = 0, stalls = 0;
+        for (;;)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            uint32_t sw = GpuSwapCount(); auto now = std::chrono::steady_clock::now();
+            double gap = std::chrono::duration<double>(now - tLast).count();
+            if (sw != last)
+            {
+                if (dumps) std::fprintf(stderr, "[paron] #%d terminado: %.1f s sin fotogramas\n", stalls, gap);
+                last = sw; tLast = now; dumps = 0; continue;
+            }
+            if (last == 0 || stalls > 40) continue;
+            if (gap > 0.8 && dumps < 3 && gap > 0.8 + 0.5 * dumps)
+            {
+                if (!dumps) stalls++;
+                dumps++;
+                std::lock_guard<std::mutex> g(g_wdMutex);
+                std::fprintf(stderr, "[paron] #%d: %.1f s sin fotograma nuevo (fotogramas=%u); estado de los hilos:\n", stalls, gap, sw);
+                DumpGuestThreads("[paron]");
+                if (stalls <= 2 && dumps == 1) GpuDumpState();
+                if (uint32_t dv = g_waitDev.load())
+                {
+                    std::fprintf(stderr, "[paron] espera sub_8255CE38 arg=%u dispositivo=%08X campos +10368..+10400:", g_waitArg.load(), dv);
+                    for (uint32_t o = 10368; o <= 10400; o += 4) std::fprintf(stderr, " +%u=%08X", o, GLoad32(dv + o));
+                    uint32_t p = GLoad32(dv + 10384); std::fprintf(stderr, " | *(+10384)=%08X +13536=%08X\n", GuestIsCommitted(p) ? GLoad32(p) : 0xDEADDEADu, GLoad32(dv + 13536));
+                }
+            }
+        }
+    }).detach();
+}
+
+void WatchdogStart()
+{
+    ProfilerStart();
+    MemWatchStart();
+    StallDetectorStart();
+    std::thread([] {
+        uint32_t lastSwaps = 0; long lastWait = 0, lastCpu = 0; uint32_t lastN = 0;
+        for (int n = 1; n <= 60; n++)
+        {
+            std::this_thread::sleep_for(std::chrono::seconds(10));
+            std::lock_guard<std::mutex> g(g_wdMutex);
+            {   // rendimiento: fotogramas, tiempo esperando barreras de la GPU y CPU del proceso
+                struct timespec ts; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+                long cpuMs = ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+                uint32_t sw = GpuSwapCount(), wn = g_fenceWaits.load(); long wu = g_fenceWaitUs.load();
+                std::fprintf(stderr, "[perf] t=%ds fotogramas=%u (+%u en 10 s) esperas-fence=%u (+%u) tiempo-en-espera=%ld ms (en 10 s) CPU-proceso=%ld ms (en 10 s)\n",
+                    n * 10, sw, sw - lastSwaps, wn, wn - lastN, (wu - lastWait) / 1000, cpuMs - lastCpu);
+                lastSwaps = sw; lastWait = wu; lastCpu = cpuMs; lastN = wn;
+            }
+            { void FenceReport(); FenceReport(); void LockReport(); LockReport(); }
+            std::fprintf(stderr, "[vigilante] t=%ds hilos=%zu\n", n * 10, g_wdThreads.size());
+            for (auto& kv : g_wdThreads)
+            {
+                PPCContext& c = *kv.second;
+                uint32_t sp = c.r1.u32;
+                std::fprintf(stderr, "[vigilante] hilo=%u lr=%08X r1=%08X r3=%08X ret:", kv.first, (unsigned)c.lr, sp, c.r3.u32);
+                for (int i = 0; i < 10 && sp > 0x1000 && sp < 0xF0000000u && !(sp & 3) && GuestIsCommitted(sp); i++)
+                {
+                    uint32_t next = GLoad32(sp);
+                    if (next <= sp || (next & 3) || next >= 0xF0000000u || !GuestIsCommitted(next - 8)) break;
+                    std::fprintf(stderr, " %08X", GLoad32(next - 8));
+                    sp = next;
+                }
+                std::fprintf(stderr, "\n");
+            }
+        }
+    }).detach();
+}
+
+#ifdef __SWITCH__
+extern "C" char _start[];
+#endif
+// 29FW: resumen de esperas a vallas por sitio
+static std::mutex g_fnMu;
+struct FenceSite { long n = 0, us = 0; uint64_t distIss = 0, distDone = 0; uint32_t type = 0; };
+static std::map<uintptr_t, FenceSite> g_fn;
+void FenceNote(const void* ra, uint32_t distIssued, uint32_t distDone, uint32_t type, long us)
+{
+    std::lock_guard<std::mutex> g(g_fnMu);
+    FenceSite& f = g_fn[(uintptr_t)ra]; f.n++; f.us += us; f.distIss += distIssued; f.distDone += distDone; f.type = type;
+}
+void FenceReport()
+{
+    std::lock_guard<std::mutex> g(g_fnMu);
+    std::vector<std::pair<uintptr_t, FenceSite>> v(g_fn.begin(), g_fn.end());
+    std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second.us > b.second.us; });
+#ifdef __SWITCH__
+    const uintptr_t img = (uintptr_t)_start;
+#else
+    const uintptr_t img = 0;
+#endif
+    char line[1200]; int n = std::snprintf(line, sizeof line, "[vallas] esperas reales (10 s):");
+    for (size_t i = 0; i < v.size() && i < 8 && n < (int)sizeof line - 120; i++)
+        n += std::snprintf(line + n, sizeof line - n, " ra=%lx n=%ld %.0fms tras-emitida=%.1f por-hacer=%.1f tipo=%u;", (unsigned long)(v[i].first - img), v[i].second.n, v[i].second.us / 1000.0,
+                           (double)v[i].second.distIss / v[i].second.n, (double)v[i].second.distDone / v[i].second.n, v[i].second.type);
+    std::fprintf(stderr, "%s\n", line);
+    g_fn.clear();
+}
+// sub_8255CE38(heap, tamaño, ?, alineación) = reserva del asignador principal. Anota las grandes y las que tardan.
+PPC_FUNC(sub_8255CE38)
+{
+    uint32_t heap = ctx.r3.u32, size = ctx.r4.u32, r5 = ctx.r5.u32, r6 = ctx.r6.u32, lr = (uint32_t)ctx.lr;
+    g_waitDev = heap; g_waitArg = size;
+    static int grandes = 0;
+    if (size >= 0x100000 && grandes < 30)
+    {
+        grandes++;
+        std::fprintf(stderr, "[ALLOC-GRANDE] heap=%08X tam=%u (0x%X) r5=%08X r6=%08X lr=%08X\n", heap, size, size, r5, r6, lr);
+    }
+    // 29FW: BlockOnFence(dispositivo r3, valla r4, tipo r6). dispositivo+10396 = ultima valla emitida, *(dispositivo+10384) = ultima
+    // completada por la GPU. Se apunta por sitio de llamada (direccion de vuelta en el codigo generado) cuantas esperas reales hay, su
+    // tiempo y a cuantas vallas iba la GPU por detras de la emitida: el informe [vallas] cada 10 s dice que espera el juego.
+    const uint32_t issued = GLoad32(heap + 10396), donep = GLoad32(heap + 10384), done = (donep && GuestIsCommitted(donep)) ? GLoad32(donep) : 0;
+    const bool pend = size && (int32_t)(done - size) < 0;
+    const void* ra = __builtin_return_address(0);
+    { extern thread_local uint32_t t_bofDev, t_bofR1; extern thread_local bool t_lkArm; if (t_lkArm) { t_bofDev = heap; t_bofR1 = ctx.r1.u32; } }
+    auto t0 = std::chrono::steady_clock::now();
+    __imp__sub_8255CE38(ctx, base);
+    const long wus = (long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+    g_fenceWaitUs += wus;
+    g_fenceWaits++;
+    if (pend) { g_realWaits++; void FenceNote(const void*, uint32_t, uint32_t, uint32_t, long); FenceNote(ra, issued - size, size - done, r5, wus); }
+    long ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    static int lentas = 0;
+    if (ms > 500 && lentas < 20)
+    {
+        lentas++;
+        if (lentas <= 2) GpuDumpState();
+        std::fprintf(stderr, "[ALLOC-LENTA] heap=%08X tam=%u r6=%08X lr=%08X tardo=%ld ms resultado=%08X\n", heap, size, r6, lr, ms, ctx.r3.u32);
+    }
+}
+
+// ---- 22AL: espera del contador obj+640 ---------------------------------------------------------------
+// sub_82789018(obj) = obj->640++ (el bucle principal, una vez por fotograma), sub_827890A0(obj) = obj->640-- (por puntero
+// a funcion: parece un callback que en la consola llega desde la GPU; en el port AUN NO SE LLAMA NUNCA),
+// sub_82789040(obj, max) = while (obj->640 && i++ <= max) Sleep(0); devuelve obj->640 == 0.
+// Como el contador nunca baja, cada espera agotaba sus 30000 vueltas (~8 ms, ~9 por fotograma = ~73 ms) y el juego seguia
+// igual. Mientras no se haya visto NINGUN decremento, el resultado ya se sabe: se comprueba una vez y se vuelve.
+// En cuanto llegue un decremento (cuando se emule lo que falta) se usa la espera original. OBLIVION_WAIT640=1 la fuerza siempre.
+uint32_t CurrentThreadId();
+extern thread_local bool t_isGpuThread;
+static std::atomic<long> g_w640Us{0}, g_w640N{0}, g_d640N{0};
+static std::atomic<bool> g_d640Seen{false};
+static std::atomic<uint32_t> g_d640Thread[64];
+// 23BB: objeto cuyo contador obj+640 = "fotogramas que la GPU aun no ha terminado". El juego lo sube cada fotograma
+// (sub_82789018) y en la consola lo baja un aviso de la GPU (sub_827890A0) que en el port no llega. Ahora lo baja el hilo de
+// la GPU al procesar el fin de cada fotograma (GpuFrameDone640). Sin esto, quien espera a la GPU (p. ej. la deformacion de
+// las caras al hablar, sub_822BFA08) se rendia y no escribia: las bocas no se movian. OBLIVION_FRAME640=0 lo desactiva.
+std::atomic<uint32_t> g_640obj{0};
+static const bool g_frame640 = [] { const char* e = std::getenv("OBLIVION_FRAME640"); return !(e && std::atoi(e) == 0); }();
+void GpuFrameDone640()
+{
+    uint32_t obj = g_640obj.load();
+    if (!g_frame640 || !obj || !GuestIsCommitted(obj + 640) || g_d640Seen.load()) return;   // con avisos reales de la GPU, no hace falta
+    uint32_t* p = (uint32_t*)(g_base + obj + 640);
+    uint32_t cur = __atomic_load_n(p, __ATOMIC_SEQ_CST);
+    for (;;)
+    {
+        uint32_t v = __builtin_bswap32(cur);
+        if (v == 0) return;
+        uint32_t nv = __builtin_bswap32(v - 1);
+        if (__atomic_compare_exchange_n(p, &cur, nv, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return;
+    }
+}
+// 29GM: caras sin esperar. Antes de rehacer la malla de una cara (sub_822B41F8 = RefreshMeshFromBaseMorphExtraData; despues le suman
+// los gestos sub_822BF350/5D0/880/BFA08 = ApplyMorph) el juego espera aqui a que la GPU acabe el fotograma anterior (7-13 % del hilo
+// del juego en la ciudad). Ahora, si la GPU aun no ha acabado, se copian los vertices viejos (GpuShadowAdd): la GPU emulada los lee de la
+// copia hasta el aviso de fin de ese fotograma, y el juego sigue. OBLIVION_COPIACARAS=0 lo quita.
+static const bool g_copiaCaras = [] { const char* e = std::getenv("OBLIVION_COPIACARAS"); return !(e && std::atoi(e) == 0); }();
+bool GpuShadowAdd2(uint32_t cpuAddr, uint32_t n, uint32_t fence, uint32_t donePtr);
+extern std::atomic<uint32_t> g_dec640;
+static std::atomic<long> g_caraN{0}, g_caraKB{0}, g_caraSalta{0}, g_esperaOtras{0}, g_esperaOtrasUs{0};
+struct CaraCopia { uint32_t a, until; };
+static thread_local CaraCopia t_cara[64]; static thread_local int t_caraN = 0; static thread_local bool t_caraSkip = false;
+static bool CaraPend(uint32_t& v0)
+{
+    const uint32_t obj = g_640obj.load();
+    if (!g_copiaCaras || !obj || t_isGpuThread || !g_d640Seen.load(std::memory_order_relaxed)) return false;
+    v0 = GLoad32(obj + 640);
+    return v0 != 0 && v0 < 8;
+}
+static bool CaraCopiada(uint32_t a)
+{
+    const uint32_t d = g_dec640.load();
+    for (int i = 0; i < t_caraN; i++) if (t_cara[i].a == a && (int32_t)(t_cara[i].until - d) > 0) return true;
+    return false;
+}
+extern "C" PPC_FUNC(__imp__sub_822B41F8);
+PPC_EXTERN_FUNC(sub_828E34C8);
+PPC_FUNC(sub_822B41F8)
+{
+    uint32_t v0 = 0; const bool prev = t_caraSkip; t_caraSkip = false;
+    if (CaraPend(v0))
+    {
+        const uint32_t it = ctx.r4.u32, geo = ctx.r3.u32;
+        const uint32_t dst = GuestIsCommitted(it) ? GLoad32(it) : 0, st = GuestIsCommitted(it + 4) ? GLoad32(it + 4) : 0;
+        const uint32_t dat = GuestIsCommitted(geo + 520) ? GLoad32(geo + 520) : 0, nv = dat && GuestIsCommitted(dat + 8) ? (GLoad32(dat + 8) >> 16) : 0;
+        if (dst >= 0xA0000000u && st >= 8 && st <= 128 && nv)
+        {   // primero se lee el contador y luego los avisos: como mucho la copia dura un fotograma de mas, nunca de menos
+            const uint32_t until = g_dec640.load() + v0;
+            if (CaraCopiada(dst)) t_caraSkip = true;
+            else if (GpuShadowAdd2(dst, st * nv, until, 0))
+            {
+                int k = 0; const uint32_t d = g_dec640.load();
+                for (int i = 0; i < t_caraN; i++) if ((int32_t)(t_cara[i].until - d) > 0) t_cara[k++] = t_cara[i];
+                t_caraN = k < 64 ? k : 63; t_cara[t_caraN++] = {dst, until};
+                t_caraSkip = true; g_caraN++; g_caraKB += st * nv >> 10;
+            }
+        }
+    }
+    __imp__sub_822B41F8(ctx, base);
+    t_caraSkip = prev;
+}
+// gestos sobre una cara ya copiada: tampoco esperan
+struct CaraApply { bool prev; CaraApply(uint32_t it) { prev = t_caraSkip; uint32_t v0; t_caraSkip = t_caraN && CaraPend(v0) && GuestIsCommitted(it) && CaraCopiada(GLoad32(it)); } ~CaraApply() { t_caraSkip = prev; } };
+// 29GP: personajes quietos. sub_82651BE0 = bhkCharacterController::Move (lo llama Actor::Move, sub_8238DF40, para cada personaje cercano en
+// cada fotograma): busca el suelo y los choques con trazados de Havok aunque este sentado sin moverse (24 % del hilo del juego en una
+// taberna). Si en las ultimas 8 veces no se ha movido (sin desplazamiento, misma posicion, angulo, indicadores y objeto, sin empujones ni
+// temporizadores), solo se repite 1 de cada OBLIVION_QUIETOS veces (8; 0 o 1 lo quitan). Nunca con el jugador (82B05140).
+static const int g_quietos = [] { const char* e = std::getenv("OBLIVION_QUIETOS"); return e ? std::atoi(e) : 8; }();   // 29GR: 8 (antes 4)
+static std::atomic<long> g_movN{0}, g_movSalta{0}, g_movJug{0};
+static thread_local uint32_t t_moveActor = 0;
+struct Quieto { uint32_t ang[3], dir, flags, obj; float pos[3], disp[3]; uint32_t res; int still, skip; float aPos[3], aDisp[3]; uint32_t aAng[3], aDir, aObj; int aN; };
+PPC_EXTERN_FUNC(sub_8266FA20);   // hkCharacterProxy::getPosition
+static bool QuietoPos(PPCContext& ctx, uint8_t* base, uint32_t obj, float* p)
+{
+    if (!GuestIsCommitted(obj)) return false;
+    const auto r3 = ctx.r3, r4 = ctx.r4; const auto lr = ctx.lr;
+    ctx.r3.u64 = obj; sub_8266FA20(ctx, base);
+    const uint32_t a = ctx.r3.u32; ctx.r3 = r3; ctx.r4 = r4; ctx.lr = lr;
+    if (!GuestIsCommitted(a) || !GuestIsCommitted(a + 8)) return false;
+    for (int i = 0; i < 3; i++) { const uint32_t u = GLoad32(a + 4 * i); std::memcpy(&p[i], &u, 4); }
+    return true;
+}
+extern "C" PPC_FUNC(__imp__sub_8238DF40);
+PPC_FUNC(sub_8238DF40) { const uint32_t prev = t_moveActor; t_moveActor = ctx.r3.u32; __imp__sub_8238DF40(ctx, base); t_moveActor = prev; }
+extern "C" PPC_FUNC(__imp__sub_82651BE0);
+PPC_FUNC(sub_82651BE0)
+{
+    const uint32_t self = ctx.r3.u32, md = ctx.r4.u32, act = t_moveActor;
+    g_movN++;
+    if (g_quietos < 2 || !act || act == GLoad32(0x82B05140)) { if (act) g_movJug++; __imp__sub_82651BE0(ctx, base); return; }
+    thread_local std::unordered_map<uint32_t, Quieto> map;
+    if (map.size() > 512) map.clear();
+    Quieto& q = map[self];
+    auto fl = [](uint32_t a) { const uint32_t u = GLoad32(a); float f; std::memcpy(&f, &u, 4); return f; };
+    const uint32_t obj = GLoad32(self + 8);
+    float pos[3], d[3] = {fl(md + 16), fl(md + 20), fl(md + 24)};
+    auto near = [](const float* a, const float* b, float e) { return std::fabs(a[0] - b[0]) < e && std::fabs(a[1] - b[1]) < e && std::fabs(a[2] - b[2]) < e; };
+    static const float zero[3] = {0, 0, 0};
+    // 29GP: los sentados piden siempre el mismo desplazamiento (hacia la silla) y acaban en el mismo sitio: vale igual que estar quieto
+    const bool quiet = obj && fl(md) > 0.0f && fl(self + 768) <= 0.0f && GLoad32(self + 864) == 0 && (fl(self + 780) <= 0.0f || !near(d, zero, 0.009f))
+                    && GLoad32(self + 752) == 0 && GLoad32(self + 756) == 0 && GLoad32(self + 760) == 0 && QuietoPos(ctx, base, obj, pos);
+    const bool same = quiet && q.obj == obj && q.flags == GLoad32(self + 500) && q.dir == GLoad32(md + 28) && q.ang[0] == GLoad32(md + 4) && q.ang[1] == GLoad32(md + 8)
+                   && q.ang[2] == GLoad32(md + 12) && near(q.pos, pos, 0.001f) && near(q.disp, d, near(d, zero, 0.009f) ? 0.02f : 0.25f);
+    // 29GQ: sentados que se mecen (nunca repiten posicion: oscilan un par de unidades, ~3 cm, hacia la silla). Se guarda un punto de
+    // referencia; si en 20 veces no se han alejado mas de 2,5 unidades ni ha cambiado mucho lo pedido, tambien se saltan. Solo con un
+    // desplazamiento pedido grande (la silla): los que andan se alejan de la referencia en un par de fotogramas.
+    const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    const bool mece = quiet && dl > 20.0f && q.aObj == obj && near(q.aPos, pos, 2.5f) && near(q.aDisp, d, 0.35f * dl) && q.aDir == GLoad32(md + 28)
+                   && q.aAng[0] == GLoad32(md + 4) && q.aAng[1] == GLoad32(md + 8) && q.aAng[2] == GLoad32(md + 12);
+    if (!mece) { q.aObj = quiet ? obj : 0; q.aN = 0; q.aDir = GLoad32(md + 28); for (int i = 0; i < 3; i++) { q.aPos[i] = pos[i]; q.aDisp[i] = d[i]; q.aAng[i] = GLoad32(md + 4 + 4 * i); } }
+    else if (q.aN < 1000) q.aN++;
+    if (((same && q.still >= 8) || q.aN >= 20) && ++q.skip < g_quietos) { g_movSalta++; ctx.r3.u64 = q.res; return; }
+    q.skip = 0;
+    const uint32_t ang[3] = {GLoad32(md + 4), GLoad32(md + 8), GLoad32(md + 12)}, dir = GLoad32(md + 28);
+    __imp__sub_82651BE0(ctx, base);
+    float p2[3] = {0, 0, 0};
+    const bool still = quiet && QuietoPos(ctx, base, obj, p2) && near(p2, pos, 0.001f);
+    const uint32_t flags = GLoad32(self + 500), res = ctx.r3.u32;
+    static const bool diag = std::getenv("OBLIVION_QUIETOSDIAG") != nullptr;
+    if (diag) { static std::map<uint32_t, int> cnt; if (!(same && still) && q.aN < 20 && cnt[self]++ % 100 == 40) std::fprintf(stderr, "[quieto?] actor %08X quiet %d same %d still %d: pos %g %g %g -> %g %g %g (antes %g %g %g), desp %g %g %g (antes %g %g %g), flags %08X/%08X, res %X/%X, ang %08X/%08X, push %08X %08X %08X t %g %g r864 %08X\n", act, quiet, same, still, pos[0], pos[1], pos[2], p2[0], p2[1], p2[2], q.pos[0], q.pos[1], q.pos[2], d[0], d[1], d[2], q.disp[0], q.disp[1], q.disp[2], q.flags, flags, q.res, res, q.ang[2], ang[2], GLoad32(self + 752), GLoad32(self + 756), GLoad32(self + 760), fl(self + 768), fl(self + 780), GLoad32(self + 864)); }
+    if (!still) q.still = 0;
+    else if (q.still == 0 || (same && q.res == res && q.flags == flags)) { if (q.still < 1000) q.still++; }
+    else q.still = 1;
+    q.obj = obj; q.flags = flags; q.res = res; q.dir = dir;
+    for (int i = 0; i < 3; i++) { q.ang[i] = ang[i]; q.pos[i] = p2[i]; q.disp[i] = d[i]; }
+}
+// 29GR: sub_82594C70 = NiAVObject::GetProperty(tipo): recorre la lista de propiedades (this+420; nodo: sig +0, objeto +8) llamando por
+// vtable+76 a NiProperty::Type(), que casi siempre es `li r3,N; blr`. Se lee ese codigo del invitado y se evita la llamada indirecta.
+// Cache directa sin cerrojos: (direccion << 32) | (0x10000 | imm16) si es ese patron, (direccion << 32) | 0 si no lo es.
+// Si algun Type() no es del patron se llama al original entero. OBLIVION_GETPROP=0 lo desactiva.
+extern "C" PPC_FUNC(__imp__sub_82594C70);
+static const bool g_getPropOn = [] { const char* e = std::getenv("OBLIVION_GETPROP"); return !(e && e[0] == '0'); }();
+static std::atomic<uint64_t> g_gpCache[1024];
+static std::atomic<long> g_gpHit{0}, g_gpFallback{0};
+static const bool g_gpDiag = std::getenv("OBLIVION_GETPROPDIAG") != nullptr;
+// 1 = tipo resuelto en ty; 0 = no es el patron
+static inline int GpResolve(uint32_t fn, int32_t& ty)
+{
+    std::atomic<uint64_t>& e = g_gpCache[((fn >> 2) ^ (fn >> 12)) & 1023];
+    const uint64_t v = e.load(std::memory_order_relaxed);
+    if ((uint32_t)(v >> 32) == fn)
+    {
+        ty = (int32_t)(int16_t)(uint16_t)v;
+        return (int)((v >> 16) & 1);
+    }
+    int ok = 0; int32_t t = 0;
+    if (fn >= 0x82110000u && fn < 0x82B60000u - 8 && (fn & 3) == 0)
+    {
+        const uint32_t i0 = GLoad32(fn), i1 = GLoad32(fn + 4);
+        if ((i0 >> 16) == 0x3860 && i1 == 0x4E800020u) { ok = 1; t = (int32_t)(int16_t)(uint16_t)i0; }
+    }
+    e.store(((uint64_t)fn << 32) | (ok ? 0x10000u : 0u) | (uint16_t)t, std::memory_order_relaxed);
+    ty = t;
+    return ok;
+}
+PPC_FUNC(sub_82594C70)
+{
+    if (!g_getPropOn) { __imp__sub_82594C70(ctx, base); return; }
+    const int32_t want = ctx.r4.s32;
+    if (want >= 10) { ctx.r3.u64 = 0; return; }
+    uint32_t node = GLoad32(ctx.r3.u32 + 420);
+    while (node)
+    {
+        const uint32_t next = GLoad32(node), obj = GLoad32(node + 8);   // el siguiente se lee antes que el objeto, como el original
+        if (obj)
+        {
+            int32_t ty;
+            if (!GpResolve(GLoad32(GLoad32(obj) + 76), ty)) { g_gpFallback.store(g_gpFallback.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); __imp__sub_82594C70(ctx, base); return; }
+            if (ty == want) { g_gpHit.store(g_gpHit.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); ctx.r3.u64 = obj; return; }
+        }
+        node = next;
+    }
+    g_gpHit.store(g_gpHit.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    ctx.r3.u64 = 0;
+}
+extern std::atomic<long> g_shEsp, g_shLibre;   // 29GQ
+void CarasReport()
+{
+    std::fprintf(stderr, "[copias] 10 s: %ld esperas al dibujo en curso, %ld evitadas\n", g_shEsp.exchange(0), g_shLibre.exchange(0));
+    if (g_gpDiag) std::fprintf(stderr, "[getprop] 10 s: %ld nativas, %ld al original\n", g_gpHit.exchange(0), g_gpFallback.exchange(0));
+    if (const long n = g_movN.exchange(0)) std::fprintf(stderr, "[quietos] 10 s: %ld movimientos de personajes (%ld del jugador), %ld saltados por estar quietos\n", n, g_movJug.exchange(0), g_movSalta.exchange(0));
+    std::fprintf(stderr, "[caras] 10 s: %ld mallas copiadas (%ld KB), %ld esperas evitadas; otras esperas a la GPU %ld (%ld ms)\n", g_caraN.exchange(0), g_caraKB.exchange(0), g_caraSalta.exchange(0), g_esperaOtras.exchange(0), g_esperaOtrasUs.exchange(0) / 1000);
+}
+PPC_FUNC(sub_82789040)
+{
+    if (t_caraSkip) { g_caraSalta++; ctx.r3.u64 = 1; return; }
+    static const bool prof = std::getenv("OBLIVION_PROFILE") != nullptr, force = std::getenv("OBLIVION_WAIT640") != nullptr;
+    const uint32_t obj = ctx.r3.u32;
+    if (!force && !g_d640Seen.load(std::memory_order_relaxed) && GuestIsCommitted(obj + 640))
+    {
+        if (g_frame640 && GLoad32(obj + 640) != 0 && !t_isGpuThread)
+        {   // 23BB: el contador baja cuando el hilo de la GPU termina el fotograma: se espera como mucho 30 ms
+            auto t0 = std::chrono::steady_clock::now();
+            while (GLoad32(obj + 640) != 0 && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(30)) std::this_thread::yield();
+        }
+        ctx.r3.u64 = GLoad32(obj + 640) == 0 ? 1 : 0;
+        {
+            static std::atomic<long> ok{0}, no{0};
+            if (ctx.r3.u64) ok++; else no++;
+            if ((ok + no) % 2000 == 0) std::fprintf(stderr, "[espera640] %ld esperas resueltas, %ld agotadas (valor actual %u)\n", ok.load(), no.load(), GLoad32(obj + 640));
+        }
+        if (prof) g_w640N++;
+        return;
+    }
+    if (!prof)
+    {   // 24BW: cuenta las veces que la espera de fotogramas en vuelo se agota (el juego seguiria con la GPU atrasada)
+        uint32_t v0 = GuestIsCommitted(obj + 640) ? GLoad32(obj + 640) : 0;
+        auto t0 = std::chrono::steady_clock::now();
+        if (g_copiaCaras && !force && v0 && !t_isGpuThread)
+        {   // 29GM: sin la espera de las caras la cola de la GPU ya no se vacia en cada fotograma, y quien espera "a cero" (cargas,
+            // inventario) agotaba los 30000 intentos (2 s). Se espera a los fotogramas pendientes al entrar, que es lo que hace falta.
+            const uint32_t d0 = g_dec640.load(), mx = ctx.r4.u32; bool ok = false;
+            for (uint32_t i = 0; !(ok = GLoad32(obj + 640) == 0 || g_dec640.load() - d0 >= v0) && i < mx; i++) { ctx.r3.u64 = 0; sub_828E34C8(ctx, base); }
+            ctx.r3.u64 = ok ? 1 : 0;
+        }
+        else __imp__sub_82789040(ctx, base);
+        static std::atomic<long> nOk{0}, nNo{0}, nWait{0}; static std::atomic<long long> usTot{0};
+        long us = (long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+        if (ctx.r3.u32) nOk++; else nNo++;
+        if (v0) { nWait++; usTot += us; g_esperaOtras++; g_esperaOtrasUs += us; }
+        if ((nOk + nNo) % 1200 == 0) std::fprintf(stderr, "[espera640] %ld bien, %ld AGOTADAS, %ld tuvieron que esperar (media %lld us)\n", nOk.load(), nNo.load(), nWait.load(), nWait ? usTot.load() / nWait.load() : 0);
+        return;
+    }
+    uint32_t mx = ctx.r4.u32, lr = (uint32_t)ctx.lr;
+    uint32_t v0 = GuestIsCommitted(obj + 640) ? GLoad32(obj + 640) : 0;
+    auto t0 = std::chrono::steady_clock::now();
+    __imp__sub_82789040(ctx, base);
+    long us = (long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+    g_w640Us += us; g_w640N++;
+    static int shown = 0;
+    if (us > 5000 && shown++ < 15)
+        std::fprintf(stderr, "[espera640] hilo=%u obj=%08X max=%u contador-inicial=%u tardo=%ld us lr=%08X resultado=%u\n", CurrentThreadId(), obj, mx, v0, us, lr, ctx.r3.u32);
+}
+// Resumen cada 10 s (con OBLIVION_PROFILE=1); se llama desde el perfilador.
+static void Report640()
+{
+    std::fprintf(stderr, "[espera640] ultimos 10 s: %ld llamadas, %ld ms esperando; decrementos %ld por hilo (0 = hilo de la GPU):", g_w640N.exchange(0), g_w640Us.exchange(0) / 1000, g_d640N.exchange(0));
+    for (int i = 0; i < 64; i++) if (uint32_t n = g_d640Thread[i].exchange(0)) std::fprintf(stderr, " %d=%u", i, n);
+    std::fprintf(stderr, "\n");
+}
+PPC_FUNC(sub_827890A0)
+{
+    static const bool prof = std::getenv("OBLIVION_PROFILE") != nullptr;
+    if (!g_d640Seen.exchange(true)) std::fprintf(stderr, "[espera640] primer decremento del contador: se vuelve a la espera original\n");
+    if (prof) { g_d640N++; uint32_t t = t_isGpuThread ? 0 : CurrentThreadId(); g_d640Thread[t < 64 ? t : 63]++; }
+    g_dec640++;   // 29GM: antes que el contador del juego (ver sub_822B41F8)
+    __imp__sub_827890A0(ctx, base);
+}
+std::atomic<int> g_hiloJuego{0};   // 29GP (PC): hilo del sistema del juego, para OBLIVION_HOSTINC
+#ifndef __SWITCH__
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+PPC_FUNC(sub_82789018)
+{
+    g_640obj = ctx.r3.u32;
+#ifndef __SWITCH__
+    if (!g_hiloJuego.load(std::memory_order_relaxed)) g_hiloJuego = (int)syscall(SYS_gettid);
+#endif
+    static const bool prof = std::getenv("OBLIVION_PROFILE") != nullptr;
+    static std::atomic<int> shown{0};
+    if (prof && shown++ < 12)
+    {
+        std::fprintf(stderr, "[inc640] hilo=%u obj=%08X valor=%u lr=%08X pila:", t_isGpuThread ? 0 : CurrentThreadId(), ctx.r3.u32, GLoad32(ctx.r3.u32 + 640), (uint32_t)ctx.lr);
+        uint32_t sp = ctx.r1.u32;
+        for (int i = 0; i < 8 && sp > 0x1000 && sp < 0xF0000000u && !(sp & 3) && GuestIsCommitted(sp); i++)
+        {
+            uint32_t next = GLoad32(sp);
+            if (next <= sp || (next & 3) || next >= 0xF0000000u || !GuestIsCommitted(next - 8)) break;
+            std::fprintf(stderr, " %08X", GLoad32(next - 8)); sp = next;
+        }
+        std::fprintf(stderr, "\n");
+    }
+    __imp__sub_82789018(ctx, base);
+}
+
+// 23AR diagnostico (OBLIVION_HEAPDIAG=1): que hilos usan cada monticulo del juego y con que opciones.
+// sub_828E72E8(heap, flags, size) = RtlAllocateHeap del juego; heap+20 = Flags, heap+24 = ForceFlags (bit 0 = HEAP_NO_SERIALIZE)
+extern "C" PPC_FUNC(__imp__sub_828E72E8);
+PPC_FUNC(sub_828E72E8)
+{
+    static const bool hd = std::getenv("OBLIVION_HEAPDIAG") != nullptr;
+    if (hd)
+    {
+        static std::mutex m; static std::map<uint64_t, long> cnt; static long tot = 0;
+        uint32_t heap = ctx.r3.u32, fl = ctx.r4.u32;
+        uint32_t hf = GuestIsCommitted(heap + 24) ? GLoad32(heap + 20) : 0, hff = GuestIsCommitted(heap + 24) ? GLoad32(heap + 24) : 0;
+        uint32_t tid = t_isGpuThread ? 0 : CurrentThreadId();
+        std::lock_guard<std::mutex> g(m);
+        long& c = cnt[((uint64_t)heap << 32) | tid];
+        if (c++ == 0) std::fprintf(stderr, "[heapdiag] hilo %u usa el monticulo %08X (Flags=%08X ForceFlags=%08X flags llamada=%08X -> %s) lr=%08X\n",
+                                   tid, heap, hf, hff, fl, ((hff | fl) & 1) ? "SIN cerrojo" : "con cerrojo", (uint32_t)ctx.lr);
+        ++tot;
+    }
+    __imp__sub_828E72E8(ctx, base);
+}
+
+// ---- 23BB: diagnostico de la sincronizacion labial (solo con OBLIVION_FACEDIAG=1)
+static const bool g_faceDiag = std::getenv("OBLIVION_FACEDIAG") != nullptr;
+// sub_821C7A28(ruta) cambia la extension de la ruta de voz por ".lip"; la llaman sub_8222AAE8 y sub_8238A3A0.
+static std::string GuestCStr(uint32_t a, size_t max = 200)
+{
+    std::string s;
+    for (size_t i = 0; i < max && a && GuestIsCommitted(a + (uint32_t)i); i++) { char c = (char)GLoad8(a + (uint32_t)i); if (!c) break; s += (c >= 32 && c < 127) ? c : '?'; }
+    return s;
+}
+static std::atomic<int> g_lipLog{0};
+PPC_FUNC_IMPL(__imp__sub_821C7A28);
+PPC_FUNC(sub_821C7A28)
+{
+    uint32_t p = ctx.r3.u32, lr = (uint32_t)ctx.lr;
+    std::string before = GuestCStr(p);
+    __imp__sub_821C7A28(ctx, base);
+    if (g_faceDiag && g_lipLog++ < 40) std::fprintf(stderr, "[labios] nombre .lip: '%s' -> '%s' (resultado %u, desde %08X)\n", before.c_str(), GuestCStr(p).c_str(), ctx.r3.u32, lr);
+}
+PPC_FUNC_IMPL(__imp__sub_8222AAE8);
+PPC_FUNC(sub_8222AAE8)
+{
+    uint32_t r3 = ctx.r3.u32, r4 = ctx.r4.u32, r5 = ctx.r5.u32, lr = (uint32_t)ctx.lr;
+    __imp__sub_8222AAE8(ctx, base);
+    if (g_faceDiag && g_lipLog++ < 40) std::fprintf(stderr, "[labios] sub_8222AAE8(r3=%08X r4=%08X '%s' r5=%08X) -> %08X desde %08X\n", r3, r4, GuestCStr(r4, 120).c_str(), r5, ctx.r3.u32, lr);
+}
+PPC_FUNC_IMPL(__imp__sub_8238A3A0);
+PPC_FUNC(sub_8238A3A0)
+{
+    uint32_t r3 = ctx.r3.u32, r4 = ctx.r4.u32, r5 = ctx.r5.u32, lr = (uint32_t)ctx.lr;
+    __imp__sub_8238A3A0(ctx, base);
+    if (g_faceDiag && g_lipLog++ < 40) std::fprintf(stderr, "[labios] sub_8238A3A0(r3=%08X r4=%08X '%s' r5=%08X) -> %08X desde %08X\n", r3, r4, GuestCStr(r4, 120).c_str(), r5, ctx.r3.u32, lr);
+}
+#define LIP_HOOK(fn) \
+PPC_FUNC_IMPL(__imp__##fn); \
+PPC_FUNC(fn) \
+{ \
+    uint32_t r3 = ctx.r3.u32, r4 = ctx.r4.u32, r5 = ctx.r5.u32, lr = (uint32_t)ctx.lr; \
+    std::string s3 = GuestCStr(r3, 120), s4 = GuestCStr(r4, 120); \
+    __imp__##fn(ctx, base); \
+    static std::atomic<int> n{0}; \
+    if (g_faceDiag && n++ < 25) std::fprintf(stderr, "[labios] " #fn "(r3=%08X '%s' r4=%08X '%s' r5=%08X) -> %08X desde %08X\n", r3, s3.c_str(), r4, s4.c_str(), r5, ctx.r3.u32, lr); \
+}
+LIP_HOOK(sub_823ECEC8)
+PPC_FUNC_IMPL(__imp__sub_821C7320);
+PPC_FUNC(sub_821C7320)
+{
+    std::string path = GuestCStr(ctx.r3.u32, 160); uint32_t r4 = ctx.r4.u32;
+    __imp__sub_821C7320(ctx, base);
+    uint32_t obj = ctx.r3.u32;
+    static std::atomic<int> n{0};
+    if (g_faceDiag && n++ < 3 && obj)
+    {
+        std::fprintf(stderr, "[labios] LipTask %08X creada para '%s' (r4=%u); se vigila su contenido\n", obj, path.c_str(), r4);
+        std::thread([obj] {
+            for (int t = 0; t < 12; t++)
+            {
+                std::fprintf(stderr, "[labios] tarea %08X t=%.1fs:", obj, t * 0.5);
+                for (int i = 0; i < 16; i++) std::fprintf(stderr, " %08X", GuestIsCommitted(obj + 4 * i) ? GLoad32(obj + 4 * i) : 0xDEADDEADu);
+                std::fprintf(stderr, "\n");
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            }
+        }).detach();
+    }
+}
+LIP_HOOK(sub_821C7848)
+
+// ---- 23BB: contadores de llamadas a funciones de FaceGen (diagnostico de las bocas) ----
+static std::atomic<long> g_fgCnt[30];
+static const char* g_fgName[30] = {"822BFA08","822BF880","822BF5D0","822BF350","822AAF50","822AB128","822AB3F0","822AD710","822AD818","822AB610","822AB720","822AB8E8","822ABC28","822ABD18","822ABE58","822ABEB8","822AC028","822AC1E0","822AC230","822ABB58","822AC3B0","822AC2A8","822AC4F0","822ACAB0","822ACB20","822AD0F8","822C2D18","8259F268","825A1628","825A12B8"};
+PPC_FUNC_IMPL(__imp__sub_822BFA08);
+static std::mutex g_fgMu; static std::map<uint32_t, std::pair<uint32_t,long>> g_fgDst;   // destino -> (vertices, llamadas)
+PPC_FUNC(sub_822BFA08) { CaraApply caraApply(ctx.r4.u32); g_fgCnt[0]++; { uint32_t q = ctx.r4.u32; uint32_t dst = GuestIsCommitted(q) ? GLoad32(q) : 0, st = GuestIsCommitted(q + 4) ? GLoad32(q + 4) : 0; if (g_faceDiag) { std::lock_guard<std::mutex> lk(g_fgMu); auto& e = g_fgDst[dst]; e.first = ctx.r5.u32 | (st << 20); e.second++; if (ctx.r5.u32 > 1000) { static double mx = 0; static long nz = 0, tot = 0; tot++; if (ctx.f1.f64 != 0) nz++; if (ctx.f1.f64 > mx) mx = ctx.f1.f64; if (tot <= 6) { uint32_t m = ctx.r3.u32, dp = GLoad32(m + 4), cnt = GLoad32(m + 8); long nzb = 0; uint32_t bytes = std::min<uint32_t>(cnt * 12, 65536); for (uint32_t b2 = 0; b2 < bytes; b2 += 4) if (GuestIsCommitted(dp + b2) && GLoad32(dp + b2)) nzb++; std::fprintf(stderr, "[facegen] morph cabeza %08X: datos %08X, %u vertices, palabras no nulas %ld de %u; primeras:", m, dp, cnt, nzb, bytes / 4); for (int k = 0; k < 8; k++) std::fprintf(stderr, " %08X", GuestIsCommitted(dp + 4*k) ? GLoad32(dp + 4 * k) : 0); std::fprintf(stderr, " | morph:"); for (int k = 0; k < 8; k++) std::fprintf(stderr, " %08X", GLoad32(m + 4*k)); std::fprintf(stderr, "\n"); }
+ if (tot % 100 == 0) std::fprintf(stderr, "[facegen] cabeza: %ld morphs, %ld con peso no nulo, peso maximo %g (ultimo morph %08X peso %g)\n", tot, nz, mx, ctx.r3.u32, ctx.f1.f64); } } } uint32_t vbq = GuestIsCommitted(ctx.r4.u32) ? GLoad32(ctx.r4.u32) : 0; uint32_t nv = ctx.r5.u32;
+    { static int once = 0; if (g_faceDiag && !once++) { uint32_t obj = GLoad32(0x82A96628), vt = obj ? GLoad32(obj) : 0, fn = vt ? GLoad32(vt + 76) : 0; std::fprintf(stderr, "[facegen] objeto del bloqueo %08X vtable %08X funcion+76 = %08X\n", obj, vt, fn); } }
+    __imp__sub_822BFA08(ctx, base);
+    if (g_faceDiag && nv > 1000 && vbq) { static int nh = 0; if (nh++ % 40 == 0) { uint32_t h = 2166136261u; for (uint32_t i = 0; i < nv * 12; i++) { h ^= GLoad32(vbq + 4 * i); h *= 16777619u; } std::fprintf(stderr, "[facegen] tras morph: bufer %08X hash %08X (llamada %d)\n", vbq, h, nh); } } }
+static struct FgDstRep { FgDstRep() { if (std::getenv("OBLIVION_FACEDIAG")) std::thread([] { for (;;) { std::this_thread::sleep_for(std::chrono::seconds(4)); std::lock_guard<std::mutex> lk(g_fgMu); if (g_fgDst.empty()) continue; std::string s; for (auto& kv : g_fgDst) { char b[80]; std::snprintf(b, sizeof b, " %08X(v%u,st%u)x%ld", kv.first, kv.second.first & 0xFFFFF, kv.second.first >> 20, kv.second.second); s += b; } std::fprintf(stderr, "[facegen] destinos de morphs estadisticos en 4 s:%s\n", s.c_str()); g_fgDst.clear(); } }).detach(); } } g_fgDstRep;
+PPC_FUNC_IMPL(__imp__sub_822BF880);
+PPC_FUNC(sub_822BF880) { CaraApply caraApply(ctx.r4.u32); g_fgCnt[1]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822BF880 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822BF880(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822BF5D0);
+PPC_FUNC(sub_822BF5D0) { CaraApply caraApply(ctx.r4.u32); g_fgCnt[2]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 4) { uint32_t q = ctx.r4.u32; std::fprintf(stderr, "[facegen] sub_822BF5D0 r3=%08X r5=%u f1=%g desde %08X; *r3:", ctx.r3.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); for (int k = 0; k < 8; k++) std::fprintf(stderr, " %08X", GLoad32(ctx.r3.u32 + 4*k)); std::fprintf(stderr, " | *r4(%08X):", q); for (int k = 0; k < 8; k++) std::fprintf(stderr, " %08X", GuestIsCommitted(q+4*k) ? GLoad32(q + 4*k) : 0); std::fprintf(stderr, "\n"); } __imp__sub_822BF5D0(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822BF350);
+PPC_FUNC(sub_822BF350) { CaraApply caraApply(ctx.r4.u32); g_fgCnt[3]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822BF350 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822BF350(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822AAF50);
+PPC_FUNC(sub_822AAF50) { g_fgCnt[4]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AAF50 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AAF50(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822AB128);
+PPC_FUNC(sub_822AB128) { g_fgCnt[5]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AB128 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AB128(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822AB3F0);
+PPC_FUNC(sub_822AB3F0) { g_fgCnt[6]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AB3F0 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AB3F0(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822AD710);
+PPC_FUNC(sub_822AD710) { g_fgCnt[7]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AD710 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AD710(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822AD818);
+PPC_FUNC(sub_822AD818) { g_fgCnt[8]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AD818 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AD818(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822AB610);
+PPC_FUNC(sub_822AB610) { g_fgCnt[9]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AB610 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AB610(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822AB720);
+PPC_FUNC(sub_822AB720) { g_fgCnt[10]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AB720 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AB720(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822AB8E8);
+PPC_FUNC(sub_822AB8E8) { g_fgCnt[11]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AB8E8 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AB8E8(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822ABC28);
+PPC_FUNC(sub_822ABC28) { g_fgCnt[12]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ABC28 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ABC28(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822ABD18);
+PPC_FUNC(sub_822ABD18) { g_fgCnt[13]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ABD18 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ABD18(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822ABE58);
+PPC_FUNC(sub_822ABE58) { g_fgCnt[14]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ABE58 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ABE58(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822ABEB8);
+PPC_FUNC(sub_822ABEB8) { g_fgCnt[15]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ABEB8 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ABEB8(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822AC028);
+PPC_FUNC(sub_822AC028) { g_fgCnt[16]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AC028 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AC028(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822AC1E0);
+PPC_FUNC(sub_822AC1E0) { g_fgCnt[17]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AC1E0 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AC1E0(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822AC230);
+PPC_FUNC(sub_822AC230) { g_fgCnt[18]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AC230 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AC230(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822ABB58);
+PPC_FUNC(sub_822ABB58) { g_fgCnt[19]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ABB58 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ABB58(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822AC3B0);
+PPC_FUNC(sub_822AC3B0) { g_fgCnt[20]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AC3B0 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AC3B0(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822AC2A8);
+PPC_FUNC(sub_822AC2A8) { g_fgCnt[21]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AC2A8 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AC2A8(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822AC4F0);
+PPC_FUNC(sub_822AC4F0) { g_fgCnt[22]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AC4F0 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AC4F0(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822ACAB0);
+PPC_FUNC(sub_822ACAB0) { g_fgCnt[23]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ACAB0 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ACAB0(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822ACB20);
+PPC_FUNC(sub_822ACB20) { g_fgCnt[24]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ACB20 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ACB20(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822AD0F8);
+PPC_FUNC(sub_822AD0F8) { g_fgCnt[25]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AD0F8 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AD0F8(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822C2D18);
+PPC_FUNC(sub_822C2D18) { g_fgCnt[26]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822C2D18 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822C2D18(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_8259F268);
+PPC_FUNC(sub_8259F268) { g_fgCnt[27]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_8259F268 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_8259F268(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_825A1628);
+PPC_FUNC(sub_825A1628) { g_fgCnt[28]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_825A1628 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_825A1628(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_825A12B8);
+PPC_FUNC(sub_825A12B8) { g_fgCnt[29]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_825A12B8 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_825A12B8(ctx, base); }
+static struct FgReporter { FgReporter() { if (std::getenv("OBLIVION_FACEDIAG")) std::thread([] { long last[30] = {}; for (;;) { std::this_thread::sleep_for(std::chrono::seconds(3)); std::string s; for (int i = 0; i < 30; i++) { long c = g_fgCnt[i].load(); if (c != last[i]) { char b[64]; std::snprintf(b, sizeof b, " %s:+%ld", g_fgName[i], c - last[i]); s += b; last[i] = c; } } if (!s.empty()) std::fprintf(stderr, "[facegen] llamadas en 3 s:%s\n", s.c_str()); } }).detach(); } } g_fgReporter;
+
+// ---- 23BD: diagnostico del cierre al guardar (sub_8235A520 llama a sub_82186808, que separa una ruta, con r6) ----
+PPC_FUNC_IMPL(__imp__sub_8235A520);
+PPC_FUNC(sub_8235A520)
+{
+    static std::atomic<int> n{0};
+    if (n++ < 20)
+    {
+        std::fprintf(stderr, "[guardar-diag] sub_8235A520 r3=%08X r4=%08X r5=%08X r6=%08X r7=%08X desde %08X; r6 texto='%s' r4 texto='%s'\n",
+                     ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, (uint32_t)ctx.lr, GuestCStr(ctx.r6.u32, 80).c_str(), GuestCStr(ctx.r4.u32, 80).c_str());
+        if (ctx.r6.u32 && GuestIsCommitted(ctx.r6.u32))
+        {
+            std::fprintf(stderr, "[guardar-diag]   r6 bytes:");
+            for (int k = 0; k < 16; k++) std::fprintf(stderr, " %08X", GLoad32(ctx.r6.u32 + 4 * k));
+            uint32_t p0 = GLoad32(ctx.r6.u32);
+            std::fprintf(stderr, "\n[guardar-diag]   *r6=%08X texto='%s'; r6+4 -> '%s'\n", p0, GuestCStr(p0, 80).c_str(), GuestCStr(GLoad32(ctx.r6.u32 + 4), 80).c_str());
+            uint32_t f428 = GLoad32(ctx.r6.u32 + 428);
+            std::fprintf(stderr, "[guardar-diag]   campo +428=%08X; +416..+440:", f428);
+            for (int k = 0; k < 7; k++) std::fprintf(stderr, " %08X", GLoad32(ctx.r6.u32 + 416 + 4 * k));
+            if (f428 && GuestIsCommitted(f428)) { std::fprintf(stderr, "\n[guardar-diag]   *+428:"); for (int k = 0; k < 12; k++) std::fprintf(stderr, " %08X", GLoad32(f428 + 4 * k)); std::fprintf(stderr, " nombre fichero='%s'", GuestCStr(f428 + 0x108, 42).c_str()); std::string dn; for (int k = 0; k < 128; k++) { uint16_t c = GLoad16(f428 + 8 + 2 * k); if (!c) break; dn += (c >= 32 && c < 127) ? (char)c : '?'; } std::fprintf(stderr, " nombre visible='%s'", dn.c_str()); }
+            std::fprintf(stderr, "\n");
+        }
+        std::fflush(stderr);
+    }
+    __imp__sub_8235A520(ctx, base);
+}
+
+// ---- 23BF: cierre al guardar partida ----------------------------------------------------------------------
+// sub_82185A68 construye un SaveGameFile (448 bytes) por partida y sub_8214A530 copia ahi su XCONTENT_DATA en un bloque
+// apuntado por el campo +428, que solo reserva si el campo vale 0. El constructor no inicializa ese campo (cuenta con memoria
+// a cero) y en el port llegaba con basura (p. ej. 2): copiaba a la direccion 2 y luego el menu de guardar fallaba al leerla.
+// Si el campo no es un puntero valido del juego, se pone a 0 para que se reserve el bloque.
+PPC_FUNC_IMPL(__imp__sub_8214A530);
+PPC_FUNC(sub_8214A530)
+{
+    uint32_t obj = ctx.r3.u32;
+    if (obj && GuestIsCommitted(obj + 428))
+    {
+        uint32_t f = GLoad32(obj + 428);
+        if (f && (f < 0x40000000u || !GuestIsCommitted(f)))
+        {
+            static int n = 0; if (n++ < 5) std::fprintf(stderr, "[guardar] SaveGameFile %08X: campo +428 con basura (%08X), se pone a 0\n", obj, f);
+            GStore32(obj + 428, 0);
+        }
+    }
+    __imp__sub_8214A530(ctx, base);
+}
+
+// ---- 23BN: el sub-asignador del juego (memoria fisica de recursos de D3D) libera bloques sin pasar por el sistema ----------
+// sub_82111568(asignador r3, bloque r4) mete el bloque en su lista de libres (cabecera: +4 tamano en los 28 bits bajos, +8/+12
+// enlaces). Si despues volcabamos a esa memoria un resolve viejo que guardabamos en la GPU (FlushRT), pisaba las cabeceras y el
+// juego se cerraba al salir a la calle (sub_82111568 escribiendo en 0x3F800008). Se anota la liberacion para que FlushRT la vea.
+void PhysNoteFreed(uint32_t phys, uint32_t size);
+PPC_FUNC_IMPL(__imp__sub_82111568);
+PPC_FUNC(sub_82111568)
+{
+    uint32_t blk = ctx.r4.u32;
+    if (blk >= 0xA0000000u && GuestIsCommitted(blk + 4))
+    {
+        uint32_t size = GLoad32(blk + 4) & 0x0FFFFFFFu;
+        if (size >= 16 && size < 0x10000000u) PhysNoteFreed(blk & 0x1FFFFFFFu, size);
+    }
+    __imp__sub_82111568(ctx, base);
+}
+
+// ---- 24CH diagnostico (OBLIVION_TEXLOADLOG=1): el cargador de texturas del juego (827A3A50) y quien lo llama para las
+// texturas FaceGen de las manos (822AF388 / 822B2A98). Anota los argumentos y el texto (ruta) al que apunten.
+static std::string GuestStr(uint32_t a)
+{
+    std::string s;
+    if (a < 0x40000000u || a >= 0xF0000000u || !GuestIsCommitted(a)) return s;
+    for (int i = 0; i < 120; i++) { uint8_t c = *(g_base + a + i); if (!c) break; if (c < 32 || c > 126) return std::string(); s += (char)c; }
+    return s.size() >= 4 ? s : std::string();
+}
+static void TexLogArgs(const char* tag, PPCContext& ctx)
+{
+    static const bool on = std::getenv("OBLIVION_TEXLOADLOG") != nullptr;
+    static int n = 0;
+    if (!on || n++ > 400) return;
+    uint32_t r[6] = {ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32};
+    std::string strs;
+    for (int i = 0; i < 6; i++)
+    {
+        std::string s = GuestStr(r[i]);
+        if (!s.empty()) strs += " r" + std::to_string(i + 3) + "=\"" + s + "\"";
+        if (GuestIsCommitted(r[i]) && r[i] >= 0x40000000u)   // tambien un nivel de indireccion (objetos con nombre)
+            for (int k = 0; k < 16; k++) { std::string t = GuestStr(GLoad32(r[i] + 4 * k)); if (!t.empty()) { strs += " *(r" + std::to_string(i + 3) + "+" + std::to_string(4 * k) + ")=\"" + t + "\""; break; } }
+    }
+    std::fprintf(stderr, "[texload] %s r3=%08X r4=%08X r5=%08X r6=%08X r7=%08X r8=%08X lr=%08X%s\n", tag, r[0], r[1], r[2], r[3], r[4], r[5], (uint32_t)ctx.lr, strs.c_str());
+}
+PPC_FUNC_IMPL(__imp__sub_827A3A50);
+PPC_FUNC(sub_827A3A50) { TexLogArgs("827A3A50", ctx); __imp__sub_827A3A50(ctx, base); }
+PPC_FUNC_IMPL(__imp__sub_822AF388);
+PPC_FUNC(sub_822AF388)
+{
+    TexLogArgs("822AF388", ctx);
+    static const bool on = std::getenv("OBLIVION_TEXLOADLOG") != nullptr;
+    if (on)
+    {
+        auto F = [](uint32_t a) { uint32_t v = GLoad32(a); float f; std::memcpy(&f, &v, 4); return f; };
+        uint64_t dv = ((uint64_t)GLoad32(0x820B3A90) << 32) | GLoad32(0x820B3A94); double d; std::memcpy(&d, &dv, 8);
+        uint32_t o = ctx.r3.u32, w = GLoad32(o + 28), h = GLoad32(o + 32), b = GLoad32(o + 12 + 4), e = GLoad32(o + 12 + 8);
+        std::fprintf(stderr, "[facegen] bufer %08X-%08X  f31(82A86B08)=%g f0(820B40EC)=%g relleno(82083468)=%g\n", GLoad32(o + 16), GLoad32(o + 20), F(0x82A86B08), F(0x820B40EC), F(0x82083468));
+        std::fprintf(stderr, "[facegen] 822AF388: min(f13)=%g max(f9)=%g escala(f10)=%g f11=%g  %ux%u texeles=%u\n", F(0x820B3F6C), F(0x820B3F68), F(0x8206E0D0), d, w, h, (e - b) / 16);
+        for (uint32_t i = 0; i < 6 && b + 16 * i < e; i++)
+            std::fprintf(stderr, "[facegen]   texel %u: %g %g %g %g\n", i, F(b + 16 * i), F(b + 16 * i + 4), F(b + 16 * i + 8), F(b + 16 * i + 12));
+    }
+    uint32_t o3 = ctx.r3.u32, vb = GLoad32(o3 + 12 + 4), ve = GLoad32(o3 + 12 + 8);
+    { void VTrapDump(); VTrapDump(); static const bool vs = std::getenv("OBLIVION_VSTEP") != nullptr; if (vs) { void VStepDump(); VStepDump(); } }
+    __imp__sub_822AF388(ctx, base);
+    static const bool vt = std::getenv("OBLIVION_VTRAP") != nullptr;
+    (void)vt;
+}
+PPC_FUNC_IMPL(__imp__sub_822B2A98);
+PPC_FUNC(sub_822B2A98) { TexLogArgs("822B2A98", ctx); __imp__sub_822B2A98(ctx, base); }
+
+
+// ---- 29CQ diagnostico: OBLIVION_SETTINGS=<prefijos separados por comas> (p. ej. fLOD,uGrid,fGrass): a los 30 s busca en la
+// imagen del juego los nombres de ajustes (estilo INI "nombre:Seccion") que empiezan por esos prefijos, los objetos que apuntan a
+// cada nombre (valor de 4 bytes justo antes del puntero) y muestra el valor como float y como entero.
+static void SettingsScanStart()
+{
+    const char* e = std::getenv("OBLIVION_SETTINGS");
+    if (!e) return;
+    std::string pref(e);
+    std::thread([pref] {
+        std::this_thread::sleep_for(std::chrono::seconds(30));
+        std::vector<std::string> ps; size_t a = 0;
+        while (a < pref.size()) { size_t b = pref.find(',', a); if (b == std::string::npos) b = pref.size(); ps.push_back(pref.substr(a, b - a)); a = b + 1; }
+        const uint32_t lo = 0x82000000u, hi = 0x83000000u;
+        std::vector<std::pair<uint32_t, std::string>> names;
+        for (uint32_t ad = lo; ad < hi; ad++)
+        {
+            if (!GuestIsCommitted(ad)) { ad = (ad | 0xFFF); continue; }
+            for (auto& p : ps)
+                if (std::memcmp(g_base + ad, p.c_str(), p.size()) == 0 && (ad == lo || g_base[ad - 1] == 0))
+                {
+                    std::string s; for (uint32_t k = 0; k < 64 && g_base[ad + k]; k++) s += (char)g_base[ad + k];
+                    if (s.find(':') != std::string::npos) names.push_back({ad, s});
+                }
+        }
+        std::fprintf(stderr, "[ajustes] %zu nombres encontrados\n", names.size());
+        for (auto& n : names)
+        {
+            int found = 0;
+            for (uint32_t ad = 0x82000000u; ad < 0x83000000u && found < 3; ad += 4)
+            {
+                if (!GuestIsCommitted(ad)) { ad = (ad | 0xFFF) - 3; continue; }
+                if (GLoad32(ad) != n.first) continue;
+                uint32_t v = GLoad32(ad - 4); float f; std::memcpy(&f, &v, 4);
+                std::fprintf(stderr, "[ajustes] %-40s nombre@%08X objeto@%08X valor=%08X (float %g, entero %d)\n", n.second.c_str(), n.first, ad - 4, v, f, (int)v);
+                found++;
+            }
+            if (!found) std::fprintf(stderr, "[ajustes] %-40s nombre@%08X sin objeto\n", n.second.c_str(), n.first);
+        }
+    }).detach();
+}
+static struct SettingsScanInit { SettingsScanInit() { SettingsScanStart(); } } g_settingsScanInit;
+
+// ---- 29CQ: OBLIVION_AJUSTES="nombre:Seccion=valor,..." cambia ajustes internos del juego (la version de Xbox no lee Oblivion.ini).
+// Localiza cada ajuste por su nombre (objeto de 8 bytes: valor + puntero al nombre) y escribe el valor (float si el nombre empieza
+// por 'f', entero si no). Se aplica en cuanto el ajuste tiene su valor inicial y se vuelve a imponer durante 2 minutos por si el
+// juego lo reinicia al arrancar.
+static void AjustesStart()
+{
+    // Perfiles con nombre: OBLIVION_DISTANCIA=medio|alto (medido en la ultima partida: Xbox 32 fps, medio 26, alto 21)
+    std::string spec;
+    if (const char* d = std::getenv("OBLIVION_DISTANCIA"))
+    {
+        if (!std::strcmp(d, "medio")) spec = "fLODFadeOutMultObjects:LOD=10,fLODFadeOutMultItems:LOD=5,fLODFadeOutMultActors:LOD=10,fGrassStartFadeDistance:Grass=3500,fGrassEndDistance:Grass=4500";
+        else if (!std::strcmp(d, "alto")) spec = "fLODFadeOutMultObjects:LOD=15,fLODFadeOutMultItems:LOD=15,fLODFadeOutMultActors:LOD=15,fGrassStartFadeDistance:Grass=7000,fGrassEndDistance:Grass=8000";
+    }
+    if (const char* e = std::getenv("OBLIVION_AJUSTES")) { if (*e) { if (!spec.empty()) spec += ","; spec += e; } }
+    if (spec.empty()) return;
+    std::thread([spec] {
+        struct A { std::string name; std::string val; uint32_t obj = 0; };
+        std::vector<A> as; size_t a = 0;
+        while (a < spec.size())
+        {
+            size_t b = spec.find(',', a); if (b == std::string::npos) b = spec.size();
+            std::string it = spec.substr(a, b - a); a = b + 1;
+            size_t eq = it.find('='); if (eq == std::string::npos) continue;
+            as.push_back({it.substr(0, eq), it.substr(eq + 1)});
+        }
+        auto findObj = [](const std::string& nm) -> uint32_t {
+            uint32_t nameAd = 0;
+            for (uint32_t ad = 0x82000000u; ad < 0x83000000u && !nameAd; ad++)
+            {
+                if (!GuestIsCommitted(ad)) { ad |= 0xFFF; continue; }
+                if (g_base[ad] == (uint8_t)nm[0] && std::memcmp(g_base + ad, nm.c_str(), nm.size() + 1) == 0) nameAd = ad;
+            }
+            if (!nameAd) return 0;
+            for (uint32_t ad = 0x82000000u; ad < 0x83000000u; ad += 4)
+            {
+                if (!GuestIsCommitted(ad)) { ad = (ad | 0xFFF) - 3; continue; }
+                if (GLoad32(ad) == nameAd) return ad - 4;
+            }
+            return 0;
+        };
+        std::this_thread::sleep_for(std::chrono::seconds(10));   // no recorrer la memoria mientras se carga el ejecutable
+        for (int t = 0; t < 1200; t++)
+        {
+            for (auto& x : as)
+            {
+                if (!x.obj) { x.obj = findObj(x.name); if (!x.obj) continue; std::fprintf(stderr, "[ajustes] %s en %08X (valor inicial %08X)\n", x.name.c_str(), x.obj, GLoad32(x.obj)); }
+                uint32_t v;
+                if (x.name[0] == 'f') { float f = (float)std::atof(x.val.c_str()); std::memcpy(&v, &f, 4); }
+                else v = (uint32_t)std::strtoul(x.val.c_str(), nullptr, 0);
+                if (GLoad32(x.obj) != v) { GStore32(x.obj, v); if (t < 50 || t % 100 == 0) std::fprintf(stderr, "[ajustes] %s = %s\n", x.name.c_str(), x.val.c_str()); }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    }).detach();
+}
+static struct AjustesInit { AjustesInit() { AjustesStart(); } } g_ajustesInit;
+
+// ---- 29FN: memcpy del juego (sub_828CE600, la del CRT de la Xbox: 264 instrucciones PowerPC copiando de 8 en 8) con la nativa ----
+// memcpy(r3 = destino, r4 = origen, r5 = bytes) -> r3 = destino. ~1 % del hilo del juego. Si las zonas se solapan con el destino
+// por delante del origen (la copia hacia delante de la original "arrastra" datos), se usa la original para dar el mismo resultado.
+// OBLIVION_MEMCPYNATIVA=0 la quita.
+extern "C" PPC_FUNC(__imp__sub_828CE600);
+static inline uint32_t FoldAddr(uint32_t a)
+{
+#ifdef __SWITCH__
+    return PPC_FOLD_REAL(a);
+#else
+    return a;   // en el PC los alias 0xC0/0xE0 existen de verdad
+#endif
+}
+PPC_FUNC(sub_828CE600)
+{
+    static const bool on = [] { const char* e = std::getenv("OBLIVION_MEMCPYNATIVA"); return !(e && std::atoi(e) == 0); }();
+    const uint32_t d = ctx.r3.u32, s = ctx.r4.u32, n = ctx.r5.u32;
+    if (!on || (d > s && d - s < n) || (uint64_t)d + n > 0x100000000ull || (uint64_t)s + n > 0x100000000ull) { __imp__sub_828CE600(ctx, base); return; }
+    if (n) std::memmove(base + FoldAddr(d), base + FoldAddr(s), n);
+    ctx.r3.u64 = d;
+}
+
+// ---- 29FO: sub_8227BE68(obj, nombre): busqueda por nombre sin distinguir mayusculas (3,2 % del hilo del juego) --------------------
+// La original mide el texto (strlen), reserva sitio en la pila (alloca), copia el texto en minusculas letra a letra
+// (tolower = sub_828CB750: 'A'..'Z' -> +32, el resto igual) y llama a sub_8283F1F8(obj, copia). Aqui la longitud y la copia se hacen
+// en nativo; la copia queda en la pila del invitado igual que en la original (marco de 144 bytes + texto), y luego se llama a la
+// misma funcion. Los registros r25-r31 que la original guarda y restaura no se tocan. OBLIVION_NOMBRENATIVO=0 la quita.
+extern "C" PPC_FUNC(__imp__sub_8227BE68);
+PPC_FUNC(sub_8283F1F8);
+PPC_FUNC(sub_8227BE68)
+{
+    static const bool on = [] { const char* e = std::getenv("OBLIVION_NOMBRENATIVO"); return !(e && std::atoi(e) == 0); }();
+    const uint32_t s = ctx.r4.u32;
+    if (!on || !s) { __imp__sub_8227BE68(ctx, base); return; }
+    const uint8_t* src = base + FoldAddr(s);
+    const size_t len = std::strlen((const char*)src);
+    if (len > 0x10000) { __imp__sub_8227BE68(ctx, base); return; }
+    const uint32_t r1 = ctx.r1.u32, frame = 144 + (uint32_t)((len + 1 + 15) & ~(size_t)15);
+    const uint32_t nr1 = r1 - frame, buf = nr1 + 80;
+    GStore32(nr1, r1);   // enlace al marco anterior (como stwu)
+    uint8_t* dst = base + buf;
+    for (size_t i = 0; i < len; i++) { uint8_t c = src[i]; dst[i] = (uint8_t)(c - 'A') < 26u ? (uint8_t)(c + 32) : c; }
+    dst[len] = 0;
+    ctx.r1.u64 = nr1;
+    ctx.r4.u64 = buf;   // r3 = obj sin cambiar
+    ctx.lr = 0x8227BF04u;   // (direccion de vuelta de la llamada original)
+    sub_8283F1F8(ctx, base);
+    ctx.r1.u64 = r1;
+}
+
+// ---- 29FR: cache del dynamic_cast del juego para herencia multiple (sub_828C9100 = FindMITargetTypeInstance del CRT de MSVC) ----
+// __RTDynamicCast (sub_828C94D8) la llama con r3 = objeto completo, r4 = localizador (COL), r5 = tipo de origen, r6 = desplazamiento
+// del subobjeto de origen, r7 = tipo de destino, y devuelve r3 = descriptor de la clase base (dato fijo de la imagen) o 0. Recorre
+// todas las bases comparando nombres de tipo con strcmp: 1,7 % del hilo del juego. Si ninguna base usa herencia virtual (pdisp < 0
+// en todas: entonces el objeto no interviene), el resultado solo depende de (COL, origen, desplazamiento, destino) y se guarda en una
+// cache por hilo. OBLIVION_RTTICACHE=0 la quita.
+extern "C" PPC_FUNC(__imp__sub_828C9100);
+PPC_FUNC(sub_828C9100)
+{
+    static const bool on = [] { const char* e = std::getenv("OBLIVION_RTTICACHE"); return !(e && std::atoi(e) == 0); }();
+    if (!on) { __imp__sub_828C9100(ctx, base); return; }
+    struct E { uint32_t col, src, off, tgt, res; bool ok; };
+    static thread_local E cache[1024];
+    const uint32_t col = ctx.r4.u32, src = ctx.r5.u32, off = ctx.r6.u32, tgt = ctx.r7.u32;
+    E& e = cache[((col >> 2) ^ (src >> 3) ^ (tgt >> 1) ^ (off * 2654435761u)) & 1023];
+    if (e.ok && e.col == col && e.src == src && e.off == off && e.tgt == tgt) { ctx.r3.u64 = e.res; return; }
+    __imp__sub_828C9100(ctx, base);
+    // solo si ninguna base usa herencia virtual: CHD = COL+16; n = CHD+8; bases = CHD+12; pdisp = BCD+12
+    const uint32_t chd = GLoad32(col + 16), n = GLoad32(chd + 8), arr = GLoad32(chd + 12);
+    if (n == 0 || n > 256) return;
+    for (uint32_t i = 0; i < n; i++) if ((int32_t)GLoad32(GLoad32(arr + 4 * i) + 12) >= 0) return;
+    e = {col, src, off, tgt, ctx.r3.u32, true};
+}
+
+// ---- 29FX (medida): LockResource del Direct3D del juego (sub_8255EC78): (recurso r3, valla r4, tipo r5 = 46 vertices / 47 indices /
+// 48 textura, mip r6, base r7, mip r8, direccion r9, tamano r10, indicadores sp+84). Cuenta por tipo cuantos bloqueos esperan a la GPU
+// (valla aun no completada) y cuantos bytes. Informe [bloqueos] cada 10 s junto a [vallas].
+extern "C" PPC_FUNC(__imp__sub_8255EC78);
+static std::atomic<long> g_lkN[3], g_lkWait[3], g_lkBytes[3], g_lkWaitBytes[3];
+static std::atomic<long> g_lkFlags[3][4];
+// 29GH: bloqueos de vertices abiertos en este hilo (recurso, direccion, tamano)
+void GpuLockNote(uint32_t, uint32_t);
+struct OpenLock { uint32_t res, a, n; };
+static thread_local OpenLock t_open[64]; static thread_local int t_openN = 0;
+static std::atomic<long> g_lkClosed{0}, g_lkLost{0};
+static const bool g_lockFin = [] { const char* e = std::getenv("OBLIVION_LOCKFIN"); return !(e && std::atoi(e) == 0); }();
+static void LockOpen(uint32_t res, uint32_t a, uint32_t n)
+{
+    if (!g_lockFin || !n) return;
+    GpuLockNote(a, n);
+    for (int i = 0; i < t_openN; i++) if (t_open[i].res == res && t_open[i].a == a && t_open[i].n == n) return;
+    if (t_openN == 64) { GpuLockNote(t_open[0].a, t_open[0].n); std::memmove(t_open, t_open + 1, 63 * sizeof(OpenLock)); t_openN = 63; g_lkLost++; }
+    t_open[t_openN++] = {res, a, n};
+}
+static void LockClose(uint32_t res)
+{
+    int k = 0;
+    for (int i = 0; i < t_openN; i++)
+    {
+        const bool hit = t_open[i].res == res;
+        if (hit) { GpuLockNote(t_open[i].a, t_open[i].n); g_lkClosed++; }
+        if (!hit) t_open[k++] = t_open[i];
+    }
+    t_openN = k;
+}
+extern "C" PPC_FUNC(__imp__sub_8255EE98);   // UnlockResource(recurso, base, mip)
+PPC_FUNC(sub_8255EE98) { const uint32_t res = ctx.r3.u32; __imp__sub_8255EE98(ctx, base); if (t_openN) LockClose(res); }
+extern "C" PPC_FUNC(__imp__sub_82789E28);   // escribe los vertices en el bufer bloqueado por sub_8278DD40 (que no lo suelta)
+PPC_FUNC(sub_82789E28) { __imp__sub_82789E28(ctx, base); if (t_openN) { const OpenLock o = t_open[--t_openN]; GpuLockNote(o.a, o.n); g_lkClosed++; } }   // el ultimo abierto
+PPC_FUNC(sub_8255EC78)
+{
+    const uint32_t res = ctx.r3.u32, fence = ctx.r4.u32, type = ctx.r5.u32, size = ctx.r10.u32;
+    const uint32_t flags = GLoad32(ctx.r1.u32 + 84);
+    const int t = type == 46 ? 0 : type == 47 ? 1 : 2;
+    bool pend = false;
+    if (fence)
+    {   // misma cuenta que BlockOnFence: dispositivo global (VdGlobalDevice en 0x82000750 o 0x82000754)
+        static uint32_t devp = 0;
+        (void)devp;
+    }
+    g_lkN[t]++; g_lkBytes[t] += size;
+    g_lkFlags[t][(flags & 0x1000) ? 1 : (flags & 0x2000) ? 2 : (flags & 0x10) ? 3 : 0]++;
+    static const bool kCopia = [] { const char* e = std::getenv("OBLIVION_COPIABLOQUEO"); return !(e && std::atoi(e) == 0); }();
+    extern thread_local uint32_t t_lkAddr, t_lkSize, t_bofDev, t_bofR1; extern thread_local bool t_lkArm;
+    t_lkArm = kCopia && (type == 46 || type == 47) && (flags & 0xFFFF) == 0 && size > 0 && size <= 65536;
+    t_lkAddr = ctx.r9.u32; t_lkSize = size; t_bofDev = 0;
+    { void GpuLockNote(uint32_t, uint32_t); GpuLockNote(ctx.r9.u32, size); }   // 29GD
+    const long w0 = g_realWaits.load();
+    const uint32_t lkA = ctx.r9.u32;
+    __imp__sub_8255EC78(ctx, base);
+    // 29GH: la marca del principio no basta: durante la espera la GPU emulada aun puede leer los bytes viejos (ya con la marca nueva), y
+    // el juego escribe DESPUES de salir de aqui. Se marca otra vez tras la espera y al soltar el bloqueo (sub_8255EE98) o, si no se
+    // suelta (sub_8278DD40), tras la funcion que escribe (sub_82789E28). OBLIVION_LOCKFIN=0 lo quita (para comparar).
+    if (t == 0) LockOpen(res, lkA, size);
+    // (prueba) OBLIVION_LOCKRETRASO=<us>: alarga el hueco entre bloquear y escribir, para ver carreras
+    static const int kRet = [] { const char* e = std::getenv("OBLIVION_LOCKRETRASO"); return e ? std::atoi(e) : 0; }();
+    if (kRet && t == 0 && size) std::this_thread::sleep_for(std::chrono::microseconds(kRet));
+    pend = g_realWaits.load() != w0;
+    t_lkArm = false;
+    if (pend) { g_lkWait[t]++; g_lkWaitBytes[t] += size; }
+    }
+void CarasReport();
+void LockReport()
+{
+    static const char* tn[3] = {"vertices", "indices", "texturas"};
+    char line[600]; int n = std::snprintf(line, sizeof line, "[bloqueos] 10 s:");
+    for (int t = 0; t < 3; t++)
+    {
+        n += std::snprintf(line + n, sizeof line - n, " %s %ld (%ld KB), esperan %ld (%ld KB), indicadores normal/sinsobrescribir/descartar/sinesperar %ld/%ld/%ld/%ld;", tn[t],
+                           g_lkN[t].exchange(0), g_lkBytes[t].exchange(0) >> 10, g_lkWait[t].exchange(0), g_lkWaitBytes[t].exchange(0) >> 10,
+                           g_lkFlags[t][0].exchange(0), g_lkFlags[t][1].exchange(0), g_lkFlags[t][2].exchange(0), g_lkFlags[t][3].exchange(0));
+    }
+    std::fprintf(stderr, "%s cierres marcados %ld, perdidos %ld\n", line, g_lkClosed.exchange(0), g_lkLost.exchange(0));
+    CarasReport();
+}
+
+// ---- 29FX: CBlocker::Check (sub_82569A20): una vuelta de la espera de BlockOnFence. Si la espera viene de un bloqueo pequeno de
+// vertices armado arriba: la valla ya se ha enviado (BlockOnFence hace KickOff antes de la primera vuelta), asi que se copian los bytes
+// que el juego va a reescribir con la valla que se espera (la de BlockOnFence, en su marco: r1 de entrada + 28) y se responde "hecho".
+thread_local uint32_t t_lkAddr = 0, t_lkSize = 0, t_bofDev = 0, t_bofR1 = 0; thread_local bool t_lkArm = false;
+extern "C" PPC_FUNC(__imp__sub_82569A20);
+bool GpuShadowAdd2(uint32_t cpuAddr, uint32_t n, uint32_t fence, uint32_t donePtr);
+PPC_FUNC(sub_82569A20)
+{
+    if (t_lkArm && t_bofDev)
+    {
+        const uint32_t fence = GLoad32(t_bofR1 + 28), donePtr = GLoad32(t_bofDev + 10384);
+        GpuShadowAdd2(t_lkAddr, t_lkSize, fence, donePtr);
+        t_lkArm = false;
+        ctx.r3.u64 = 0;   // "hecho": BlockOnFence sale del bucle
+        return;
+    }
+    __imp__sub_82569A20(ctx, base);
+}

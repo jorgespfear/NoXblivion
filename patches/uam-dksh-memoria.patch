@@ -1,0 +1,56 @@
+diff --git a/source/compiler_iface.cpp b/source/compiler_iface.cpp
+index 7ce5809..563c0b7 100644
+--- a/source/compiler_iface.cpp
++++ b/source/compiler_iface.cpp
+@@ -659,6 +659,32 @@ void DekoCompiler::OutputDksh(const char* dkshFile)
+ 	}
+ }
+ 
++void DekoCompiler::OutputDkshMem(std::vector<unsigned char>& out)
++{
++	DkshHeader hdr = {};
++	hdr.magic        = DKSH_MAGIC;
++	hdr.header_sz    = sizeof(DkshHeader);
++	hdr.control_sz   = Align256(sizeof(DkshHeader) + sizeof(DkshProgramHeader));
++	hdr.code_sz      = Align256((m_stage != pipeline_stage_compute ? 0x80 : 0x00) + m_codeSize) + Align256(m_dataSize);
++	hdr.programs_off = sizeof(DkshHeader);
++	hdr.num_programs = 1;
++	out.clear();
++	auto put = [&](const void* p, size_t n) { const unsigned char* b = (const unsigned char*)p; out.insert(out.end(), b, b + n); };
++	auto align = [&]() { out.resize(Align256(out.size()), 0); };
++	put(&hdr, sizeof(hdr));
++	put(&m_dkph, sizeof(m_dkph));
++	align();
++	if (m_stage != pipeline_stage_compute)
++	{
++		static const char s_padding[s_shaderStartOffset] = "lol nvidia why did you make us waste space here";
++		put(s_padding, sizeof(s_padding));
++		put(&m_nvsh, sizeof(m_nvsh));
++	}
++	put(m_code, m_codeSize);
++	align();
++	if (m_dataSize) { put(m_data, m_dataSize); align(); }
++}
++
+ void DekoCompiler::OutputRawCode(const char* rawFile)
+ {
+ 	FILE* f = fopen(rawFile, "wb");
+diff --git a/source/compiler_iface.h b/source/compiler_iface.h
+index 63e1042..45e5a58 100644
+--- a/source/compiler_iface.h
++++ b/source/compiler_iface.h
+@@ -1,4 +1,5 @@
+ #pragma once
++#include <vector>
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -39,6 +40,8 @@ public:
+ 
+ 	bool CompileGlsl(const char* glsl);
+ 	void OutputDksh(const char* dkshFile);
++	// oblivion-switch-port: el mismo DKSH que OutputDksh, en memoria (para compilar en la consola y guardar en cache)
++	void OutputDkshMem(std::vector<unsigned char>& out);
+ 	void OutputRawCode(const char* rawFile);
+ 	void OutputTgsi(const char* tgsiFile);
+ };

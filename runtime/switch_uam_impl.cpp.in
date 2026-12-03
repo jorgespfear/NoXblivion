@@ -1,0 +1,11 @@
+// Se compila DENTRO de la construccion de uam (tools/build_uam_switch.sh, con sus mismas opciones e includes) y va en libuam.a.
+#include "compiler_iface.h"
+#include <string>
+#include <vector>
+bool UamCompile(int stage, const char* glsl, std::vector<unsigned char>& out)
+{
+    DekoCompiler c{(pipeline_stage)stage};
+    if (!c.CompileGlsl(glsl)) return false;
+    c.OutputDkshMem(out);
+    return true;
+}

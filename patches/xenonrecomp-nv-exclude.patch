@@ -1,0 +1,116 @@
+--- a/XenonRecomp/recompiler.cpp
++++ b/XenonRecomp/recompiler.cpp
+@@ -275,8 +275,8 @@
+     // TODO: we could cache these formats in an array
+     auto r = [&](size_t index)
+         {
+-            if ((config.nonArgumentRegistersAsLocalVariables && (index == 0 || index == 2 || index == 11 || index == 12)) || 
+-                (config.nonVolatileRegistersAsLocalVariables && index >= 14))
++            if ((naLocal && (index == 0 || index == 2 || index == 11 || index == 12)) || 
++                (nvLocal && index >= 14))
+             {
+                 localVariables.r[index] = true;
+                 return fmt::format("r{}", index);
+@@ -286,8 +286,8 @@
+ 
+     auto f = [&](size_t index)
+         {
+-            if ((config.nonArgumentRegistersAsLocalVariables && index == 0) ||
+-                (config.nonVolatileRegistersAsLocalVariables && index >= 14))
++            if ((naLocal && index == 0) ||
++                (nvLocal && index >= 14))
+             {
+                 localVariables.f[index] = true;
+                 return fmt::format("f{}", index);
+@@ -297,8 +297,8 @@
+ 
+     auto v = [&](size_t index)
+         {
+-            if ((config.nonArgumentRegistersAsLocalVariables && (index >= 32 && index <= 63)) ||
+-                (config.nonVolatileRegistersAsLocalVariables && ((index >= 14 && index <= 31) || (!config.nonVolatileKeepVmx128 && index >= 64 && index <= 127))))
++            if ((naLocal && (index >= 32 && index <= 63)) ||
++                (nvLocal && ((index >= 14 && index <= 31) || (!config.nonVolatileKeepVmx128 && index >= 64 && index <= 127))))
+             {
+                 localVariables.v[index] = true;
+                 return fmt::format("v{}", index);
+@@ -397,7 +397,7 @@
+                 {
+                     // oblivion: con non_volatile_keep_vmx128 los v64-v127 siguen en el contexto, asi que sus rutinas (__savevmx_64.. / __restvmx_64..) se siguen llamando
+                     auto vmx128Helper = [&]() { const std::string& n = targetSymbol->name; if (n.find("__savevmx_") != 0 && n.find("__restvmx_") != 0) return false; return std::atoi(n.c_str() + 10) >= 64; };
+-                    if (config.nonVolatileRegistersAsLocalVariables && (targetSymbol->name.find("__rest") == 0 || targetSymbol->name.find("__save") == 0) && !(config.nonVolatileKeepVmx128 && vmx128Helper()))
++                    if (nvLocal && (targetSymbol->name.find("__rest") == 0 || targetSymbol->name.find("__save") == 0) && !(config.nonVolatileKeepVmx128 && vmx128Helper()))
+                     {
+                         // print nothing
+                     }
+@@ -2332,6 +2332,8 @@
+ 
+ bool Recompiler::Recompile(const Function& fn)
+ {
++    nvLocal = config.nonVolatileRegistersAsLocalVariables && !config.nonVolatileExclude.count((uint32_t)fn.base);   // oblivion 29FU
++    naLocal = config.nonArgumentRegistersAsLocalVariables && !config.nonArgumentExclude.count((uint32_t)fn.base);   // oblivion 29FV
+     auto base = fn.base;
+     auto end = base + fn.size;
+     auto* data = (uint32_t*)image.Find(base);
+--- a/XenonRecomp/recompiler_config.cpp
++++ b/XenonRecomp/recompiler_config.cpp
+@@ -1,3 +1,4 @@
++#include <fstream>
+ #include "recompiler_config.h"
+ 
+ void RecompilerConfig::Load(const std::string_view& configFilePath)
+@@ -27,6 +28,24 @@
+         nonArgumentRegistersAsLocalVariables = main["non_argument_as_local"].value_or(false);
+         nonVolatileRegistersAsLocalVariables = main["non_volatile_as_local"].value_or(false);
+         nonVolatileKeepVmx128 = main["non_volatile_keep_vmx128"].value_or(false);   // oblivion
++        {   // oblivion 29FU: lista de funciones (una direccion hex por linea) donde non_volatile_as_local NO se aplica
++            std::string ex = main["non_volatile_exclude_file"].value_or<std::string>("");
++            if (!ex.empty())
++            {
++                std::ifstream in(ex); std::string line;
++                while (std::getline(in, line)) if (!line.empty() && line[0] != '#') nonVolatileExclude.insert((uint32_t)std::stoul(line, nullptr, 16));
++                fmt::println("non_volatile_exclude_file: {} funciones", nonVolatileExclude.size());
++            }
++        }
++        {   // oblivion 29FV: lo mismo para non_argument_as_local
++            std::string ex = main["non_argument_exclude_file"].value_or<std::string>("");
++            if (!ex.empty())
++            {
++                std::ifstream in(ex); std::string line;
++                while (std::getline(in, line)) if (!line.empty() && line[0] != '#') nonArgumentExclude.insert((uint32_t)std::stoul(line, nullptr, 16));
++                fmt::println("non_argument_exclude_file: {} funciones", nonArgumentExclude.size());
++            }
++        }
+ 
+         restGpr14Address = main["restgprlr_14_address"].value_or(0u);
+         saveGpr14Address = main["savegprlr_14_address"].value_or(0u);
+--- a/XenonRecomp/recompiler_config.h
++++ b/XenonRecomp/recompiler_config.h
+@@ -1,4 +1,6 @@
+ #pragma once
++#include <unordered_set>
++#include <cstdint>
+ 
+ struct RecompilerSwitchTable
+ {
+@@ -39,7 +41,9 @@
+     bool crRegistersAsLocalVariables = false;
+     bool nonArgumentRegistersAsLocalVariables = false;
+     bool nonVolatileRegistersAsLocalVariables = false;
+-    bool nonVolatileKeepVmx128 = false;   // oblivion: v64-v127 en el contexto (NXOblivion: sub_8271F3D0 y sub_827551D0 leen v123-v126 sin escribirlos)
++    bool nonVolatileKeepVmx128 = false;
++    std::unordered_set<uint32_t> nonVolatileExclude;
++    std::unordered_set<uint32_t> nonArgumentExclude;   // oblivion 29FV: funciones con r0/r2/r11/r12/f0/v32-v63 en el contexto (non_argument_exclude_file)   // oblivion 29FU: funciones con r14-r31/f14-f31/v14-v31 en el contexto (non_volatile_exclude_file)   // oblivion: v64-v127 en el contexto (NXOblivion: sub_8271F3D0 y sub_827551D0 leen v123-v126 sin escribirlos)
+     uint32_t restGpr14Address = 0;
+     uint32_t saveGpr14Address = 0;
+     uint32_t restFpr14Address = 0;
+--- a/XenonRecomp/recompiler.h
++++ b/XenonRecomp/recompiler.h
+@@ -34,6 +34,8 @@
+     std::string out;
+     size_t cppFileIndex = 0;
+     RecompilerConfig config;
++    bool nvLocal = false;
++    bool naLocal = false;   // oblivion 29FV: non_argument_as_local en la funcion que se esta traduciendo   // oblivion 29FU: non_volatile_as_local en la funcion que se esta traduciendo
+ 
+     bool LoadConfig(const std::string_view& configFilePath);
+ 
