@@ -246,7 +246,7 @@ void WatchdogRegister(uint32_t id, PPCContext* ctx);
 void WatchdogStart();
 int main(int argc, char** argv)
 {
-#define OBLIVION_VERSION "2026-12-03GX (NoXblivion 1.0.0)"
+#define OBLIVION_VERSION "2026-12-03GY (NoXblivion 1.0.1)"
     std::fprintf(stderr, "[version] runtime " OBLIVION_VERSION ", compilado %s %s\n", __DATE__, __TIME__);
 #ifdef __SWITCH__
     void SwitchInit(); SwitchInit();   // registro en la SD y por red, variables por defecto, sockets

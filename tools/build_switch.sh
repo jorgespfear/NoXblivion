@@ -84,7 +84,7 @@ echo "== 3/3  enlace y .nro (deko3d: lib${DEKO3D_LIB:-deko3d}; DEKO3D_LIB=deko3d
 $CXX -specs=$DEVKITPRO/libnx/switch.specs $ARCH -Wl,-Map,"$OUT/$NAME.map" -Wl,--wrap=svcSendSyncRequest,--wrap=svcArbitrateLock,--wrap=svcWaitProcessWideKeyAtomic,--wrap=nvMapCreate,--wrap=nvMapClose,--wrap=nvAddressSpaceMap,--wrap=nvAddressSpaceUnmap,--wrap=nvGpuChannelKickoff,--wrap=nvGpuChannelGetErrorNotification,--wrap=nvGpuChannelGetErrorInfo -o "$OUT/$NAME.elf" "$OBJ"/*.o \
     $( [ -f "$OUT/libuam.a" ] && echo "$OUT/libuam.a" ) \
     -L$PORTLIBS/lib -L$DEVKITPRO/libnx/lib $FFLIBS -l${DEKO3D_LIB:-deko3d} -lSDL2 -lEGL -lglapi -ldrm_nouveau -lnx -lm $PGOL
-$DEVKITPRO/tools/bin/nacptool --create "NoXblivion" "Jorgespfear" "1.0.0" "$OUT/$NAME.nacp"
+$DEVKITPRO/tools/bin/nacptool --create "NoXblivion" "Jorgespfear" "1.0.1" "$OUT/$NAME.nacp"
 $DEVKITPRO/tools/bin/elf2nro "$OUT/$NAME.elf" "$OUT/$NAME.nro" --nacp="$OUT/$NAME.nacp" --icon="$HERE/switch/icono/icon.jpg"
 echo
 echo "Listo: $OUT/$NAME.nro ($(du -h "$OUT/$NAME.nro" | cut -f1))"

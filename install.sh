@@ -30,7 +30,7 @@ done
 pregunta() { [ "$SI" = 1 ] && return 0; local r; read -r -p "$(T "$1 [s/N] " "$2 [y/N] ")" r || return 1; case "$r" in s|S|si|sí|y|Y|yes) return 0;; *) return 1;; esac; }
 
 [ "$(id -u)" != 0 ] || mal "no lo ejecutes como administrador (root)" "do not run it as root"
-echo "== NoXblivion 1.0 =="
+echo "== NoXblivion 1.0.1 =="
 # ---- 1. tu copia del juego
 [ -n "$XEX" ] || { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 [ -d "$XEX" ] && XEX="$XEX/default.xex"
