@@ -34,7 +34,7 @@ Compared with what their authors document (December 2026):
 | | NoXblivion | NXOblivion | viblivion |
 | --- | --- | --- | --- |
 | Starts from | Xbox 360 (recompiled) | Xbox 360 (recompiled) | PC (rebuilt source) |
-| Game version | Disc 1 of the 2-disc edition (`634dd8a2…`) | Original single-disc release (`6b215fed…`) | PC 1.2.0416 data |
+| Game version | Disc 1 of the 2-disc GOTY edition (`634dd8a2…`) | Original single-disc release (`6b215fed…`) | PC 1.2.0416 data |
 | Graphics | Xenos GPU commands interpreted and shaders translated → deko3d | Direct3D function hooks (reNut) → deko3d | Direct3D → Vulkan/NVK |
 
 Highlights (some, such as adaptive resolution, exist in other ports in their own way):
@@ -52,7 +52,7 @@ Highlights (some, such as adaptive resolution, exist in other ports in their own
 
 | | |
 | --- | --- |
-| Platform | Xbox 360, **disc 1 of the 2-disc edition** |
+| Platform | Xbox 360, **disc 1 of the 2-disc Game of the Year Edition (GOTY)** |
 | Title ID / Media ID | `425307D1` / `067DF6B5` (version 0.0.0.5) |
 | `default.xex` size | 11,382,784 bytes |
 | `default.xex` SHA-1 | `ba3a9b78c9d1e481f5b97a8e52891ac2e750b2bf` |
@@ -186,7 +186,7 @@ Comparado con lo que sus autores documentan (diciembre de 2026):
 | | NoXblivion | NXOblivion | viblivion |
 | --- | --- | --- | --- |
 | Parte de | Xbox 360 (recompilado) | Xbox 360 (recompilado) | PC (código reconstruido) |
-| Versión del juego | Disco 1 de la edición de 2 discos (`634dd8a2…`) | Edición original de 1 disco (`6b215fed…`) | Datos de PC 1.2.0416 |
+| Versión del juego | Disco 1 de la edición GOTY de 2 discos (`634dd8a2…`) | Edición original de 1 disco (`6b215fed…`) | Datos de PC 1.2.0416 |
 | Gráficos | Órdenes de la GPU Xenos interpretadas y shaders traducidos → deko3d | Enganche de funciones Direct3D (reNut) → deko3d | Direct3D → Vulkan/NVK |
 
 Características destacadas (algunas, como la resolución adaptable, también existen en otros ports a su manera):
@@ -205,7 +205,7 @@ Se admite **solo este ejecutable** (los puntos de entrada y las tablas son de es
 
 | | |
 | --- | --- |
-| Plataforma | Xbox 360, **disco 1 de la edición de 2 discos** |
+| Plataforma | Xbox 360, **disco 1 de la Edición Juego del Año (GOTY) de 2 discos** |
 | Title ID / Media ID | `425307D1` / `067DF6B5` (versión 0.0.0.5) |
 | `default.xex`, tamaño | 11 382 784 bytes |
 | `default.xex`, SHA-1 | `ba3a9b78c9d1e481f5b97a8e52891ac2e750b2bf` |

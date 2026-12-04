@@ -41,10 +41,10 @@ GOT=$(sha256sum < "$XEX" | cut -d' ' -f1)
 [ "$GOT" = "$SHA" ] || mal "este default.xex no es la versión admitida.
    tu fichero: $GOT
    necesario:  $SHA
-   (Xbox 360, disco 1 de la edición de 2 discos, sin actualizaciones)" "this default.xex is not the supported version.
+   (Xbox 360, disco 1 de la Edición Juego del Año (GOTY) de 2 discos, sin actualizaciones)" "this default.xex is not the supported version.
    your file: $GOT
    required:  $SHA
-   (Xbox 360, disc 1 of the 2-disc edition, no title updates)"
+   (Xbox 360, disc 1 of the 2-disc Game of the Year Edition (GOTY), no title updates)"
 T "     correcto" "     OK"
 
 # ---- 2. programas necesarios
@@ -94,7 +94,13 @@ paso() { # paso <orden...>: al registro; si falla, ensena el final
   if ! "$@" >> "$LOG" 2>&1 < /dev/null; then echo; tail -n 15 "$LOG" | cut -c1-300; mal "ha fallado: $* (registro completo: $LOG)" "failed: $* (full log: $LOG)"; fi
   echo "     ($(( SECONDS - t0 )) s)"
 }
-GENID=$( (cat "$SRC"/config/*.toml "$SRC"/patches/*.patch "$SRC"/tools/*.py "$SRC"/tools/build_host.sh "$SRC"/tools/gen_switch_opt.sh "$SRC"/runtime/*.cpp "$SRC"/runtime/*.h; echo "$SHA") | sha256sum | cut -d' ' -f1)
+# carpetas de compilacion hechas en otra ruta (carpeta movida o renombrada): cmake y meson guardan la ruta y fallan; se rehacen
+if [ -f "$W/XenonRecomp/out/CMakeCache.txt" ] && ! grep -qF "$W/XenonRecomp" "$W/XenonRecomp/out/CMakeCache.txt"; then rm -rf "$W/XenonRecomp/out" "$W/generado"; fi
+for b in build-host build-switch; do
+  if [ -d "$W/uam/$b" ] && ! grep -qsF "$W/uam" "$W/uam/$b/meson-info/meson-info.json"; then rm -rf "$W/uam/$b" "$W/uam_hecho"; fi
+done
+# el codigo generado depende de la configuracion, los parches, las herramientas y de que funciones del juego toca el runtime
+GENID=$( (cat "$SRC"/config/*.toml "$SRC"/patches/*.patch "$SRC"/tools/*.py "$SRC"/tools/build_host.sh "$SRC"/tools/gen_switch_opt.sh; cat "$SRC"/runtime/*.cpp "$SRC"/runtime/*.h | grep -oE 'sub_[0-9A-F]{8}' | sort -u; echo "$SHA") | sha256sum | cut -d' ' -f1)
 T "3/5  Traduciendo el juego ($JOBS procesos; unos minutos)" "3/5  Translating the game ($JOBS jobs; a few minutes)"
 if [ "$(cat "$W/generado" 2>/dev/null)" = "$GENID" ]; then T "     ya estaba hecho" "     already done"
 else
