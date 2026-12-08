@@ -34,11 +34,11 @@ Compared with what their authors document (December 2026):
 | | NoXblivion | NXOblivion | viblivion |
 | --- | --- | --- | --- |
 | Starts from | Xbox 360 (recompiled) | Xbox 360 (recompiled) | PC (rebuilt source) |
-| Game version | Disc 1 of the 2-disc GOTY edition (`634dd8a2…`) | Original single-disc release (`6b215fed…`) | PC 1.2.0416 data |
+| Game version | GOTY, disc 1 (two dumps) | Original single-disc release (`6b215fed…`) | PC 1.2.0416 data |
 | Graphics | Xenos GPU commands interpreted and shaders translated → deko3d | Direct3D function hooks (reNut) → deko3d | Direct3D → Vulkan/NVK |
 
 Highlights (some, such as adaptive resolution, exist in other ports in their own way):
-- **A different game build:** works with a `default.xex` that NXOblivion does not accept (and vice versa).
+- **A different game build:** works with the GOTY `default.xex`, which NXOblivion does not accept (and vice versa).
 - **Settings window at start-up**, English and Spanish: draw distances, objects, shadows, resolution, sharpness, vsync, 20–60 fps limit, fps counter and presets.
 - **Dynamic resolution driven by the real GPU load** (50–100 %) with FSR 1.0-style upscaling; menus and text are always full resolution.
 - **Selectable game language** without touching the original files (`oblivion/idiomas/<name>`).
@@ -48,15 +48,17 @@ Highlights (some, such as adaptive resolution, exist in other ports in their own
 
 ## Required game version
 
-**Only this executable** is supported:
+**Only these executables** are supported:
 
 | | |
 | --- | --- |
-| Platform | Xbox 360, **disc 1 of the 2-disc Game of the Year Edition (GOTY)** |
-| Title ID / Media ID | `425307D1` / `067DF6B5` (version 0.0.0.5) |
-| `default.xex` size | 11,382,784 bytes |
-| `default.xex` SHA-1 | `ba3a9b78c9d1e481f5b97a8e52891ac2e750b2bf` |
-| `default.xex` SHA-256 | `634dd8a253da30242b8770c658c3bd4374d052e8660eaaa6a1cb3f83e94e1469` |
+| Platform | Xbox 360, **Game of the Year Edition (GOTY), disc 1**: either of the two dumps below |
+| Title ID | `425307D1` |
+| Dump A: Media ID, SHA-256 | `067DF6B5` (version 0.0.0.5), `634dd8a253da30242b8770c658c3bd4374d052e8660eaaa6a1cb3f83e94e1469` |
+| Dump B, GOTY (USA) (Disc 1): Media ID, SHA-256 | `122D41F3` (version 0.0.0.24), `7564b78a3e67e16202687304ec3f6c358f97a46b82d7a5fcbcb1a2c861259dbc` |
+| `default.xex` size | 11,382,784 bytes (both) |
+
+Both contain exactly the same game code (only the file header differs) and produce the same port.
 
 No title updates or DLC. PC, PS3 and remaster data do not work.
 
@@ -186,11 +188,11 @@ Comparado con lo que sus autores documentan (diciembre de 2026):
 | | NoXblivion | NXOblivion | viblivion |
 | --- | --- | --- | --- |
 | Parte de | Xbox 360 (recompilado) | Xbox 360 (recompilado) | PC (código reconstruido) |
-| Versión del juego | Disco 1 de la edición GOTY de 2 discos (`634dd8a2…`) | Edición original de 1 disco (`6b215fed…`) | Datos de PC 1.2.0416 |
+| Versión del juego | GOTY, disco 1 (dos copias) | Edición original de 1 disco (`6b215fed…`) | Datos de PC 1.2.0416 |
 | Gráficos | Órdenes de la GPU Xenos interpretadas y shaders traducidos → deko3d | Enganche de funciones Direct3D (reNut) → deko3d | Direct3D → Vulkan/NVK |
 
 Características destacadas (algunas, como la resolución adaptable, también existen en otros ports a su manera):
-- **Otra versión del juego:** funciona con un `default.xex` que NXOblivion no admite (y al revés).
+- **Otra versión del juego:** funciona con el `default.xex` de la GOTY, que NXOblivion no admite (y al revés).
 - **Ventana de configuración al abrir**, en inglés y español, sin editar ficheros: distancias, objetos, sombras, resolución, nitidez, sincronización vertical, límite de 20 a 60 fps, contador de fps y perfiles (Recomendado, Xbox 360 original, Más fotogramas).
 - **Resolución dinámica que mira el trabajo real de la gráfica** (50–100 %), con reescalado propio al estilo de FSR 1.0. Los menús y los textos van siempre a resolución completa.
 - **Idioma del juego a elegir** sin tocar los ficheros originales (`oblivion/idiomas/<nombre>`).
@@ -201,15 +203,17 @@ Características destacadas (algunas, como la resolución adaptable, también ex
 
 ## Versión del juego necesaria
 
-Se admite **solo este ejecutable** (los puntos de entrada y las tablas son de esa compilación; con otro, el script se detiene):
+Se admiten **solo estos ejecutables** (los puntos de entrada y las tablas son de esa compilación; con otro, el instalador se detiene):
 
 | | |
 | --- | --- |
-| Plataforma | Xbox 360, **disco 1 de la Edición Juego del Año (GOTY) de 2 discos** |
-| Title ID / Media ID | `425307D1` / `067DF6B5` (versión 0.0.0.5) |
-| `default.xex`, tamaño | 11 382 784 bytes |
-| `default.xex`, SHA-1 | `ba3a9b78c9d1e481f5b97a8e52891ac2e750b2bf` |
-| `default.xex`, SHA-256 | `634dd8a253da30242b8770c658c3bd4374d052e8660eaaa6a1cb3f83e94e1469` |
+| Plataforma | Xbox 360, **Edición Juego del Año (GOTY), disco 1**: cualquiera de estas dos copias |
+| Title ID | `425307D1` |
+| Copia A: Media ID, SHA-256 | `067DF6B5` (versión 0.0.0.5), `634dd8a253da30242b8770c658c3bd4374d052e8660eaaa6a1cb3f83e94e1469` |
+| Copia B, GOTY (USA) (Disc 1): Media ID, SHA-256 | `122D41F3` (versión 0.0.0.24), `7564b78a3e67e16202687304ec3f6c358f97a46b82d7a5fcbcb1a2c861259dbc` |
+| `default.xex`, tamaño | 11 382 784 bytes (las dos) |
+
+Las dos llevan exactamente el mismo código del juego (solo cambia la cabecera del fichero) y generan el mismo port.
 
 No se usan actualizaciones (TU) ni DLC. No sirven los datos de PC, de PS3 ni de la remasterización.
 

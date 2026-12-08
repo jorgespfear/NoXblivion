@@ -16,7 +16,7 @@ OPT=${OPT:--O2 -march=x86-64-v2}          # código del juego: -O2 (22AL; antes 
 
 EXPECTED_SHA1=ba3a9b78c9d1e481f5b97a8e52891ac2e750b2bf
 GOT_SHA1=$(sha1sum "$XEX" | cut -d' ' -f1)
-if [ "$GOT_SHA1" != "$EXPECTED_SHA1" ]; then
+if [ "$GOT_SHA1" != "$EXPECTED_SHA1" ] && [ "$GOT_SHA1" != d21b72a3d112f014567a693441c406c8fe851855 ]; then   # (la GOTY USA: mismo codigo)
   echo "AVISO: este default.xex no es el analizado (sha1 $GOT_SHA1)."
   echo "       La configuración de config/ es específica de esa versión; con otra habrá que"
   echo "       regenerarla (ver README, apartado 'Otra versión del ejecutable')."
