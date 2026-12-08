@@ -64,7 +64,7 @@ struct TKey
         return std::tie(base, w, h, pitch, fmt, endian, tiled) < std::tie(o.base, o.w, o.h, o.pitch, o.fmt, o.endian, o.tiled);
     }
 };
-struct TEnt { GLuint id = 0; uint32_t hash = 0; uint32_t addr = 0, bytes = 0; size_t mem = 0; uint32_t lastFrame = 0xFFFFFFFFu, checked = 0, stable = 0; bool mips = false; uint32_t fastW = 0, fastH = 0; };
+struct TEnt { GLuint id = 0; uint32_t hash = 0; uint32_t addr = 0, bytes = 0; size_t mem = 0; uint32_t lastFrame = 0xFFFFFFFFu, checked = 0, stable = 0; bool mips = false; uint32_t fastW = 0, fastH = 0; bool swzRed = false; };   // 29HC: swzRed = quedo con el swizzle (r,r,r,r) de DXT5A
 // 23AW: mipmaps para las texturas leidas de memoria (la GPU leia siempre el nivel 0: lento y con parpadeo a lo lejos). OBLIVION_MIPS=0 lo quita.
 const bool g_mips = [] { const char* e = std::getenv("OBLIVION_MIPS"); return !(e && std::atoi(e) == 0); }();
 bool g_lastMips = false;
@@ -321,9 +321,53 @@ GLuint GetTexture(const Tex& t)
             g_texMem -= e.mem; e.mem = (size_t)w * h; g_texMem += e.mem;
             return e.id;
         }
+        if (e.swzRed) { e.swzRed = false; glBindTexture(GL_TEXTURE_2D, e.id); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_GREEN); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_BLUE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA); }   // 29HC: la textura de antes en esta direccion era DXT5A
         if (e.fastW) { e.fastW = e.fastH = 0; glBindTexture(GL_TEXTURE_2D, e.id); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_GREEN); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_BLUE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA); }
     }
     bool s16 = Is16(t.format), dxt = t.format == 18 || t.format == 19 || t.format == 20 || t.format == 49 || t.format == 59;
+    {   // 29HA: DXT tal cual (comprimida en la GPU: 4-8 veces menos memoria y ancho de banda que RGBA8) con los niveles de detalle del
+        // juego. Cada nivel se compara con el anterior reducido: si no se parece (disposicion desconocida), se corta ahi.
+        // OBLIVION_TEXBC=0 vuelve a descomprimir en la CPU; OBLIVION_MIPCHECK=1 anota el error de cada nivel.
+        static const bool kBC = [] { const char* e = std::getenv("OBLIVION_TEXBC"); return !(e && std::atoi(e) == 0); }();
+        static const bool kChk = std::getenv("OBLIVION_MIPCHECK") != nullptr;
+        std::vector<uint8_t> l0; uint32_t lw, lh;
+        if (kBC && dxt && !t.packX && !t.packY && DxtLevel(t, 0, l0, lw, lh))
+        {
+            std::vector<std::vector<uint8_t>> lv; lv.push_back(std::move(l0));
+            if (t.mipAddr && t.mipMax && g_mips)
+            {
+                const uint32_t maxL = std::min(t.mipMax, Log2Ceil(std::max(w, h)));
+                for (uint32_t L = 1; L <= maxL; L++)
+                {
+                    std::vector<uint8_t> b; uint32_t a_, b_;
+                    if (!DxtLevel(t, L, b, a_, b_)) break;
+                    const double err = (std::max(w, h) >> L) >= 8 ? MipCheck(t, L) : 0.0;
+                    if (kChk) { static int nl = 0; if (nl++ < 400) std::fprintf(stderr, "[mipcheck] %08X %ux%u fmt %u nivel %u/%u: error %.1f%s\n", t.base, w, h, t.format, L, maxL, err, err > 40 ? "  <- MAL" : ""); }
+                    if (err > 40) { static int nb = 0; if (nb++ < 20) std::fprintf(stderr, "[gl] textura %08X %ux%u: nivel %u no cuadra (error %.0f), se usan %u\n", t.base, w, h, L, err, L); break; }
+                    lv.push_back(std::move(b));
+                }
+            }
+            {   static const bool lg = std::getenv("OBLIVION_BCLOG") != nullptr;   // 29HC: lista de texturas comprimidas
+                if (lg) std::fprintf(stderr, "[bc] %08X %ux%u fmt %u niveles %zu tiled %d pitch %u\n", t.base, w, h, t.format, lv.size(), (int)t.tiled, (unsigned)t.pitchTexels); }
+            const GLenum gf = t.format == 18 ? GL_COMPRESSED_RGBA_S3TC_DXT1_EXT : t.format == 19 ? GL_COMPRESSED_RGBA_S3TC_DXT3_EXT : t.format == 20 ? GL_COMPRESSED_RGBA_S3TC_DXT5_EXT
+                            : t.format == 59 ? GL_COMPRESSED_RED_RGTC1 : GL_COMPRESSED_RG_RGTC2;
+            glBindTexture(GL_TEXTURE_2D, e.id);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)lv.size() - 1);
+            size_t mem = 0;
+            for (size_t L = 0; L < lv.size(); L++)
+            {
+                glCompressedTexImage2D(GL_TEXTURE_2D, (GLint)L, gf, (GLsizei)std::max(1u, w >> L), (GLsizei)std::max(1u, h >> L), 0, (GLsizei)lv[L].size(), lv[L].data());
+                mem += lv[L].size();
+            }
+            if (t.format == 59)   // DXT5A: un canal repetido en RGBA (como DxtBlockPx)
+            { glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_RED); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_RED); e.swzRed = true; }
+            e.mips = lv.size() > 1; g_lastMips = e.mips;
+            g_texMem -= e.mem; e.mem = mem; g_texMem += e.mem;
+            e.hash = hsh; e.addr = addr; e.bytes = bytes;
+            { static long nbc = 0, nlv = 0; nbc++; nlv += (long)lv.size(); if (nbc % 500 == 1) std::fprintf(stderr, "[gl] texturas DXT comprimidas en la GPU: %ld (%.1f niveles de media)\n", nbc, (double)nlv / nbc); }
+            return e.id;
+        }
+    }
     // 24BP: formatos de coma flotante (32_FLOAT, 32_32_FLOAT, 32_32_32_32_FLOAT) se suben como RGBA32F sin recortar a [0,1]
     static const bool kF16g = [] { const char* e = std::getenv("OBLIVION_TEXF16"); return !(e && std::atoi(e) == 0); }();
     static const bool kF36 = [] { const char* e = std::getenv("OBLIVION_TEXF36"); return !(e && std::atoi(e) == 0); }();
@@ -1493,9 +1537,16 @@ void EmitAlu(Gen& g, uint32_t w0, uint32_t w1, uint32_t w2)
             case 12: e = "s = trunc(x);"; break;
             case 13: e = "s = floor(x);"; break;
             case 14: e = "s = exp2(x);"; break;
-            case 15: case 16: e = "s = log2(x);"; break;
-            case 17: case 18: case 19: e = "s = 1.0 / x;"; break;
-            case 20: case 21: case 22: e = "s = 1.0 / sqrt(x);"; break;
+            // 29HB: variantes _CLAMP (resultado infinito -> +-FLT_MAX) y _FF (infinito -> 0) como en Xenos; _IEEE tal cual. Con el
+            // limite, 0 * resultado ya da 0 sin la emulacion de 0*inf (pow con log2(0), normalizar un vector nulo...).
+            case 15: e = "s = max(log2(x), -3.402823e38);"; break;
+            case 16: e = "s = log2(x);"; break;
+            case 17: e = "s = clamp(1.0 / x, -3.402823e38, 3.402823e38);"; break;
+            case 18: e = "s = 1.0 / x; if (isinf(s)) s = 0.0;"; break;
+            case 19: e = "s = 1.0 / x;"; break;
+            case 20: e = "s = min(inversesqrt(x), 3.402823e38);"; break;
+            case 21: e = "s = inversesqrt(x); if (isinf(s)) s = 0.0;"; break;
+            case 22: e = "s = 1.0 / sqrt(x);"; break;
             case 23: case 24:
                 g.a0u = true;
                 e = std::string("a0 = int(max(-256.0, min(255.0, ") + (sop == 23 ? "floor(x + 0.5)" : "floor(x)") + "))); s = x >= y ? x : y;";
@@ -1834,7 +1885,7 @@ std::string GenFS(const std::vector<uint32_t>& ps, bool noAlphaTest = false)
     std::string s = kGenHead;
     {   // 23AW: OBLIVION_MULX = 1 exacta (0*x = 0 siempre, como la Xbox), 2 (por defecto) multiplicacion normal salvo NaN -> 0
         // (0*inf), 0 multiplicacion normal. Las comparaciones extra de la exacta pesan mucho en la GPU integrada.
-        static const int mode = [] { const char* e = std::getenv("OBLIVION_MULX"); return e ? std::atoi(e) : 2; }();
+        static const int mode = [] { const char* e = std::getenv("OBLIVION_MULX"); return e ? std::atoi(e) : 3; }();   // 29HB: 3 por defecto (antes 2)
         const std::string ex = "float mulx(float a, float b) { return (a == 0.0 || b == 0.0) ? 0.0 : a * b; }";
         size_t pos = s.find(ex);
         if (pos != std::string::npos && mode != 1)
@@ -1843,6 +1894,18 @@ std::string GenFS(const std::vector<uint32_t>& ps, bool noAlphaTest = false)
         pos = s.find(mx); if (pos != std::string::npos && mode != 1) s.replace(pos, mx.size(), "vec4 vmax(vec4 a, vec4 b) { return max(a, b); }");
         const std::string mn = "vec4 vmin(vec4 a, vec4 b) { return vec4(a.x<b.x?a.x:b.x, a.y<b.y?a.y:b.y, a.z<b.z?a.z:b.z, a.w<b.w?a.w:b.w); }";
         pos = s.find(mn); if (pos != std::string::npos && mode != 1) s.replace(pos, mn.size(), "vec4 vmin(vec4 a, vec4 b) { return min(a, b); }");
+        if (mode == 0 || mode == 3)
+        {   // 29HB: 3 = multiplicaciones y productos escalares normales tambien en mulf4/madf4/dp*f (sin la comprobacion de NaN, ~1/3 del
+            // codigo de los shaders de iluminacion de la ciudad); los rcp/rsq/log _CLAMP ya evitan casi todos los 0*inf.
+            auto def = [&](const std::string& head, const std::string& body) { size_t a = s.find(head); if (a == std::string::npos) return; size_t b = s.find('\n', a); s.replace(a, b - a, head + " " + body); };
+            def("float mulx(float a, float b)", "{ return a * b; }");
+            def("vec4 mulx4(vec4 a, vec4 b)", "{ return a * b; }");
+            def("vec4 mulf4(vec4 a, vec4 b)", "{ return a * b; }");
+            def("vec4 madf4(vec4 a, vec4 b, vec4 c)", "{ return a * b + c; }");
+            def("float dp4f(vec4 a, vec4 b)", "{ return dot(a, b); }");
+            def("float dp3f(vec3 a, vec3 b)", "{ return dot(a, b); }");
+            def("float dp2f(vec2 a, vec2 b)", "{ return dot(a, b); }");
+        }
     }
     s += "void main() {\n  vec4 O0 = vec4(0.0); bool pred = false; int a0 = 0; float prevS = 0.0; bool killed = false;\n";
     for (int r : g.regs) s += "  vec4 r" + std::to_string(r) + (r < 15 ? " = vI[" + std::to_string(r) + "];\n" : " = vec4(0.0);\n");
@@ -3482,7 +3545,7 @@ bool DrawVS(const uint32_t* regs, const std::vector<uint32_t>& vs, const std::ve
     GcClip(true);
     QBegin();
     glDrawElements(GL_TRIANGLES, (GLsizei)nEl, itype, (const void*)(uintptr_t)io);
-    if (g_gpuTime) QEnd(PsKey(ps), (uint32_t)(nEl / 3));
+    if (g_gpuTime) { static const bool porVs = [] { const char* e = std::getenv("OBLIVION_GPUTIME"); return e && !std::strcmp(e, "vs"); }(); QEnd(porVs ? V.hash : PsKey(ps), (uint32_t)(nEl / 3)); }   // 29HB: OBLIVION_GPUTIME=vs agrupa por shader de vertices
     if (!kGlCache) GcClip(false);   // 29CS: se deja activo; los dibujos de la CPU lo apagan
     {
         static int nerr = 0;

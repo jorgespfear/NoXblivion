@@ -246,7 +246,7 @@ void WatchdogRegister(uint32_t id, PPCContext* ctx);
 void WatchdogStart();
 int main(int argc, char** argv)
 {
-#define OBLIVION_VERSION "2026-12-04GZ (NoXblivion 1.0.2)"
+#define OBLIVION_VERSION "2026-12-08HE (NoXblivion 1.0.3)"
     std::fprintf(stderr, "[version] runtime " OBLIVION_VERSION ", compilado %s %s\n", __DATE__, __TIME__);
 #ifdef __SWITCH__
     void SwitchInit(); SwitchInit();   // registro en la SD y por red, variables por defecto, sockets
@@ -369,6 +369,18 @@ int main(int argc, char** argv)
 
     {   // 29GM: opciones internas del motor (las de Oblivion.ini; en la Xbox van en el ejecutable: 638). OBLIVION_INI="nombre=valor;..."
         // con el nombre completo, p. ej. "fMaxTime:HAVOK=0.033". Cada opcion es {valor, puntero al nombre} en la zona de datos.
+        if (const char* q = std::getenv("OBLIVION_INI_LISTA"))   // 29HE: lista las opciones cuyo nombre contiene q (con su valor)
+            for (uint32_t a = 0x82A50000u; a < 0x82B0F340u; a += 4)
+            {
+                const uint32_t p = GLoad32(a);
+                if (p < 0x82000400u || p >= 0x820C5000u) continue;
+                const char* nm = (const char*)(g_base + p); size_t ln = strnlen(nm, 80);
+                if (ln < 3 || ln >= 80 || !std::strstr(nm, q)) continue;
+                bool ok = true; for (size_t k = 0; k < ln; k++) if (nm[k] < 32 || nm[k] > 126) ok = false;
+                if (!ok || !std::strchr("fbiusS", nm[0])) continue;
+                const uint32_t v = GLoad32(a - 4); float f; std::memcpy(&f, &v, 4);
+                std::fprintf(stderr, "[ini-lista] %s = %08X (%s)\n", nm, v, nm[0] == 'f' ? std::to_string(f).c_str() : nm[0] == 'b' ? std::to_string(v >> 24).c_str() : std::to_string((int32_t)v).c_str());
+            }
         const char* ini = std::getenv("OBLIVION_INI");
         std::string l = ini ? ini : "";
         if (const char* m = std::getenv("OBLIVION_INI_MENU"); m && *m) { if (!l.empty()) l += ";"; l += m; }   // 29GS: ventana de configuracion (manda sobre config.txt)

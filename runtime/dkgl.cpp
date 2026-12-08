@@ -111,13 +111,17 @@ bool g_drawnSinceBarrier = true, g_needBarrier = false, g_descNew = false;
 // 29GO: cada barrera mete entradas en la cola de envio de la GPU (2048 como mucho; el nucleo rechaza el envio con 2046 o mas:
 // cierre 2359-0001 en Queue::flush al cargar un local, con cientos de texturas y una barrera por nivel de mipmap). Se envia antes.
 static uint64_t g_barSub = ~0ull; static uint32_t g_barN = 0;
+// 29HC: barreras perezosas (OBLIVION_DKBARRERAS=0 vuelve a antes): tras un blit/copia solo se marca g_needBarrier (la pone el siguiente
+// dibujo, subida o cambio de destino), y un cambio de destino sin nada dibujado ni pendiente desde la ultima barrera no pone otra.
+static bool g_blitPending = false;   // un blit/copia sin barrera detras todavia
+static const bool g_barLazy = [] { const char* e = std::getenv("OBLIVION_DKBARRERAS"); return !(e && std::atoi(e) == 0); }();
 void LimitSub()
 {
     if (g_barSub != dkc::SubNo() || g_barN < 200) return;
     static long n = 0; if (n++ % 50 == 0) std::fprintf(stderr, "[dkgl] envio partido por barreras (%u): %ld veces\n", g_barN, n);
     dkc::Submit();
 }
-void Barrier() { if (g_barSub != dkc::SubNo()) { g_barSub = dkc::SubNo(); g_barN = 0; } g_barN++; dkc::Cmd().barrier(DkBarrier_Full, DkInvalidateFlags_Image | (g_descNew ? DkInvalidateFlags_Descriptors : 0)); g_drawnSinceBarrier = false; g_needBarrier = false; g_descNew = false; }
+void Barrier(int k) { dkc::g_nBarreras++; dkc::g_nBarK[k & 7]++; if (g_barSub != dkc::SubNo()) { g_barSub = dkc::SubNo(); g_barN = 0; } g_barN++; dkc::Cmd().barrier(DkBarrier_Full, DkInvalidateFlags_Image | (g_descNew ? DkInvalidateFlags_Descriptors : 0)); g_drawnSinceBarrier = false; g_needBarrier = false; g_descNew = false; g_blitPending = false; }
 bool InitTables()
 {
     if (g_inited) return true;
@@ -210,13 +214,41 @@ uint32_t Bpp(DkImageFormat f)
     }
 }
 bool IsDepth(DkImageFormat f) { return f == DkImageFormat_ZF32_X24S8 || f == DkImageFormat_ZF32; }
+// 29HA: formatos comprimidos (bloques de 4x4)
+bool IsBC(DkImageFormat f) { return f == DkImageFormat_RGBA_BC1 || f == DkImageFormat_RGBA_BC2 || f == DkImageFormat_RGBA_BC3 || f == DkImageFormat_R_BC4_Unorm || f == DkImageFormat_RG_BC5_Unorm; }
+DkImageFormat MapBC(GLenum ifmt)
+{
+    switch (ifmt)
+    {
+        case GL_COMPRESSED_RGBA_S3TC_DXT1_EXT: return DkImageFormat_RGBA_BC1;
+        case GL_COMPRESSED_RGBA_S3TC_DXT3_EXT: return DkImageFormat_RGBA_BC2;
+        case GL_COMPRESSED_RGBA_S3TC_DXT5_EXT: return DkImageFormat_RGBA_BC3;
+        case GL_COMPRESSED_RED_RGTC1: return DkImageFormat_R_BC4_Unorm;
+        case GL_COMPRESSED_RG_RGTC2: return DkImageFormat_RG_BC5_Unorm;
+        default: return DkImageFormat_None;
+    }
+}
 void MakeImage(Tex& t, uint32_t w, uint32_t h, uint32_t levels, DkImageFormat f)
 {
     if (t.has) dkc::DestroyLater(t.blk);
     uint32_t flags = DkImageFlags_Usage2DEngine | DkImageFlags_UsageRender;
     if (IsDepth(f)) flags = DkImageFlags_UsageRender;   // (sin compresion por hardware: Eden se cerraba al crearla)
+    if (IsBC(f)) flags = 0;   // 29HA: comprimida: solo se lee
     dk::ImageLayout l;
-    dk::ImageLayoutMaker{dkc::Dev()}.setFlags(flags).setFormat(f).setDimensions(w, h).setMipLevels(levels).initialize(l);
+    {
+        dk::ImageLayoutMaker mk{dkc::Dev()}; mk.setFormat(f).setDimensions(w, h).setMipLevels(levels);
+        static const bool kTile = [] { const char* e = std::getenv("OBLIVION_DKTESELA"); return !(e && std::atoi(e) == 0); }();
+        if (IsBC(f) && kTile)
+        {   // 29HC: deko3d elige la altura de tesela con 1,5 veces la imagen redondeando arriba: una BC de 32 texels (8 filas de bloques)
+            // quedaba con teselas de 2 GOB (16 filas) y la copia y el muestreo no coincidian (barra de carga rota; la relectura salia
+            // igual porque usa la misma copia). Aqui la tesela nunca es mas alta que la imagen. OBLIVION_DKTESELA=0 lo quita.
+            const uint32_t gobs = std::max(1u, ((h + 3) / 4) / 8);
+            const DkTileSize ts = gobs >= 16 ? DkTileSize_SixteenGobs : gobs >= 8 ? DkTileSize_EightGobs : gobs >= 4 ? DkTileSize_FourGobs : gobs >= 2 ? DkTileSize_TwoGobs : DkTileSize_OneGob;
+            mk.setFlags(flags | DkImageFlags_CustomTileSize).setTileSize(ts);
+        }
+        else mk.setFlags(flags);
+        mk.initialize(l);
+    }
     {   // 29GN: al cargar una zona se crean ~200 MB de texturas en un solo "fotograma": cada 32 MB se mira si queda memoria
         static size_t made = 0; made += (size_t)l.getSize();
         if (made >= (32u << 20)) { made = 0; if (::SwHeapTight() && ::g_lowMemEvict) { ::g_lowMemEvict(96u << 20, 20); dkc::WaitSub(dkc::Submit()); } }
@@ -237,7 +269,7 @@ void Upload(Tex& t, uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32_t
     const uint32_t dstRow = w * srcBpp;
     const bool swapRB = fmt == GL_BGRA;
     dk::ImageView v{t.img}; v.setMipLevels(level, 1);
-    if (g_drawnSinceBarrier) Barrier();   // los dibujos anteriores pueden estar leyendo la imagen todavia
+    dkc::g_nSubidas++; if (g_drawnSinceBarrier || g_blitPending) { dkc::g_nBarDibujo++; Barrier(1); }   // los dibujos anteriores pueden estar leyendo la imagen todavia
     g_needBarrier = true;                 // y el siguiente dibujo debe esperar a la copia
     dk::CmdBuf cmd = dkc::Cmd();
     for (uint32_t r0 = 0; r0 < h;)
@@ -350,7 +382,7 @@ bool ApplyFb()
 {
     if (!g_fbDirty) return true;
     dk::CmdBuf cmd = dkc::Cmd();
-    Barrier();
+    if (!g_barLazy || g_drawnSinceBarrier || g_needBarrier) Barrier(2);
     uint32_t w = 0, h = 0;
     dk::Image* col = FboColor(g_drawFbo, w, h);
     dk::Image* dep = nullptr;
@@ -529,7 +561,7 @@ bool ApplyDraw()
         for (int a = 0; a < 16; a++) { g_attrAddr[a] = g_attr[a].on ? BufAddr(g_attr[a].buf) : 0; g_attrSize[a] = g_attr[a].on ? BufSize(g_attr[a].buf) : 0; }
         g_attrDirty = false;
     }
-    if (g_needBarrier) Barrier();
+    if (g_needBarrier) Barrier(3);
     else if (g_descNew) { cmd.barrier(DkBarrier_None, DkInvalidateFlags_Descriptors); g_descNew = false; }
     g_drawnSinceBarrier = true;
     return true;
@@ -751,6 +783,58 @@ void TexImage2D(GLenum, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLint, GL
     t->ifmt = (GLenum)ifmt;
     if (data) Upload(*t, level, 0, 0, w, h, fmt, type, data);
 }
+// 29HA: textura comprimida: los bloques van tal cual (filas de bloques seguidas). El numero de niveles sale de GL_TEXTURE_MAX_LEVEL,
+// que se pone antes del nivel 0.
+namespace { dk::MemBlock g_rbMem; uint32_t g_rbSize = 0; }   // (lectura a la CPU: ReadImage y OBLIVION_BCVERIF)
+void CompressedTexImage2D(GLenum, GLint level, GLenum ifmt, GLsizei w, GLsizei h, GLint, GLsizei size, const void* data)
+{
+    Dbg("dkgl: CompressedTexImage2D");
+    Tex* t = BoundTex(); if (!t || w <= 0 || h <= 0 || !data) return;
+    const DkImageFormat f = MapBC(ifmt); if (f == DkImageFormat_None) return;
+    if (level == 0)
+    {
+        uint32_t full = 1; while (((uint32_t)w >> full) || ((uint32_t)h >> full)) full++;
+        const uint32_t levels = std::min<uint32_t>(full, (uint32_t)std::max(0, std::min(t->maxLevel, 15)) + 1);
+        if (!t->has || t->w != (uint32_t)w || t->h != (uint32_t)h || t->fmt != f || t->levels != levels || t->isBuf) { MakeImage(*t, w, h, levels, f); g_texDirty = true; }
+        t->ifmt = ifmt;
+    }
+    if (!t->has || (uint32_t)level >= t->levels) return;
+    const uint32_t bpb = (f == DkImageFormat_RGBA_BC1 || f == DkImageFormat_R_BC4_Unorm) ? 8 : 16, bw = ((uint32_t)w + 3) / 4, bh = ((uint32_t)h + 3) / 4, row = bw * bpb;
+    if ((size_t)size < (size_t)row * bh) return;
+    dk::ImageView v{t->img}; v.setMipLevels(level, 1);
+    dkc::g_nSubidas++; if (g_drawnSinceBarrier || g_blitPending) { dkc::g_nBarDibujo++; Barrier(1); }
+    g_needBarrier = true;
+    dk::CmdBuf cmd = dkc::Cmd();
+    for (uint32_t r0 = 0; r0 < bh;)
+    {
+        const uint32_t rows = std::max<uint32_t>(1, std::min<uint32_t>(bh - r0, ((1u << 20) - 512) / row));
+        uint8_t* cpu; DkGpuAddr gpu;
+        if (!dkc::Transient(rows * row, 256, cpu, gpu)) { std::fprintf(stderr, "[dkgl] fila de bloques demasiado grande (%u bytes)\n", row); return; }
+        std::memcpy(cpu, (const uint8_t*)data + (size_t)r0 * row, (size_t)rows * row);
+        const uint32_t y = r0 * 4, hh = std::min<uint32_t>((uint32_t)h - y, rows * 4);
+        cmd.copyBufferToImage({gpu, 0, 0}, v, {0, y, 0, (uint32_t)w, hh, 1}, 0);
+        r0 += rows;
+    }
+    t->descDirty = true; g_texDirty = true;
+    static const bool verif = std::getenv("OBLIVION_BCVERIF") != nullptr;   // 29HC: relee lo subido y lo compara (diagnostico, lento)
+    if (verif)
+    {
+        static int nlog = 0;
+        const uint32_t need = row * bh;
+        if (need > g_rbSize) { dkc::DestroyLater(g_rbMem); g_rbSize = (need + 0xFFFFF) & ~0xFFFFFu; g_rbMem = dkc::MakeBlock(g_rbSize, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached); if (!g_rbMem) { g_rbSize = 0; return; } }
+        Barrier(7);
+        dkc::Cmd().copyImageToBuffer(v, {0, 0, 0, (uint32_t)w, (uint32_t)h, 1}, {g_rbMem.getGpuAddr(), row, bh}, 0);
+        dkc::WaitSub(dkc::Submit());
+        g_rbMem.flushCpuCache(0, need);
+        const uint8_t* rb = (const uint8_t*)g_rbMem.getCpuAddr(); const uint8_t* src = (const uint8_t*)data;
+        size_t bad = 0, first = SIZE_MAX; for (size_t i = 0; i < need; i++) if (rb[i] != src[i]) { bad++; if (first == SIZE_MAX) first = i; }
+        static long nok = 0, nbad = 0; (bad ? nbad : nok)++;
+        if ((bad && nlog < 200) || (nok + nbad) % 200 == 1)
+        {   nlog++;
+            std::fprintf(stderr, "[bcverif] %dx%d fmt %d nivel %d de %u (img %ux%u): %s (%zu de %u bytes distintos, primero en %zu; fila %zu bloque %zu) | bien %ld mal %ld\n", (int)w, (int)h, (int)f, (int)level, t->levels, t->w, t->h,
+                         bad ? "DISTINTO" : "igual", bad, need, first == SIZE_MAX ? 0 : first, first == SIZE_MAX ? 0 : first / row, first == SIZE_MAX ? 0 : (first % row) / bpb, nok, nbad); }
+    }
+}
 void TexSubImage2D(GLenum, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum type, const void* data) { Dbg("dkgl: TexSubImage2D"); Tex* t = BoundTex(); if (t) Upload(*t, level, x, y, w, h, fmt, type, data); }
 DkImageSwizzle SwzFromGL(GLint v) { Dbg("dkgl: SwzFromGL"); return v == GL_RED ? DkImageSwizzle_Red : v == GL_GREEN ? DkImageSwizzle_Green : v == GL_BLUE ? DkImageSwizzle_Blue : v == GL_ALPHA ? DkImageSwizzle_Alpha : v == GL_ZERO ? DkImageSwizzle_Zero : DkImageSwizzle_One; }
 void TexParameteri(GLenum, GLenum p, GLint v)
@@ -765,7 +849,7 @@ void TexParameterfv(GLenum, GLenum, const GLfloat*) { Dbg("dkgl: TexParameterfv"
 void GenerateMipmap(GLenum)
 {
     Dbg("dkgl: GenerateMipmap");
-    Tex* t = BoundTex(); if (!t || !t->has || t->isBuf) return;
+    Tex* t = BoundTex(); if (!t || !t->has || t->isBuf || IsBC(t->fmt)) return;
     LimitSub();
     uint32_t want = 1; while ((t->w >> want) && (t->h >> want)) want++;
     if (t->levels < want)
@@ -774,14 +858,14 @@ void GenerateMipmap(GLenum)
         MakeImage(*t, old.w, old.h, want, old.fmt);
         if (!t->has) return;
         dk::ImageView sv{old.img}, dv{t->img}; dv.setMipLevels(0, 1); sv.setMipLevels(0, 1);
-        Barrier();
+        Barrier(4);
         dkc::Cmd().copyImage(sv, {0, 0, 0, old.w, old.h, 1}, dv, {0, 0, 0, old.w, old.h, 1}, 0);
         dkc::DestroyLater(oldBlk);
     }
     dk::CmdBuf cmd = dkc::Cmd();
     for (uint32_t l = 1; l < t->levels; l++)
     {
-        Barrier();
+        Barrier(4);
         dk::ImageView sv{t->img}, dv{t->img}; sv.setMipLevels(l - 1, 1); dv.setMipLevels(l, 1);
         uint32_t sw = std::max(1u, t->w >> (l - 1)), sh = std::max(1u, t->h >> (l - 1)), dw = std::max(1u, t->w >> l), dh = std::max(1u, t->h >> l);
         cmd.blitImage(sv, {0, 0, 0, sw, sh, 1}, dv, {0, 0, 0, dw, dh, 1}, DkBlitFlag_FilterLinear, 0);
@@ -839,6 +923,7 @@ void Clear(GLbitfield mask)
     if ((mask & GL_COLOR_BUFFER_BIT) && g_fbHasColor) cmd.clearColor(0, g_colorMask & 15, g_clearC[0], g_clearC[1], g_clearC[2], g_clearC[3]);
     if (mask & (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT))
         cmd.clearDepthStencil((mask & GL_DEPTH_BUFFER_BIT) && g_depthMask, (float)g_clearD, (mask & GL_STENCIL_BUFFER_BIT) ? (uint8_t)g_st[0].wmask : 0, (uint8_t)g_clearS);
+    g_drawnSinceBarrier = true;   // 29HC: un borrado escribe como un dibujo (lo necesitan las barreras perezosas)
 }
 // ---- estado ----
 void SetCap(GLenum c, bool on)
@@ -899,24 +984,23 @@ void BlitFramebuffer(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLin
     if ((sy1 < sy0) != (dy1 < dy0)) flags |= DkBlitFlag_FlipY;
     DkImageRect sr{(uint32_t)std::min(sx0, sx1), (uint32_t)std::min(sy0, sy1), 0, (uint32_t)std::abs(sx1 - sx0), (uint32_t)std::abs(sy1 - sy0), 1};
     DkImageRect dr{(uint32_t)std::min(dx0, dx1), (uint32_t)std::min(dy0, dy1), 0, (uint32_t)std::abs(dx1 - dx0), (uint32_t)std::abs(dy1 - dy0), 1};
-    Barrier();
+    Barrier(5);
     dk::ImageView sv{*src}, dv{*dst}; sv.setMipLevels(0, 1); dv.setMipLevels(0, 1);
     dkc::Cmd().blitImage(sv, sr, dv, dr, flags, 0);
-    Barrier();
+    if (g_barLazy) g_needBarrier = g_blitPending = true; else Barrier(5);
 }
 void CopyTexSubImage2D(GLenum, GLint level, GLint xo, GLint yo, GLint x, GLint y, GLsizei w, GLsizei h)
 {
     Dbg("dkgl: CopyTexSubImage2D");
     uint32_t sw, sh; dk::Image* src = FboColor(g_readFbo, sw, sh); Tex* t = BoundTex();
     if (!src || !t || !t->has) return;
-    Barrier();
+    Barrier(6);
     dk::ImageView sv{*src}, dv{t->img}; sv.setMipLevels(0, 1); dv.setMipLevels(level, 1);
     dkc::Cmd().blitImage(sv, {(uint32_t)x, (uint32_t)y, 0, (uint32_t)w, (uint32_t)h, 1}, dv, {(uint32_t)xo, (uint32_t)yo, 0, (uint32_t)w, (uint32_t)h, 1}, DkBlitFlag_FilterNearest, 0);
-    Barrier();
+    if (g_barLazy) g_needBarrier = g_blitPending = true; else Barrier(6);
 }
 namespace
 {
-dk::MemBlock g_rbMem; uint32_t g_rbSize = 0;
 float H2F(uint16_t h) { Dbg("dkgl: H2F"); uint32_t s = (h >> 15) & 1, e = (h >> 10) & 31, m = h & 1023; float v = e == 0 ? std::ldexp((float)m, -24) : e == 31 ? (m ? NAN : INFINITY) : std::ldexp((float)(m | 1024), (int)e - 25); return s ? -v : v; }
 // copia la imagen a memoria visible por la CPU, espera a la GPU y convierte a float RGBA o a bytes RGBA
 bool ReadImage(dk::Image& img, DkImageFormat f, uint32_t x, uint32_t y, uint32_t w, uint32_t h, GLenum fmt, GLenum type, void* out)
@@ -926,7 +1010,7 @@ bool ReadImage(dk::Image& img, DkImageFormat f, uint32_t x, uint32_t y, uint32_t
     Dbg("dkgl: leer imagen %ux%u", w, h);
     const uint32_t bpp = Bpp(f), row = w * bpp, need = row * h;
     if (need > g_rbSize) { dkc::DestroyLater(g_rbMem); g_rbSize = (need + 0xFFFFF) & ~0xFFFFFu; g_rbMem = dkc::MakeBlock(g_rbSize, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached); if (!g_rbMem) { g_rbSize = 0; return false; } }
-    Barrier();
+    Barrier(7);
     dk::ImageView v{img}; v.setMipLevels(0, 1);
     dkc::Cmd().copyImageToBuffer(v, {x, y, 0, w, h, 1}, {g_rbMem.getGpuAddr(), row, h}, 0);
     dkc::WaitSub(dkc::Submit());
@@ -1041,7 +1125,7 @@ void* GetProc(const char* name)
     F(LinkProgram) F(GetProgramiv) F(GetProgramInfoLog) F(UseProgram) F(GetUniformLocation) F(GetUniformBlockIndex) F(UniformBlockBinding) F(Uniform1i)
     F(Uniform1iv) F(GenBuffers) F(BindBuffer) F(BufferData) F(BufferSubData) F(BindBufferBase) F(BindBufferRange) F(GenVertexArrays) F(BindVertexArray)
     F(EnableVertexAttribArray) F(VertexAttribPointer) F(DrawArrays) F(DrawElements) F(DisableVertexAttribArray) F(VertexAttrib4f) F(GenTextures)
-    F(DeleteTextures) F(BindTexture) F(TexImage2D) F(TexParameteri) F(GenerateMipmap) F(TexParameterfv) F(ActiveTexture) F(GenSamplers) F(BindSampler)
+    F(DeleteTextures) F(BindTexture) F(TexImage2D) F(CompressedTexImage2D) F(TexParameteri) F(GenerateMipmap) F(TexParameterfv) F(ActiveTexture) F(GenSamplers) F(BindSampler)
     F(SamplerParameteri) F(GenFramebuffers) F(BindFramebuffer) F(FramebufferTexture2D) F(CheckFramebufferStatus) F(Viewport) F(Clear) F(ClearColor)
     F(ClearDepth) F(Enable) F(Disable) F(DepthFunc) F(DepthMask) F(StencilFuncSeparate) F(StencilOpSeparate) F(StencilMaskSeparate) F(ClearStencil)
     F(CopyTexSubImage2D) F(FrontFace) F(ColorMask) F(BlendFuncSeparate) F(BlendEquationSeparate) F(ReadPixels) F(Finish) F(PixelStorei) F(TexSubImage2D)

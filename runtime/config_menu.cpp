@@ -17,7 +17,7 @@ constexpr int W = 1280, H = 720;
 struct Str { const char* t[2]; };                                       // español, inglés
 struct Choice { const char* id; Str label; const char* ini; };          // ini: "nombre=valor;..." del motor (vacio = como la Xbox)
 struct Opt { const char* key; Str title, help1, help2; int n, rec, xbox, fast; Choice c[9]; };
-enum { O_DIST, O_PEQ, O_SINT, O_SEXT, O_RES, O_FSR, O_VSYNC, O_FPS, O_CONT, O_ML, O_GL, O_VER, O_N };
+enum { O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_VSYNC, O_FPS, O_CONT, O_ML, O_GL, O_VER, O_N };
 constexpr Opt kOpt[O_N] = {
     {"distancia", {"Distancia de dibujado", "Draw distance"}, {"Hasta dónde se ven los objetos, los personajes y la hierba en el exterior.", "How far objects, characters and grass are drawn outdoors."},
      {"Más lejos = más bonito, pero menos fotogramas.", "Farther looks better but lowers the frame rate."}, 3, 0, 0, 0,
@@ -32,6 +32,9 @@ constexpr Opt kOpt[O_N] = {
      {{"0", {"Ninguna", "None"}, "iActorShadowCountInt:Display=0"}, {"1", {"1 personaje", "1 character"}, "iActorShadowCountInt:Display=1"}, {"2", {"2 personajes", "2 characters"}, "iActorShadowCountInt:Display=2"}, {"xbox", {"4 (Xbox 360)", "4 (Xbox 360)"}, ""}}},
     {"sombras_ext", {"Sombras en exteriores", "Outdoor shadows"}, {"Cuántos personajes tienen sombra a la vez en el exterior.", "How many characters cast a shadow at once outdoors."}, {"", ""}, 3, 2, 2, 1,
      {{"0", {"Ninguna", "None"}, "iActorShadowCountExt:Display=0"}, {"1", {"1 personaje", "1 character"}, "iActorShadowCountExt:Display=1"}, {"xbox", {"2 (Xbox 360)", "2 (Xbox 360)"}, ""}}},
+    {"agua", {"Reflejos del agua", "Water reflections"}, {"En la Xbox el agua refleja el cielo y el paisaje lejano.", "On Xbox, water reflects the sky and distant landscape."},   // 29HE
+     {"Quitarlos alivia el procesador (unos 8 % en la ciudad) y la gráfica.", "Turning them off relieves the CPU (about 8 % in the city) and the GPU."}, 2, 0, 0, 1,
+     {{"si", {"Activados (Xbox 360)", "On (Xbox 360)"}, ""}, {"no", {"Desactivados", "Off"}, "bUseWaterReflections:Water=0"}}},
     {"resolucion", {"Resolución 3D", "3D resolution"}, {"Dinámica: baja sola cuando la gráfica no llega y vuelve a subir después.", "Dynamic: drops when the GPU can't keep up and rises again later."},
      {"Los menús y textos siempre van a resolución completa.", "Menus and text are always full resolution."}, 4, 0, 2, 0,
      {{"din50", {"Dinámica 50-100 %", "Dynamic 50-100 %"}, ""}, {"din70", {"Dinámica 70-100 %", "Dynamic 70-100 %"}, ""}, {"100", {"Fija 100 % (Xbox 360)", "Fixed 100 % (Xbox 360)"}, ""}, {"75", {"Fija 75 %", "Fixed 75 %"}, ""}}},
@@ -61,7 +64,7 @@ constexpr Str kMsgRec = {"Valores recomendados puestos. Pulsa Y para guardarlos.
               kMsgOk = {"Guardado: se usará cada vez que abras el juego.", "Saved: it will be used every time you start the game."},
               kMsgErr = {"No se ha podido guardar en la tarjeta SD.", "Could not save to the SD card."};
 // filas en pantalla: primero los idiomas (29GV: el de la ventana, en ingles por defecto), luego el perfil (-1) y el resto
-constexpr int kRow[] = {O_ML, O_GL, -1, O_DIST, O_PEQ, O_SINT, O_SEXT, O_RES, O_FSR, O_VSYNC, O_FPS, O_CONT, O_VER};
+constexpr int kRow[] = {O_ML, O_GL, -1, O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_VSYNC, O_FPS, O_CONT, O_VER};
 constexpr int kRows = O_N + 1; static_assert(sizeof kRow / sizeof *kRow == kRows);
 const char* L(const Str& s) { return s.t[g_v[O_ML] ? 1 : 0]; }
 int OptN(int o) { return o == O_GL ? 1 + g_nPk : kOpt[o].n; }
@@ -110,7 +113,7 @@ void Text(int fi, int x, int y, const char* s, uint32_t col)
         x += g->adv;
     }
 }
-constexpr int kX = 110, kRW = 1060, kY0 = 102, kRH = 35, kVX = 640, kVW = 510;
+constexpr int kX = 110, kRW = 1060, kY0 = 102, kRH = 33, kVX = 640, kVW = 510;
 struct Btn { int x, w, key; const char* letter; Str label; };
 constexpr int kBY = 644, kBH = 52;
 constexpr Btn kBtns[3] = {{110, 330, CFG_RESTABLECER, "X", {"Restablecer", "Reset"}}, {475, 330, CFG_GUARDAR, "Y", {"Guardar", "Save"}}, {840, 330, CFG_JUGAR, "+", {"Jugar", "Play"}}};
@@ -127,7 +130,9 @@ bool CfgLoad(const char* path)
         *e++ = 0; e[std::strcspn(e, "\r\n ")] = 0;
         for (int o = 0; o < O_N; o++) if (!std::strcmp(l, kOpt[o].key)) for (int k = 0; k < OptN(o); k++) if (!std::strcmp(e, ChId(o, k))) g_v[o] = k;
     }
-    std::fclose(f); g_dirty = false; return true;
+    std::fclose(f); g_dirty = false;
+    if (GetPerf() == 3) { const int a = g_v[O_AGUA]; g_v[O_AGUA] = kOpt[O_AGUA].fast; if (GetPerf() != 2) g_v[O_AGUA] = a; }   // 29HE: ajustes de antes de la opcion del agua con el perfil "Mas fotogramas"
+    return true;
 }
 bool CfgSave(const char* path)
 {

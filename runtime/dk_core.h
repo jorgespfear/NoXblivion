@@ -30,5 +30,6 @@ void SubmitBeforeAcquire();                                  // 29GW: envia lo d
 void Present();                                              // envia y presenta lo dibujado en ella
 constexpr uint32_t kFbW = 1280, kFbH = 720;
 extern double g_msPres, g_msAcq, g_msFenceRing, g_msFenceOther, g_msRead;   // 29EG: esperas medidas (las suma dkgl)
+extern uint64_t g_nBarreras, g_nBarDibujo, g_nSubidas, g_nBarK[8];   // 29HB: barreras completas (todas / las de subir texturas) y subidas de textura
 }
 #endif

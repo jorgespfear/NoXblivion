@@ -19,7 +19,8 @@ namespace dkgl { void MarkFbDirty(); }
 namespace dkc
 {
 static bool g_noReclaim = false;
-double g_inflight = 0, g_pendEma = 1.0; uint64_t g_subAtWin = 0; double g_msPres = 0, g_msAcq = 0, g_msFenceRing = 0, g_msFenceOther = 0, g_msRead = 0; int g_waitFrames = 0;   // 29EG: medidas de esperas
+double g_inflight = 0, g_pendEma = 1.0; uint64_t g_subAtWin = 0; double g_msPres = 0, g_msAcq = 0, g_msFenceRing = 0, g_msFenceOther = 0, g_msRead = 0, g_msCola = 0; int g_waitFrames = 0;   // 29EG: medidas de esperas
+uint64_t g_nBarreras = 0, g_nBarDibujo = 0, g_nSubidas = 0, g_nBarK[8] = {};
 namespace
 {
 dk::Device g_dev; dk::Queue g_queue; dk::CmdBuf g_cmd; dk::Swapchain g_swap;
@@ -255,12 +256,25 @@ void Present()
     g_acq = -1;
     Reap(); g_inflight += (double)(g_subNo - g_done); { int pf = 0; for (uint64_t k = g_frN > 8 ? g_frN - 8 : 0; k < g_frN; k++) if (g_frSub[k % 8] >= g_done) pf++;   // 29GW: en fotogramas, no en envios
       g_pendEma = 0.85 * g_pendEma + 0.15 * (double)pf; }
+    {   // 29HA: como mucho N fotogramas en cola (OBLIVION_DKCOLA, 2 por defecto; 0 = sin limite). Con la GPU al limite se juntaban 3
+        // (el anillo transitorio era el que paraba): ~1 fotograma mas de retardo entre el mando y la pantalla.
+        static const int cola = [] { const char* e = std::getenv("OBLIVION_DKCOLA"); return e ? std::atoi(e) : 2; }();
+        if (cola > 0 && g_frN > (uint64_t)cola)
+        {
+            const uint64_t n = g_frSub[(g_frN - 1 - cola) % 8];
+            if (n >= g_done) { auto t0 = std::chrono::steady_clock::now(); WaitSub(n); g_msCola += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }
+        }
+    }
     if (++g_waitFrames >= 120)
     {
         std::fprintf(stderr, "[deko3d] envios pendientes en la GPU al presentar: %.1f de media; envios por fotograma: %.1f\n", g_inflight / g_waitFrames, (double)(g_subNo - g_subAtWin) / g_waitFrames); g_inflight = 0; g_subAtWin = g_subNo;
-        std::fprintf(stderr, "[deko3d] esperas por fotograma: presentar %.1f ms, pedir imagen %.1f ms, vallas del anillo %.1f ms, otras vallas %.1f ms, lecturas a la CPU %.1f ms\n",
-                     g_msPres / g_waitFrames, g_msAcq / g_waitFrames, g_msFenceRing / g_waitFrames, g_msFenceOther / g_waitFrames, g_msRead / g_waitFrames);
-        g_msPres = g_msAcq = g_msFenceRing = g_msFenceOther = g_msRead = 0; g_waitFrames = 0;
+        std::fprintf(stderr, "[deko3d] esperas por fotograma: presentar %.1f ms, pedir imagen %.1f ms, vallas del anillo %.1f ms, otras vallas %.1f ms, lecturas a la CPU %.1f ms, cola de fotogramas %.1f ms\n",
+                     g_msPres / g_waitFrames, g_msAcq / g_waitFrames, g_msFenceRing / g_waitFrames, g_msFenceOther / g_waitFrames, g_msRead / g_waitFrames, g_msCola / g_waitFrames);
+        std::fprintf(stderr, "[deko3d] por fotograma: %.1f barreras completas (%.1f de subidas de texturas), %.1f subidas de texturas\n", (double)g_nBarreras / g_waitFrames, (double)g_nBarDibujo / g_waitFrames, (double)g_nSubidas / g_waitFrames);
+        {   const double w = g_waitFrames; std::fprintf(stderr, "[deko3d] barreras por origen: subir textura %.1f, cambio de destino %.1f, dibujo tras subida %.1f, mipmaps %.1f, blit %.1f, copia a textura %.1f, lectura %.1f\n",
+                g_nBarK[1] / w, g_nBarK[2] / w, g_nBarK[3] / w, g_nBarK[4] / w, g_nBarK[5] / w, g_nBarK[6] / w, g_nBarK[7] / w); for (auto& x : g_nBarK) x = 0; }
+        g_nBarreras = g_nBarDibujo = g_nSubidas = 0;
+        g_msPres = g_msAcq = g_msFenceRing = g_msFenceOther = g_msRead = g_msCola = 0; g_waitFrames = 0;
     }
     if (g_tsMem)
     {   // (si la GPU va mas de kTsFrames fotogramas por detras, se descartan las medidas viejas)

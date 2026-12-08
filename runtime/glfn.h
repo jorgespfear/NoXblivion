@@ -43,6 +43,12 @@ typedef struct __GLsync* GLsync;
 #define GL_DEPTH_COMPONENT32F 0x8CAC
 #ifndef GL_TEXTURE_MAX_LEVEL
 #define GL_TEXTURE_MAX_LEVEL 0x813D
+// 29HA: texturas comprimidas (DXT/BC)
+#define GL_COMPRESSED_RGBA_S3TC_DXT1_EXT 0x83F1
+#define GL_COMPRESSED_RGBA_S3TC_DXT3_EXT 0x83F2
+#define GL_COMPRESSED_RGBA_S3TC_DXT5_EXT 0x83F3
+#define GL_COMPRESSED_RED_RGTC1 0x8DBB
+#define GL_COMPRESSED_RG_RGTC2 0x8DBD
 #endif
 #ifndef GL_LINEAR_MIPMAP_LINEAR
 #define GL_LINEAR_MIPMAP_LINEAR 0x2703
@@ -206,6 +212,7 @@ typedef struct __GLsync* GLsync;
     X(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*)) \
     X(void, glTexParameteri, (GLenum, GLenum, GLint)) \
     X(void, glGenerateMipmap, (GLenum)) \
+    X(void, glCompressedTexImage2D, (GLenum, GLint, GLenum, GLsizei, GLsizei, GLint, GLsizei, const void*)) \
     X(void, glTexParameterfv, (GLenum, GLenum, const GLfloat*)) \
     X(void, glActiveTexture, (GLenum)) \
     X(void, glGenSamplers, (GLsizei, GLuint*)) \

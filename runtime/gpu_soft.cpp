@@ -214,6 +214,7 @@ struct Tex
     uint32_t sign = 0;   // 23BN: modo de lectura por componente (2 bits: 0 sin signo, 1 con signo, 2 desplazado 2x-1, 3 gamma)
     bool tiled;
     uint32_t packX = 0, packY = 0;   // 22AN: desplazamiento (texels) del nivel base dentro del tile de mips empaquetadas
+    uint32_t mipAddr = 0, mipMax = 0; bool packedMips = false;   // 29HA: niveles de detalle del juego (dwords 4 y 5 de la constante)
 };
 
 bool g_diag = false, g_diagBox = false;
@@ -264,6 +265,7 @@ bool LoadTex(const uint32_t* regs, uint32_t idx, Tex& t)
     // 22AN: mips empaquetadas (dword 5 bit 11). Si la dimension menor es <= 16 texels, el nivel base ya esta dentro del tile
     // empaquetado de 32x32 bloques, desplazado 16 texels: hacia abajo si es mas ancha que alta, a la derecha si no (como Xenia).
     // Sin esto, las barras de los deslizadores de la creacion de personaje (DXT3 1024x16) salian transparentes.
+    t.mipAddr = c[5] & 0xFFFFF000u; t.mipMax = (c[4] >> 6) & 15; t.packedMips = (c[5] >> 11) & 1;
     t.packX = t.packY = 0;
     if (((c[5] >> 11) & 1) && t.tiled && std::min(t.w, t.h) <= 16)
     {
@@ -287,6 +289,105 @@ void DecodeColorBlock(const uint8_t* b, bool dxt1, float out[16][4])
     col[2][3] = 1; col[3][3] = (!dxt1 || c0 > c1) ? 1.0f : 0.0f;
     uint32_t bits = b[4] | (b[5] << 8) | (b[6] << 16) | ((uint32_t)b[7] << 24);
     for (int i = 0; i < 16; i++) std::memcpy(out[i], col[(bits >> (2 * i)) & 3], 16);
+}
+
+// ---- 29HA: texturas DXT tal cual (la GPU de la Switch las lee comprimidas) ---------------------------------------------------------
+// Los bloques de la Xbox, con el cambio de orden de bytes de la constante, son bloques BC1/2/3/4/5 normales: solo hay que sacarlos
+// del orden en tiles. Los niveles de detalle salen de la memoria del juego con la disposicion de la Xenos (como Xenia): cada nivel
+// redondeado a tiles de 32x32 bloques a partir de mipAddr y, cuando la dimension menor baja de 16 texels, todos los que quedan
+// empaquetados en un solo tile con desplazamientos fijos.
+inline uint32_t Log2Ceil(uint32_t v) { uint32_t l = 0; while ((1u << l) < v) l++; return l; }
+inline bool DxtFmt(uint32_t f) { return f == 18 || f == 19 || f == 20 || f == 49 || f == 59; }
+inline uint32_t DxtBpb(uint32_t f) { return (f == 18 || f == 59) ? 8 : 16; }
+// desplazamiento (en texels) del nivel "mip" dentro del tile empaquetado; false si ese nivel no esta empaquetado
+bool PackedMipOffset(uint32_t w, uint32_t h, uint32_t mip, uint32_t& x, uint32_t& y)
+{
+    const uint32_t lw = Log2Ceil(w), lh = Log2Ceil(h), ls = std::min(lw, lh);
+    if (ls > 4 + mip) { x = y = 0; return false; }
+    const uint32_t base = ls > 4 ? ls - 4 : 0, pm = mip - base;
+    if (pm < 3) { if (lw > lh) { x = 0; y = 16 >> pm; } else { x = 16 >> pm; y = 0; } }
+    else if (lw > lh) { x = (1u << (lw - base)) >> (pm - 2); y = 0; }
+    else { x = 0; y = (1u << (lh - base)) >> (pm - 2); }
+    return true;
+}
+// Bloques de un nivel en orden lineal (filas de bloques seguidas). Niveles > 0 solo en texturas de potencia de 2 en tiles.
+bool DxtLevel(const Tex& t, uint32_t level, std::vector<uint8_t>& out, uint32_t& lw, uint32_t& lh)
+{
+    const uint32_t f = t.format, bpb = DxtBpb(f), bppl = bpb == 8 ? 3 : 4;
+    lw = std::max(1u, t.w >> level); lh = std::max(1u, t.h >> level);
+    const uint32_t bw = (lw + 3) / 4, bh = (lh + 3) / 4;
+    uint32_t addr, pitch, ox = 0, oy = 0;
+    if (level == 0) { addr = Phys(t.base); pitch = t.pitchTexels ? t.pitchTexels / 4 : bw; ox = t.packX / 4; oy = t.packY / 4; }
+    else
+    {
+        if (!t.tiled || !t.mipAddr || t.packX || t.packY || (t.w & (t.w - 1)) || (t.h & (t.h - 1))) return false;
+        addr = Phys(t.mipAddr);
+        uint32_t L = 1;
+        for (;; L++)
+        {
+            uint32_t px, py; const bool packed = t.packedMips && PackedMipOffset(t.w, t.h, L, px, py);
+            const uint32_t kw = std::max(1u, t.w >> L), kh = std::max(1u, t.h >> L), kbw = (kw + 3) / 4, kbh = (kh + 3) / 4;
+            if (packed)
+            {   // este nivel y todos los menores comparten el tile; el ancho del tile es el del primer nivel empaquetado
+                pitch = (kbw + 31) & ~31u;
+                PackedMipOffset(t.w, t.h, level, px, py); ox = px / 4; oy = py / 4;
+                break;
+            }
+            if (L == level) { pitch = kbw; break; }
+            addr += ((kbw + 31) & ~31u) * ((kbh + 31) & ~31u) * bpb;
+        }
+    }
+    out.resize((size_t)bw * bh * bpb);
+    uint8_t* d = out.data();
+    for (uint32_t by = 0; by < bh; by++)
+        for (uint32_t bx = 0; bx < bw; bx++, d += bpb)
+        {
+            const uint32_t a = addr + (t.tiled ? TiledOffset(bx + ox, by + oy, pitch, bppl) : (((by + oy) * pitch + bx + ox) << bppl));
+            if (!GuestIsCommitted(a)) return false;
+            for (uint32_t k = 0; k < bpb / 4; k++) { const uint32_t v = Swap(Raw(a + 4 * k), t.endian); std::memcpy(d + 4 * k, &v, 4); }
+        }
+    return true;
+}
+
+// decodificador de un bloque BC (solo para comprobar los niveles: OBLIVION_MIPCHECK)
+void BcDecode(uint32_t f, const uint8_t* b, float px[16][4]);
+void BcAlpha(const uint8_t* q, float out[16])
+{
+    float a0 = q[0], a1 = q[1], al[8]; al[0] = a0; al[1] = a1;
+    if (a0 > a1) for (int k = 1; k < 7; k++) al[k + 1] = ((7 - k) * a0 + k * a1) / 7;
+    else { for (int k = 1; k < 5; k++) al[k + 1] = ((5 - k) * a0 + k * a1) / 5; al[6] = 0; al[7] = 255; }
+    uint64_t bits = 0; for (int k = 0; k < 6; k++) bits |= (uint64_t)q[2 + k] << (8 * k);
+    for (int k = 0; k < 16; k++) out[k] = al[(bits >> (3 * k)) & 7] / 255.0f;
+}
+void DecodeColorBlock(const uint8_t* b, bool dxt1, float out[16][4]);
+void BcDecode(uint32_t f, const uint8_t* b, float px[16][4])
+{
+    float a[16];
+    if (f == 18) { DecodeColorBlock(b, true, px); return; }
+    if (f == 59) { BcAlpha(b, a); for (int k = 0; k < 16; k++) px[k][0] = px[k][1] = px[k][2] = px[k][3] = a[k]; return; }
+    if (f == 49) { BcAlpha(b, a); float g[16]; BcAlpha(b + 8, g); for (int k = 0; k < 16; k++) { px[k][0] = a[k]; px[k][1] = g[k]; px[k][2] = 0; px[k][3] = 1; } return; }
+    DecodeColorBlock(b + 8, false, px);
+    if (f == 19) for (int k = 0; k < 16; k++) { uint8_t ab = b[k >> 1]; px[k][3] = ((k & 1) ? (ab >> 4) : (ab & 15)) / 15.0f; }
+    else { BcAlpha(b, a); for (int k = 0; k < 16; k++) px[k][3] = a[k]; }
+}
+// error medio (0..255) entre el nivel L y el nivel L-1 reducido a la mitad; -1 si no se puede
+double MipCheck(const Tex& t, uint32_t L)
+{
+    std::vector<uint8_t> b0, b1; uint32_t w0, h0, w1, h1;
+    if (!DxtLevel(t, L - 1, b0, w0, h0) || !DxtLevel(t, L, b1, w1, h1) || w0 < 8 || h0 < 8) return -1;
+    const uint32_t bpb = DxtBpb(t.format), bw0 = (w0 + 3) / 4, bw1 = (w1 + 3) / 4;
+    auto texel = [&](const std::vector<uint8_t>& b, uint32_t bw, uint32_t x, uint32_t y, float* o)
+    { float px[16][4]; BcDecode(t.format, b.data() + ((size_t)(y / 4) * bw + x / 4) * bpb, px); std::memcpy(o, px[(y & 3) * 4 + (x & 3)], 16); };
+    double e = 0; uint32_t n = 0;
+    for (uint32_t y = 0; y < h1; y += std::max(1u, h1 / 32))
+        for (uint32_t x = 0; x < w1; x += std::max(1u, w1 / 32))
+        {
+            float m[4] = {0, 0, 0, 0}, q[4], v[4];
+            for (int j = 0; j < 4; j++) { texel(b0, bw0, 2 * x + (j & 1), 2 * y + (j >> 1), q); for (int c = 0; c < 4; c++) m[c] += q[c] / 4; }
+            texel(b1, bw1, x, y, v);
+            for (int c = 0; c < 3; c++) e += std::fabs(v[c] - m[c]) * 255; n += 3;
+        }
+    return n ? e / n : -1;
 }
 
 struct BlkCache { uint64_t tag = ~0ull; float px[16][4]; };
