@@ -22,7 +22,7 @@ struct KObj
     uint32_t guestAddr = 0;  // 24BY: estructura del juego (DISPATCHER_HEADER) a la que se refleja el estado
     uint32_t nativeId = 0;   // 24BY: id guardado en la estructura (firma) para detectar reinicializaciones
     bool stub = false;       // creado por ObReferenceObjectByHandle (no se rehace desde la memoria)
-    std::vector<std::condition_variable*> waiters;   // 29FP: hilos esperando este objeto en WaitFor (protegido por g_kobjMutex)
+    std::vector<struct KWaiter*> waiters;   // 29FP: hilos esperando este objeto en WaitFor (protegido por g_kobjMutex)
 
     // Hilo
     uint32_t threadId = 0;
@@ -47,6 +47,13 @@ extern std::mutex g_kobjMutex;
 extern std::condition_variable g_kobjCv;
 // 29FP: con g_kobjMutex tomado, despierta solo a los hilos que esperan ESTE objeto (antes notify_all despertaba a todos)
 void KObjWake(KObj& o);
+// 29HF: g_kobjMutex tomado; los avisos de KObjWake se dan al soltarlo (antes se despertaba al otro hilo con el cerrojo aun tomado y
+// chocaba con el: el hilo del juego dormia ~45 us en ese cerrojo ~300 veces por segundo). OBLIVION_AVISOFUERA=0 vuelve a avisar dentro.
+// 29HH: cada hilo espera con SU cerrojo y su variable de condicion. Antes esperaba con g_kobjMutex, y el sistema se lo entrega al hilo
+// despertado antes de que llegue a correr: al soltar los 3 hilos de Havok seguidos, el hilo del juego esperaba a que arrancara cada uno
+// (~3000 veces por 10 s, hasta ~60-90 us). OBLIVION_ESPERAPROPIA=0 vuelve a esperar con g_kobjMutex.
+struct KWaiter { std::mutex m; std::condition_variable cv; bool sig = false; void Wake(); };
+struct KLockWake { std::unique_lock<std::mutex> lk; KLockWake(); ~KLockWake(); KLockWake(const KLockWake&) = delete; };
 
 uint32_t HandleAdd(std::shared_ptr<KObj> obj);
 std::shared_ptr<KObj> HandleGet(uint32_t handle);

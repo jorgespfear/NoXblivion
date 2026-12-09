@@ -92,6 +92,47 @@ for f in sorted(os.listdir(src)):
         if oc in t: t = t.replace(oc, nc)
         elif nc not in t: sys.exit("switch_fold: no se encontro compare(double,double) en ppc_context.h")
         t = re.sub(r'(?<!always_inline\)\) )\binline void (compare|setFromMask)\(', r'__attribute__((always_inline)) inline void \1(', t)
+        # 29HP: modo de coma flotante (idea CG-13 de blur-nx / renut_nx_ultimate_base, solo la idea). g_fpModo (runtime, OBLIVION_FPMODO):
+        # 0 = como lo genera XenonRecomp (las instrucciones VMX hacen msr fpcr SIEMPRE: ~41 ciclos cada una en el A57), 1 = esas tambien
+        # solo si el modo guardado no es ya el bueno (exacto: nadie mas toca el FPCR del hilo), 2 = un solo modo (con vaciado de
+        # desnormales) para todo: no exacto con desnormales en la FPU escalar (la VMX de la Xbox ya los vacia).
+        if 'g_fpModo' not in t:
+            ou = """    inline void enableFlushModeUnconditional() noexcept
+    {
+        csr |= FlushMask;
+        setcsr(csr);
+    }
+
+    inline void disableFlushModeUnconditional() noexcept
+    {
+        csr &= ~FlushMask;
+        setcsr(csr);
+    }"""
+            nu = """    inline void enableFlushModeUnconditional() noexcept
+    {
+        if (g_fpModo) [[likely]] { enableFlushMode(); return; }
+        csr |= FlushMask;
+        setcsr(csr);
+    }
+
+    inline void disableFlushModeUnconditional() noexcept
+    {
+        if (g_fpModo) [[likely]] { disableFlushMode(); return; }
+        csr &= ~FlushMask;
+        setcsr(csr);
+    }"""
+            od = """    inline void disableFlushMode() noexcept
+    {
+        if ((csr & FlushMask) != 0) [[unlikely]]"""
+            nd = """    inline void disableFlushMode() noexcept
+    {
+        if (g_fpModo == 2) { enableFlushMode(); return; }
+        if ((csr & FlushMask) != 0) [[unlikely]]"""
+            if ou not in t or od not in t: sys.exit("switch_fold: no se encontro enable/disableFlushMode en ppc_context.h")
+            t = t.replace(ou, nu).replace(od, nd)
+            k = t.index('struct PPCFPSCRRegister') if 'struct PPCFPSCRRegister' in t else -1
+            if k < 0: sys.exit("switch_fold: no se encontro PPCFPSCRRegister")
+            t = t[:k] + 'extern int g_fpModo __attribute__((visibility("hidden")));   // 29HP (runtime/main.cpp)\n' + t[k:]
     q = os.path.join(dst, f)
     if os.path.exists(q) and open(q, encoding='utf-8', errors='surrogateescape').read() == t: continue
     open(q, 'w', encoding='utf-8', errors='surrogateescape').write(t)

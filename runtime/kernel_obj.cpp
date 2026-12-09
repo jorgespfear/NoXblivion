@@ -144,8 +144,35 @@ static bool TryAcquire(KObj& o, uint32_t tid)
 // juego pasandose trabajo por un semaforo ~340 veces por segundo, se despertaban TODOS los hilos que esperaban cualquier cosa (hasta
 // 12), se peleaban por g_kobjMutex y casi todos volvian a dormir (cerrojos ~2,2 % del hilo del juego). Ahora cada hilo espera en su
 // propia variable de condicion, apuntada en los objetos que espera, y quien senala un objeto despierta solo a esos.
-static thread_local std::condition_variable t_waitCv;
-void KObjWake(KObj& o) { for (auto* cv : o.waiters) cv->notify_one(); }
+// 29HF: en el monticulo y sin liberar: con los avisos fuera del cerrojo, un aviso puede llegar justo despues de que el hilo termine
+static thread_local KWaiter& t_waiter = *new KWaiter;
+static const bool kAvisoFuera = [] { const char* e = std::getenv("OBLIVION_AVISOFUERA"); return !(e && std::atoi(e) == 0); }();
+static const bool kEsperaPropia = [] { const char* e = std::getenv("OBLIVION_ESPERAPROPIA"); return !(e && std::atoi(e) == 0); }();
+void KWaiter::Wake()
+{
+    if (kEsperaPropia) { std::lock_guard<std::mutex> g(m); sig = true; }
+    cv.notify_one();
+}
+static thread_local int t_wakeDefer = 0;
+static thread_local std::vector<KWaiter*> t_wakePend;
+void KObjWake(KObj& o)
+{
+    if (kAvisoFuera && t_wakeDefer > 0) { t_wakePend.insert(t_wakePend.end(), o.waiters.begin(), o.waiters.end()); return; }
+    for (auto* w : o.waiters) w->Wake();
+}
+KLockWake::KLockWake() : lk(g_kobjMutex) { t_wakeDefer++; }
+KLockWake::~KLockWake()
+{
+    if (--t_wakeDefer > 0 || t_wakePend.empty()) return;   // (anidado: avisa el de fuera)
+    KWaiter* ws[16]; size_t n = 0;
+    for (auto* w : t_wakePend) { if (n == 16) break; if (std::find(ws, ws + n, w) == ws + n) ws[n++] = w; }
+    const bool resto = t_wakePend.size() > n && n == 16;
+    std::vector<KWaiter*> todos; if (resto) todos.swap(t_wakePend);
+    t_wakePend.clear();
+    lk.unlock();
+    if (resto) { for (auto* w : todos) w->Wake(); return; }
+    for (size_t i = 0; i < n; i++) ws[i]->Wake();
+}
 
 // timeoutPtr: puntero del invitado a LARGE_INTEGER (0 = infinito). < 0: relativo en unidades de 100 ns.
 static uint32_t WaitFor(std::vector<std::shared_ptr<KObj>>& objs, bool waitAll, uint32_t timeoutPtr)
@@ -160,8 +187,8 @@ static uint32_t WaitFor(std::vector<std::shared_ptr<KObj>>& objs, bool waitAll, 
     std::unique_lock<std::mutex> lk(g_kobjMutex);
     struct Reg {   // se borra de las listas al salir (con el cerrojo aun tomado: se destruye antes que lk)
         std::vector<std::shared_ptr<KObj>>& objs; bool on = false;
-        void Add() { if (on) return; on = true; for (auto& o : objs) o->waiters.push_back(&t_waitCv); }
-        ~Reg() { if (on) for (auto& o : objs) { auto& w = o->waiters; auto it = std::find(w.begin(), w.end(), &t_waitCv); if (it != w.end()) w.erase(it); } }
+        void Add() { if (on) return; on = true; for (auto& o : objs) o->waiters.push_back(&t_waiter); }
+        ~Reg() { if (on) for (auto& o : objs) { auto& w = o->waiters; auto it = std::find(w.begin(), w.end(), &t_waiter); if (it != w.end()) w.erase(it); } }
     } reg{objs};
     for (;;)
     {
@@ -187,8 +214,21 @@ static uint32_t WaitFor(std::vector<std::shared_ptr<KObj>>& objs, bool waitAll, 
         if (!infinite && (t >= 0 || clock::now() >= deadline))
             return STATUS_TIMEOUT;
         reg.Add();
-        if (infinite) t_waitCv.wait(lk);
-        else          t_waitCv.wait_until(lk, deadline);
+        if (!kEsperaPropia)
+        {
+            if (infinite) t_waiter.cv.wait(lk);
+            else          t_waiter.cv.wait_until(lk, deadline);
+            continue;
+        }
+        KWaiter& w = t_waiter;
+        { std::lock_guard<std::mutex> g(w.m); w.sig = false; }   // con g_kobjMutex tomado: un aviso posterior ya ve la marca a 0
+        lk.unlock();
+        {
+            std::unique_lock<std::mutex> wl(w.m);
+            if (infinite) w.cv.wait(wl, [&] { return w.sig; });
+            else          w.cv.wait_until(wl, deadline, [&] { return w.sig; });
+        }
+        lk.lock();
     }
 }
 
@@ -254,7 +294,7 @@ GUEST_IMPORT(NtSetEvent)
     TRACE_IMPORT("NtSetEvent");
     auto o = HandleGet(ctx.r3.u32);
     if (!o) { ctx.r3.u64 = STATUS_INVALID_PARAMETER; return; }
-    { std::lock_guard<std::mutex> g(g_kobjMutex); if (ctx.r4.u32) GStore32(ctx.r4.u32, o->signaled); o->signaled = true; SyncToGuest(*o); KObjWake(*o); }
+    { KLockWake g; if (ctx.r4.u32) GStore32(ctx.r4.u32, o->signaled); o->signaled = true; SyncToGuest(*o); KObjWake(*o); }
     ctx.r3.u64 = STATUS_SUCCESS;
 }
 
@@ -264,7 +304,7 @@ GUEST_IMPORT(KeSetEvent)
     TRACE_IMPORT("KeSetEvent");
     auto o = GuestObjectAt(ctx.r3.u32);
     uint32_t prev;
-    { std::lock_guard<std::mutex> g(g_kobjMutex); prev = o->signaled; o->signaled = true; SyncToGuest(*o); KObjWake(*o); }
+    { KLockWake g; prev = o->signaled; o->signaled = true; SyncToGuest(*o); KObjWake(*o); }
     ctx.r3.u64 = prev;
 }
 
@@ -299,7 +339,7 @@ GUEST_IMPORT(NtReleaseSemaphore)
     auto o = HandleGet(ctx.r3.u32);
     if (!o) { ctx.r3.u64 = STATUS_INVALID_PARAMETER; return; }
     {
-        std::lock_guard<std::mutex> g(g_kobjMutex);
+        KLockWake g;
         if (ctx.r5.u32) GStore32(ctx.r5.u32, (uint32_t)o->count);
         o->count = std::min<int64_t>((int64_t)o->count + (int32_t)ctx.r4.u32, o->limit);
         SyncToGuest(*o);
@@ -326,7 +366,7 @@ GUEST_IMPORT(NtReleaseMutant)
     auto o = HandleGet(ctx.r3.u32);
     if (!o) { ctx.r3.u64 = STATUS_INVALID_PARAMETER; return; }
     {
-        std::lock_guard<std::mutex> g(g_kobjMutex);
+        KLockWake g;
         if (ctx.r4.u32) GStore32(ctx.r4.u32, (uint32_t)o->recursion);
         if (o->recursion > 0 && --o->recursion == 0) o->owner = 0;
         KObjWake(*o);
@@ -409,7 +449,7 @@ static void GuestThreadFinish(uint32_t id, const std::shared_ptr<KObj>& obj)
 {
     WatchdogUnregister(id);
     {
-        std::lock_guard<std::mutex> g(g_kobjMutex);
+        KLockWake g;
         obj->signaled = true;
         KObjWake(*obj);
     }
@@ -531,10 +571,17 @@ GUEST_IMPORT(KeSetAffinityThread)     { ctx.r3.u64 = 1; }  // afinidad anterior
 GUEST_IMPORT(KeSetBasePriorityThread) { ctx.r3.u64 = 0; }  // prioridad anterior
 GUEST_IMPORT(ExRegisterTitleTerminateNotification) { TRACE_IMPORT("ExRegisterTitleTerminateNotification"); }
 
+#ifdef __SWITCH__
+[[noreturn]] void SwitchExitNow(const char*);   // switch_platform.cpp (29HW)
+#endif
 GUEST_IMPORT(HalReturnToFirmware)
 {
     std::fprintf(stderr, "\n[HalReturnToFirmware] el juego pidió salir al sistema\n");
+#ifdef __SWITCH__
+    SwitchExitNow("HalReturnToFirmware");   // 29HW: sin volver al cargador con hilos vivos
+#else
     std::fflush(stderr); std::fflush(stdout); _exit(0);
+#endif
 }
 
 GUEST_IMPORT(XamLoaderTerminateTitle)

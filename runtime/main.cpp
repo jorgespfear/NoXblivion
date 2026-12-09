@@ -244,9 +244,12 @@ static void InstallCrashHandler()
 
 void WatchdogRegister(uint32_t id, PPCContext* ctx);
 void WatchdogStart();
+// 29HP: modo de coma flotante del codigo generado (switch_fold.py lo usa en ppc_context.h; el del PC no lo mira). 0 = como lo genera
+// XenonRecomp, 1 = sin msr fpcr repetidos (exacto, por defecto), 2 = un solo modo (no exacto con desnormales escalares).
+int g_fpModo = [] { const char* e = std::getenv("OBLIVION_FPMODO"); return e ? std::atoi(e) : 1; }();
 int main(int argc, char** argv)
 {
-#define OBLIVION_VERSION "2026-12-08HE (NoXblivion 1.0.3)"
+#define OBLIVION_VERSION "2026-12-09HX (NoXblivion 1.0.4)"
     std::fprintf(stderr, "[version] runtime " OBLIVION_VERSION ", compilado %s %s\n", __DATE__, __TIME__);
 #ifdef __SWITCH__
     void SwitchInit(); SwitchInit();   // registro en la SD y por red, variables por defecto, sockets
@@ -445,7 +448,7 @@ int main(int argc, char** argv)
     }
 #ifdef __SWITCH__
     // el hilo inicial atiende los mensajes del sistema (boton HOME, suspension); si se cierra el programa, se sale
-    { bool SwitchMainLoop(); while (SwitchMainLoop()) {} std::fprintf(stderr, "[salida] cerrado desde el sistema\n"); std::fflush(stderr); std::exit(0); }
+    { bool SwitchMainLoop(); [[noreturn]] void SwitchExitNow(const char*); while (SwitchMainLoop()) {} SwitchExitNow("cerrado desde el sistema"); }
 #endif
     pthread_join(th, nullptr);
 

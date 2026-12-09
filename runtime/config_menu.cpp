@@ -280,7 +280,7 @@ std::string SwitchConfigMenu()
     // que el boton de jugar no llegue al juego
     for (int i = 0; i < 120; i++) { padUpdate(&pad); if (!padGetButtons(&pad)) break; svcSleepThread(16000000ull); }
     framebufferClose(&fb);
-    if (!play) exit(0);   // cerrado desde el menu HOME
+    if (!play) { [[noreturn]] void SwitchExitNow(const char*); SwitchExitNow("cerrado desde el menu HOME en la ventana de configuracion"); }   // 29HW
     CfgApply(); CfgText(t, sizeof t); out = t;
     return out;
 }

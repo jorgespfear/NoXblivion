@@ -295,7 +295,7 @@ static void CompleteOverlapped(uint32_t ov, uint32_t result, uint32_t length)
     GStore32(ov + 0x18, result);
     GStore32(ov + 0x00, result);
     if (uint32_t ev = GLoad32(ov + 0x0C))
-        if (auto o = HandleGet(ev)) { std::lock_guard<std::mutex> g(g_kobjMutex); o->signaled = true; KObjWake(*o); }
+        if (auto o = HandleGet(ev)) { KLockWake g; o->signaled = true; KObjWake(*o); }
 }
 // DWORD XamShowKeyboardUI(user, flags, wchar* defaultText, wchar* title, wchar* description, wchar* result, DWORD cchResult, XOVERLAPPED*)
 // 23AU: no hay teclado en pantalla: se "escribe" el nombre de OBLIVION_NAME (por defecto "Viajero") y se acepta al instante.
@@ -520,10 +520,17 @@ GUEST_IMPORT(XMsgStartIORequestEx) { TRACE_IMPORT("XMsgStartIORequestEx"); uint3
 GUEST_IMPORT(XamLoaderGetLaunchDataSize) { if (ctx.r3.u32) GStore32(ctx.r3.u32, 0); ctx.r3.u64 = ERROR_NOT_FOUND_; }
 GUEST_IMPORT(XamLoaderGetLaunchData)     { ctx.r3.u64 = ERROR_NOT_FOUND_; }
 GUEST_IMPORT(XamLoaderSetLaunchData)     { TRACE_IMPORT("XamLoaderSetLaunchData"); ctx.r3.u64 = ERROR_SUCCESS_; }
+#ifdef __SWITCH__
+[[noreturn]] void SwitchExitNow(const char*);   // switch_platform.cpp (29HW)
+#endif
 GUEST_IMPORT(XamLoaderLaunchTitle)
 {
     std::fprintf(stderr, "\n[XamLoaderLaunchTitle] el juego pide lanzar otro título\n");
+#ifdef __SWITCH__
+    SwitchExitNow("XamLoaderLaunchTitle (salir desde el menu del juego)");   // 29HX: sin volver al cargador con hilos vivos
+#else
     std::fflush(stderr); std::fflush(stdout); _exit(0);
+#endif
 }
 
 // ---- Dispositivos de almacenamiento (Stfs) y varios -------------------------------------------------

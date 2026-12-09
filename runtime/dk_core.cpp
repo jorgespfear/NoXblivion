@@ -133,8 +133,12 @@ namespace dkc {
 static int g_trz = 0;
 void LogSync(const char*);
 #define DKTRAZA(...) do { if (g_trz < 300 && std::getenv("OBLIVION_DKTRAZA")) { g_trz++; char tb_[200]; std::snprintf(tb_, sizeof tb_, __VA_ARGS__); ::LogSync(tb_); } } while (0)
+}  // namespace dkc
+void GpuCopyDrain();   // gpu_soft.cpp (29HS): las copias de vertices del hilo ayudante, antes de que la GPU lea el anillo
+namespace dkc {
 uint64_t Submit()
 {
+    ::GpuCopyDrain();
     uint64_t n = g_subNo;
     DKTRAZA("[deko3d] envio %llu\n", (unsigned long long)n);
     if (g_subNo - g_done >= kFences - 1) WaitSub(g_subNo - (kFences - 2));   // no reutilizar una valla en vuelo

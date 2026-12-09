@@ -357,6 +357,17 @@ void SwitchInit()
     { Result rc = NucleosFijosPub() ? svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, 0x6) : svcSetThreadCoreMask(CUR_THREAD_HANDLE, -1, 0x7); std::fprintf(stderr, "[arranque] svcSetThreadCoreMask rc=%X\n", rc); }
 }
 
+// 29HW: salida definitiva. Antes se volvia al cargador (exit -> __libnx_exit) con hilos propios aun dormidos (LogWriter, ordenes, latido,
+// informes...): al despertar, su codigo ya no estaba y Atmosphere guardaba un fallo de hbloader (Instruction Abort). Ahora se escribe
+// lo pendiente del registro y se termina el proceso entero de una vez.
+[[noreturn]] void SwitchExitNow(const char* why)
+{
+    std::fprintf(stderr, "[salida] %s: fin del proceso\n", why);
+    std::fflush(stderr); std::fflush(stdout);
+    LogFlush(false);
+    svcExitProcess();
+    __builtin_unreachable();
+}
 bool SwitchMainLoop()
 {
     svcSleepThread(16000000ull);
@@ -641,9 +652,9 @@ namespace
 {
 struct SysSite { u64 ra; u32 glr; u8 kind; u32 n; u64 ticks; };
 SysSite g_sys[256]; std::atomic<u32> g_sysLost{0};
-inline void SysNote(u8 kind, u64 ra, u64 dt)
+inline void SysNote(u8 kind, u64 ra, u64 dt, u32 owner = 0)
 {
-    const u32 glr = g_threadCtx ? (u32)g_threadCtx->lr : 0;
+    const u32 glr = kind == 1 ? owner : g_threadCtx ? (u32)g_threadCtx->lr : 0;   // 29HF: en cerrojos, el hilo que lo tenia (el LR del juego no vale)
     u32 i = (u32)(((ra >> 2) ^ glr ^ kind) * 2654435761u) & 255;
     for (int k = 0; k < 256; k++, i = (i + 1) & 255)
     {
@@ -666,7 +677,28 @@ extern "C" Result __wrap_svcArbitrateLock(u32 owner, u32* addr, u32 tag)
 {
     if (!t_swGameThread) return __real_svcArbitrateLock(owner, addr, tag);
     const u64 t0 = armGetSystemTick(); Result r = __real_svcArbitrateLock(owner, addr, tag);
-    SysNote(1, (u64)__builtin_return_address(0), armGetSystemTick() - t0); return r;
+    SysNote(1, (u64)addr, armGetSystemTick() - t0, owner); return r;   // 29HF: la direccion del cerrojo (antes, la vuelta: siempre mutexLock)
+}
+// 29HF: mutexLock de libnx duerme en el nucleo (svcArbitrateLock) en cuanto el cerrojo esta ocupado, y despertar cuesta ~17 us (medido en
+// el hilo del juego: ~7000 por 10 s, ~1,2 % de su tiempo), aunque el otro hilo lo suelte enseguida (los cerrojos del runtime se tienen
+// muy poco: copias de bloqueos, colas). Ahora se reintenta hasta ~4 us antes de dormir (los hilos del juego y de la GPU van en nucleos
+// distintos). OBLIVION_GIRO=0 lo quita. [sys] cuenta los que se resuelven asi.
+static const u64 kGiroTicks = [] { const char* e = std::getenv("OBLIVION_GIRO"); return e ? (u64)std::atoi(e) : 77u; }();   // 19,2 MHz: 77 = 4 us
+static std::atomic<u32> g_giroOk{0};
+extern "C" void __real_mutexLock(Mutex* m);
+extern "C" void __wrap_mutexLock(Mutex* m)
+{
+    if (mutexTryLock(m)) return;
+    if (kGiroTicks)
+    {
+        const u64 t0 = armGetSystemTick();
+        do
+        {
+            for (int i = 0; i < 8; i++) __asm__ __volatile__("yield");
+            if (mutexTryLock(m)) { if (t_swGameThread) g_giroOk.fetch_add(1, std::memory_order_relaxed); return; }
+        } while (armGetSystemTick() - t0 < kGiroTicks);
+    }
+    __real_mutexLock(m);
 }
 extern "C" Result __real_svcWaitProcessWideKeyAtomic(u32*, u32*, u32, s64);
 extern "C" Result __wrap_svcWaitProcessWideKeyAtomic(u32* a, u32* b, u32 tag, s64 ns)
@@ -676,6 +708,7 @@ extern "C" Result __wrap_svcWaitProcessWideKeyAtomic(u32* a, u32* b, u32 tag, s6
     SysNote(2, (u64)__builtin_return_address(0), armGetSystemTick() - t0); return r;
 }
 // resumen (y vacia la tabla): las 12 entradas con mas tiempo
+const char* SwThreadName(u32 h);
 static void SysReport()
 {
     SysSite cp[256]; std::memcpy(cp, g_sys, sizeof cp); std::memset(g_sys, 0, sizeof g_sys);
@@ -683,11 +716,14 @@ static void SysReport()
     for (auto& e : cp) if (e.n) { tot[e.kind] += e.ticks; cnt[e.kind] += e.n; }
     std::sort(cp, cp + 256, [](const SysSite& x, const SysSite& y) { return x.ticks > y.ticks; });
     const u64 img = (u64)_start;
-    char line[1536]; int n = std::snprintf(line, sizeof line, "[sys] hilo del juego (10 s): peticiones %u (%.0f ms), cerrojos %u (%.0f ms), esperas %u (%.0f ms) |",
-                                           cnt[0], tot[0] / 19200.0, cnt[1], tot[1] / 19200.0, cnt[2], tot[2] / 19200.0);
+    char line[1536]; int n = std::snprintf(line, sizeof line, "[sys] hilo del juego (10 s): peticiones %u (%.0f ms), cerrojos %u (%.0f ms; %u resueltos sin dormir), esperas %u (%.0f ms) |",
+                                           cnt[0], tot[0] / 19200.0, cnt[1], tot[1] / 19200.0, g_giroOk.exchange(0), cnt[2], tot[2] / 19200.0);
     static const char* kn[3] = {"pet", "cerr", "esp"};
     for (int i = 0; i < 12 && cp[i].n && n < (int)sizeof line - 80; i++)
-        n += std::snprintf(line + n, sizeof line - n, " %s ra=%lx g=%08X n=%u %.1fms;", kn[cp[i].kind], cp[i].ra >= img ? cp[i].ra - img : 0, cp[i].glr, cp[i].n, cp[i].ticks / 19200.0);
+    {
+        if (cp[i].kind == 1) n += std::snprintf(line + n, sizeof line - n, " cerr %lx de=%s n=%u %.1fms;", cp[i].ra >= img && cp[i].ra - img < 0x8000000u ? cp[i].ra - img : cp[i].ra, SwThreadName(cp[i].glr), cp[i].n, cp[i].ticks / 19200.0);
+        else n += std::snprintf(line + n, sizeof line - n, " %s ra=%lx n=%u %.1fms;", kn[cp[i].kind], cp[i].ra >= img && cp[i].ra - img < 0x8000000u ? cp[i].ra - img : cp[i].ra, cp[i].n, cp[i].ticks / 19200.0);
+    }
     std::fprintf(stderr, "%s\n", line);
 }
 
@@ -750,7 +786,11 @@ void SwitchPinThread(int role, const char* name)
     if (!NucleosFijos()) { pref = role == 2 ? (rr++ % 3) : prefLibre[role]; mask = 0x7; }
     else if (role == 0) { pref = 0; mask = 0x1; }
     else if (role == 1) { pref = 1; mask = 0x2; }
-    else { pref = (rr++ & 1) ? 1 : 2; mask = 0x6; }
+    // 29HG: los hilos de Havok (8268EBA8 x3) se despertaban en el nucleo 1, ocupado al 80-95 % por el hilo de la GPU, y tardaban en
+    // correr con g_kobjMutex ya en su poder (el nucleo se lo da al despertar): el hilo del juego esperaba ~3000 veces por 10 s, hasta
+    // ~60 us. Ahora todos los del resto empiezan en el nucleo 2 (20-35 % de uso); con la mascara 1|2 el sistema aun puede llevarlos al 1
+    // si el 2 se llena. OBLIVION_NUCLEOS=alterna vuelve a repartirlos 1/2.
+    else { static const bool alt = [] { const char* e = std::getenv("OBLIVION_NUCLEOS"); return e && !std::strcmp(e, "alterna"); }(); pref = alt ? ((rr++ & 1) ? 1 : 2) : 2; mask = 0x6; }
     svcSetThreadCoreMask(CUR_THREAD_HANDLE, pref, mask);
     if (!name) return;
     std::lock_guard<std::mutex> lk(g_swThrMu);
@@ -759,6 +799,15 @@ void SwitchPinThread(int role, const char* name)
     if (!started) { started = true; std::thread(CpuReportLoop).detach(); }
 }
 bool NucleosFijosPub() { return NucleosFijos(); }
+void SwitchPinOnly(int core) { if (NucleosFijos()) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core); }   // 29HS: el hilo ayudante de copias, solo en su nucleo
+// 29HF: nombre del hilo (de los apuntados para el informe [cpu]) con ese handle; el SysNote de cerrojos agrupa por (cerrojo, dueno)
+const char* SwThreadName(u32 h)
+{
+    static thread_local char buf[4][24]; static thread_local int k = 0;
+    std::lock_guard<std::mutex> lk(g_swThrMu);
+    for (auto& t : g_swThr) if (t.used && t.h == h) return t.name;
+    char* b = buf[k++ & 3]; std::snprintf(b, 24, "h%X", h); return b;
+}
 // Quita el hilo actual del informe (antes de terminar: su handle deja de valer)
 void SwitchThreadForget()
 {

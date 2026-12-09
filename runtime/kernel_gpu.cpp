@@ -48,6 +48,10 @@ double GlSceneSeconds();
 
 thread_local bool t_isGpuThread = false;   // para diagnosticos: el hilo de la GPU emulada
 
+void GpuCopyDrain(); void GpuCopyDrainRing(); void GpuCopySetRing(uint32_t, uint32_t);   // gpu_soft.cpp (29HS)
+double GpuCopyDrainMs();   // gpu_soft.cpp (29HU)
+// 29HU: reparto del tiempo del hilo de la GPU: esperas WAIT_REG_MEM, avisos (codigo del juego en este hilo) y dibujos
+static double g_wrmMs = 0, g_intMs = 0, g_drawMs = 0; static long g_wrmN = 0, g_wrmOk = 0;
 namespace
 {
 constexpr uint32_t kGpuMmio = 0x7FC80000;
@@ -79,6 +83,7 @@ uint32_t SwapMode(uint32_t v, uint32_t mode)
 // Escribe como la GPU: valor transformado según el modo de endianness y guardado en orden nativo.
 void GpuWrite(uint32_t addrField, uint32_t value)
 {
+    GpuCopyDrain();   // 29HS: el juego puede reaccionar a esta escritura (valla) reescribiendo vertices que aun se estan copiando
     uint32_t a = Phys(addrField & ~3u);
     if (!Ok(a)) return;
     *(uint32_t*)(g_base + a) = SwapMode(value, addrField & 3);
@@ -104,6 +109,8 @@ void CallGuest(uint32_t fn, uint32_t r3, uint32_t r4)
 
 void Interrupt(uint32_t source, uint32_t cpu)
 {
+    GpuCopyDrain();   // 29HS
+    struct T_ { std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now(); ~T_() { g_intMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); } } t_;
     // El manejador de Direct3D borra en una palabra el bit del procesador que atiende la interrupción
     // (número de procesador en KPCR+0x10C): hay que decir en qué "procesador" corre.
     GStore8(g_cpu.ctx.r13.u32 + 268, (uint8_t)cpu);
@@ -212,6 +219,11 @@ void PresentFrame(uint32_t fetchPtr)
         {
             double wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tw).count() / 120, busy = (g_ringBusyMs - b0) / 120;
             std::fprintf(stderr, "[hilo gpu] por fotograma (ultimos 120): %.1f ms en total, procesando comandos %.1f ms, esperando al juego %.1f ms\n", wall, busy, wall - busy);
+            static double w0 = 0, i0 = 0, d0 = 0, c0 = 0; static long n0 = 0, k0 = 0; const double cm = GpuCopyDrainMs();
+            std::fprintf(stderr, "[hilo gpu] reparto por fotograma: dibujos %.1f ms, WAIT_REG_MEM %.1f ms (%.1f esperas, %.1f cumplidas), avisos al juego %.1f ms, esperas a las copias %.1f ms, resto %.1f ms\n",
+                         (g_drawMs - d0) / 120, (g_wrmMs - w0) / 120, (g_wrmN - n0) / 120.0, (g_wrmOk - k0) / 120.0, (g_intMs - i0) / 120, (cm - c0) / 120,
+                         busy - ((g_drawMs - d0) + (g_wrmMs - w0) + (g_intMs - i0)) / 120);
+            w0 = g_wrmMs; i0 = g_intMs; d0 = g_drawMs; c0 = cm; n0 = g_wrmN; k0 = g_wrmOk;
             tw = std::chrono::steady_clock::now(); b0 = g_ringBusyMs;
         }
     }
@@ -387,6 +399,7 @@ uint32_t Packet(uint32_t p, uint32_t left, int depth)
                 if (!sa) sa = __builtin_bswap32(*(volatile uint32_t*)(g_base + kGpuMmio + 0x1DD * 4));
                 if (!sa) continue;
                 uint32_t a = Phys(sa & ~3u) + 4 * (r - 0x578);
+                GpuCopyDrain();   // 29HS
                 if (Ok(a)) GStore32(a, GLoad32(p + 4 + 4 * i));
                 static int ns = 0; if (ns++ < 6) std::fprintf(stderr, "[gpu] scratch %u = %08X -> memoria %08X\n", r - 0x578, GLoad32(p + 4 + 4 * i), a);
             }
@@ -513,6 +526,7 @@ uint32_t Packet(uint32_t p, uint32_t left, int depth)
                 }
                 if ((g_regs[0x2208] & 7) == 6) SoftResolve(g_regs);
                 else { g_curIdxA.store(op == 0x22 ? D(2) : 0, std::memory_order_relaxed); g_curIdxN.store(nidx * 4, std::memory_order_relaxed);
+                struct T_ { std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now(); ~T_() { g_drawMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); } } t_;
                 SoftDraw(g_regs, g_shader[0], g_shader[1], prim, nidx, op == 0x36 || srcSel == 2,
                               op == 0x22 ? D(2) : 0, (flags >> 11) & 1, op == 0x22 ? D(3) >> 30 : 0); }
             }
@@ -571,6 +585,7 @@ uint32_t Packet(uint32_t p, uint32_t left, int depth)
                     else break;
                 }
                 { std::lock_guard<std::mutex> lk(lmu); auto& L = learned[{pollAddr, ref}]; if (ok) L.first++; else L.second++; }
+                g_wrmMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tw0).count(); g_wrmN++; if (ok) g_wrmOk++;
                 if (!ok)
                 {
                     {   // 23BH: resumen de esperas sin cumplir por (direccion, referencia, funcion)
@@ -607,6 +622,7 @@ uint32_t Packet(uint32_t p, uint32_t left, int depth)
                 if (fm) { static auto tp = std::chrono::steady_clock::now(); std::this_thread::sleep_until(tp + std::chrono::milliseconds(fm + (fv ? std::rand() % (2 * fv + 1) - fv : 0))); tp = std::chrono::steady_clock::now(); }
             }
             GREC("SWAP #%u", g_swaps);
+            GpuCopyDrain();   // 29HS
             GpuFrameDone640();   // 23BB: la GPU ha terminado el fotograma (contador obj+640)
             {   // limite de 60 fotogramas/s (sin vsync real el juego iba a ~110 y quemaba CPU)
                 // 29GU: OBLIVION_FPS=20..60 (ventana de configuracion). Con 30 y 20 el motor deko3d presenta cada 2 o 3 refrescos: ahi el
@@ -709,6 +725,7 @@ void* GpuThread(void*)
                 auto tb0 = std::chrono::steady_clock::now();
                 while (g_rptr != wptr)
                 {
+                    if (!GuestIsCommitted(g_ringBase + 4 * g_rptr)) { static int nl = 0; if (nl++ < 3) std::fprintf(stderr, "[gpu] el anillo ya no esta en memoria (el juego esta saliendo): no se lee\n"); g_rptr = wptr; break; }   // 29HX
                     uint32_t avail = (wptr >= g_rptr ? wptr : dw) - g_rptr;   // hasta el final del anillo o el WPTR
                     {   // 23AY: paquete que cruza el final del anillo (p. ej. cabecera de IB en la ultima posicion y sus datos al
                         // principio): se copia seguido a una zona propia y se analiza ahi. Antes se leia la memoria que hay
@@ -720,7 +737,9 @@ void* GpuThread(void*)
                         if (need > avail && need <= total && need <= 0x4000)
                         {
                             static uint32_t scratch = 0;
-                            if (!scratch) scratch = Phys(GuestVirtualAlloc(0x10000 + 0x1000, 0x1000));
+                            // 29HX: al salir desde el menu, el juego libera su memoria y con ella esta zona: comprobarla y, si ya no esta, pedir otra
+                            if (!scratch || !GuestIsCommitted(scratch) || !GuestIsCommitted(scratch + 0x10000 - 4)) scratch = Phys(GuestVirtualAlloc(0x10000 + 0x1000, 0x1000));
+                            if (!scratch || !GuestIsCommitted(scratch)) { g_rptr = wptr; break; }
                             for (uint32_t i = 0; i < need; i++)
                                 std::memcpy(g_base + scratch + 4 * i, g_base + g_ringBase + 4 * ((g_rptr + i) % dw), 4);
                             uint32_t usedW = Packet(scratch, need, 0);
@@ -749,6 +768,7 @@ void* GpuThread(void*)
                     static const bool wbEach = [] { const char* e = std::getenv("OBLIVION_WBEACH"); return !(e && std::atoi(e) == 0); }();
                     if (wbEach)
                     {
+                        GpuCopyDrainRing();   // 29HS
                         if (g_wbAddr) { uint32_t a = Phys(g_wbAddr); if (Ok(a)) GStore32(a, g_rptr); }
                         *(volatile uint32_t*)(g_base + kGpuMmio + 0x071C) = g_rptr;
                     }
@@ -762,6 +782,7 @@ void* GpuThread(void*)
                     }
                 }
                 if (moved) g_ringBusyMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tb0).count();
+                if (moved) GpuCopyDrainRing();   // 29HS
                 if (moved && g_wbAddr)
                 {
                     uint32_t a = Phys(g_wbAddr);
@@ -825,6 +846,7 @@ void GpuSetRing(uint32_t physBase, uint32_t sizeLog2)
         g_ringBytes <<= extra;
         std::fprintf(stderr, "[gpu] anillo: parametro log2=%u -> %u bytes (OBLIVION_RINGSHIFT=%d)\n", sizeLog2, g_ringBytes, extra);
     }
+    GpuCopySetRing(g_ringBase, g_ringBytes);   // 29HS
     g_rptr = 0;
     std::fprintf(stderr, "[gpu] anillo base=%08X tam=%u bytes\n", g_ringBase, g_ringBytes);
     StartGpuThread();

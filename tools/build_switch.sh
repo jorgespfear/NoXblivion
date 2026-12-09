@@ -81,7 +81,7 @@ else
     echo "   (sin switch-ffmpeg: el juego no tendra musica ni efectos; sudo dkp-pacman -S switch-ffmpeg)"
 fi
 echo "== 3/3  enlace y .nro (deko3d: lib${DEKO3D_LIB:-deko3d}; DEKO3D_LIB=deko3dd para la de depuracion, con comprobaciones)"
-$CXX -specs=$DEVKITPRO/libnx/switch.specs $ARCH -Wl,-Map,"$OUT/$NAME.map" -Wl,--wrap=svcSendSyncRequest,--wrap=svcArbitrateLock,--wrap=svcWaitProcessWideKeyAtomic,--wrap=nvMapCreate,--wrap=nvMapClose,--wrap=nvAddressSpaceMap,--wrap=nvAddressSpaceUnmap,--wrap=nvGpuChannelKickoff,--wrap=nvGpuChannelGetErrorNotification,--wrap=nvGpuChannelGetErrorInfo -o "$OUT/$NAME.elf" "$OBJ"/*.o \
+$CXX -specs=$DEVKITPRO/libnx/switch.specs $ARCH -Wl,-Map,"$OUT/$NAME.map" -Wl,--wrap=svcSendSyncRequest,--wrap=svcArbitrateLock,--wrap=mutexLock,--wrap=svcWaitProcessWideKeyAtomic,--wrap=nvMapCreate,--wrap=nvMapClose,--wrap=nvAddressSpaceMap,--wrap=nvAddressSpaceUnmap,--wrap=nvGpuChannelKickoff,--wrap=nvGpuChannelGetErrorNotification,--wrap=nvGpuChannelGetErrorInfo -o "$OUT/$NAME.elf" "$OBJ"/*.o \
     $( [ -f "$OUT/libuam.a" ] && echo "$OUT/libuam.a" ) \
     -L$PORTLIBS/lib -L$DEVKITPRO/libnx/lib $FFLIBS -l${DEKO3D_LIB:-deko3d} -lSDL2 -lEGL -lglapi -ldrm_nouveau -lnx -lm $PGOL
 $DEVKITPRO/tools/bin/nacptool --create "NoXblivion" "Jorgespfear" "1.0.3" "$OUT/$NAME.nacp"

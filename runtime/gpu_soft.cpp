@@ -85,7 +85,7 @@ inline uint32_t Phys(uint32_t a) { return 0xA0000000u | (a & 0x1FFFFFFFu); }
 // anteriores al bloqueo ven los datos de entonces); despues, de la memoria. OBLIVION_COPIABLOQUEO=0 lo quita.
 struct LockShadow { uint32_t a, n, fence, donePtr; std::vector<uint8_t> data; };
 static std::mutex g_shMu; static std::vector<LockShadow> g_sh; static std::atomic<int> g_shN{0};
-static std::atomic<long> g_shAdds{0}, g_shUses{0};
+static std::atomic<long> g_shAdds{0}, g_shUses{0}; static std::atomic<uint32_t> g_shDoneP{0};   // 29HF: ultimo puntero de vallas completadas de una copia
 static std::atomic<uint32_t> g_drawSeq{0};   // impar = el hilo de la GPU esta leyendo memoria para un dibujo (SoftDrawImpl)
 // 29GC: foto de las zonas copiadas, tomada por el hilo de la GPU al principio de cada dibujo (GpuShadowRetire): las comprobaciones
 // de cada lectura no toman el cerrojo. Una copia nueva espera a que acabe el dibujo en curso (g_drawSeq), asi que la foto vale para
@@ -116,12 +116,14 @@ std::atomic<uint32_t> g_dec640{0}; /* 29GM: avisos de fin de fotograma (sub_8278
     LockShadow sh{a, n, fence, donePtr, std::vector<uint8_t>(g_base + a, g_base + a + n)};
     {
         std::lock_guard<std::mutex> lk(g_shMu);
+        if (donePtr) g_shDoneP.store(donePtr, std::memory_order_relaxed);
         g_sh.push_back(std::move(sh)); g_shN.store((int)g_sh.size(), std::memory_order_release);
         if (++g_shAdds % 20000 == 0) std::fprintf(stderr, "[copias] bloqueos sin esperar: %ld; lecturas de la GPU desde una copia: %ld; vigentes ahora: %zu\n", g_shAdds.load(), g_shUses.load(), g_sh.size());
     }
     // un dibujo que ya estaba leyendo (sin ver la copia) debe terminar antes de que el juego escriba
     const uint32_t q = g_drawSeq.load();
     if (q & 1) { static const bool todo = std::getenv("OBLIVION_COPIAESPERA") != nullptr; if (todo || GpuDrawToca(a, n)) { g_shEsp++; for (int k = 0; k < 200000 && g_drawSeq.load() == q; k++) std::this_thread::yield(); } else g_shLibre++; }   // 29GQ: solo si el dibujo en curso lee esa zona
+    { void GpuCopyDrain(); GpuCopyDrain(); }   // 29HS: las copias encoladas de antes leen la memoria que el juego va a reescribir
     return true; }
 namespace
 {
@@ -134,10 +136,19 @@ static bool GpuShadowOverlaps(uint32_t a, uint32_t n)
 }
 // Retira las copias cuya valla ya ha completado la GPU emulada. Una vez al principio de cada dibujo (dentro de un dibujo no se
 // completa ninguna valla), no en cada lectura (29FY).
+// 29HF: se llamaba con el cerrojo en cada dibujo (~600 por fotograma) y el hilo del juego, al crear una copia, se encontraba el cerrojo
+// tomado. Si desde la ultima retirada no hay copias nuevas ni ha avanzado ninguna valla, no hay nada que retirar y la foto sigue valiendo.
+// OBLIVION_RETIRASIEMPRE=1 vuelve a mirar siempre.
 static void GpuShadowRetire()
 {
     if (g_shN.load(std::memory_order_acquire) == 0) { g_shSnap.clear(); return; }
+    static const bool siempre = std::getenv("OBLIVION_RETIRASIEMPRE") != nullptr;
+    static long lastAdds = -1; static uint32_t lastDone = 0, lastDec = 0;
+    const uint32_t dp = g_shDoneP.load(std::memory_order_relaxed);
+    const uint32_t doneNow = dp && GuestIsCommitted(dp) ? __atomic_load_n((const uint32_t*)(g_base + dp), __ATOMIC_ACQUIRE) : 0, decNow = g_dec640.load();
+    if (!siempre && g_shAdds.load(std::memory_order_acquire) == lastAdds && doneNow == lastDone && decNow == lastDec) return;
     std::lock_guard<std::mutex> lk(g_shMu);
+    lastAdds = g_shAdds.load(); lastDone = doneNow; lastDec = decNow;
     for (size_t i = 0; i < g_sh.size();)
     {
         const LockShadow& s = g_sh[i];
@@ -148,6 +159,105 @@ static void GpuShadowRetire()
     g_shN.store((int)g_sh.size(), std::memory_order_release);
     g_shSnap.clear(); for (const LockShadow& s : g_sh) g_shSnap.push_back({s.a, s.n});
 }
+// ---- 29HS: hilo ayudante de copias de vertices (nucleo 2) -----------------------------------------------------------------
+// En la escena quieta de la partida 29 el hilo de la GPU es el que limita (96 %, 40-42 ms por fotograma) y ~15 % de su tiempo es copiar
+// vertices de la memoria del juego al anillo (VbCopy, con la vuelta de bytes). Ahora esas copias van a una cola y las hace otro hilo en
+// el nucleo 2 (al ~20 %) mientras el de la GPU sigue preparando dibujos. La GPU de verdad solo lee el anillo despues de un envio
+// (dkc::Submit), y el juego solo puede reescribir esos vertices despues de ver una valla, un aviso o el avance del anillo, o al
+// bloquear el bufer (copia de GpuShadowAdd2): en todos esos puntos se espera a que la cola este vacia (GpuCopyDrain). Si el dibujo lee
+// una zona con copia de bloqueo vigente, o el bloque es pequeno, se copia en el momento como antes. OBLIVION_VBHILO=1 lo activa (29HW: apagado de serie).
+}  // namespace
+extern std::atomic<bool> g_abSinHilo;
+extern std::atomic<int> g_abEscala;   // 29HT: resolucion fija de la prueba A/B (debug_hooks.cpp)
+#ifdef __SWITCH__
+void SwitchPinThread(int, const char*); void SwitchPinOnly(int);   // switch_platform.cpp
+#endif
+namespace
+{
+struct CpJob { void* dst; const void* src; uint32_t n, en; };
+constexpr uint32_t kCpQ = 4096;
+static CpJob g_cpQ[kCpQ];
+static std::atomic<uint32_t> g_cpHead{0}, g_cpTail{0};   // head: encolados (hilo de la GPU); tail: hechos (ayudante), en orden
+static std::atomic<bool> g_cpSleep{false}, g_cpRing{false};
+static std::mutex g_cpMu; static std::condition_variable g_cpCv;
+static uint32_t g_cpRingLo = 0, g_cpRingHi = 0;
+static std::atomic<long> g_cpN{0}, g_cpSync{0}, g_cpDrains{0}, g_cpDrainWait{0}, g_cpDw{0};
+static void VbCopy(void* dstp, const void* srcp, size_t n, uint32_t en)
+{
+    uint32_t* d = (uint32_t*)dstp; const uint32_t* s = (const uint32_t*)srcp;
+    switch (en & 3)
+    {
+        case 0: std::memcpy(d, s, n * 4); break;
+        case 1: for (size_t i = 0; i < n; i++) { uint32_t v = s[i]; d[i] = ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu); } break;
+        case 2: for (size_t i = 0; i < n; i++) d[i] = __builtin_bswap32(s[i]); break;
+        default: for (size_t i = 0; i < n; i++) { uint32_t v = s[i]; d[i] = (v << 16) | (v >> 16); } break;
+    }
+}
+static void CpLoop()
+{
+#ifdef __SWITCH__
+    { ::SwitchPinThread(2, "copias"); ::SwitchPinOnly(2); }
+#endif
+    for (;;)
+    {
+        uint32_t t = g_cpTail.load(std::memory_order_relaxed);
+        if (t != g_cpHead.load(std::memory_order_acquire))
+        {
+            const CpJob& j = g_cpQ[t % kCpQ];
+            VbCopy(j.dst, j.src, j.n, j.en);
+#ifdef __aarch64__
+            __asm__ volatile("dsb sy" ::: "memory");   // memoria sin cache de la GPU: que las escrituras hayan salido antes de darla por hecha
+#endif
+            g_cpTail.store(t + 1, std::memory_order_release);
+            continue;
+        }
+        bool got = false;
+        for (int k = 0; k < 200 && !got; k++) { std::this_thread::yield(); got = g_cpTail.load(std::memory_order_relaxed) != g_cpHead.load(std::memory_order_acquire); }
+        if (got) continue;
+        std::unique_lock<std::mutex> lk(g_cpMu);
+        g_cpSleep.store(true);
+        if (g_cpTail.load() == g_cpHead.load()) g_cpCv.wait_for(lk, std::chrono::milliseconds(2));
+        g_cpSleep.store(false);
+    }
+}
+static bool CpOn()
+{
+    static const bool on = [] {
+        const char* e = std::getenv("OBLIVION_VBHILO");
+        const bool v = e && std::atoi(e) == 1;   // 29HW: desactivado de serie (en la consola no gana: 29HS/29HV); OBLIVION_VBHILO=1 lo activa
+        if (v) { std::thread(CpLoop).detach(); std::fprintf(stderr, "[copias] hilo ayudante de copias de vertices activo\n"); }
+        return v; }();
+    return on && !g_abSinHilo.load(std::memory_order_relaxed);
+}
+// Copia (o encola) n dwords de vertices de la memoria del juego a dst
+static void CpVb(void* dst, uint32_t a, uint32_t n, uint32_t en, std::vector<uint8_t>& tmp);
+static uint32_t g_cpDrainT0 = 0;
+}  // namespace
+std::atomic<bool> g_abSinHilo{false};
+static std::atomic<double> g_cpDrainMs{0};   // 29HU (lo suma cualquier hilo que espere; casi siempre el de la GPU)
+double GpuCopyDrainMs() { return g_cpDrainMs.load(); }
+void GpuCopySetRing(uint32_t lo, uint32_t bytes) { g_cpRingLo = lo; g_cpRingHi = lo + bytes; }
+// Espera a que el ayudante haya hecho todas las copias encoladas hasta ahora (cualquier hilo)
+void GpuCopyDrain()
+{
+    const uint32_t h = g_cpHead.load(std::memory_order_acquire);
+    if (g_cpTail.load(std::memory_order_acquire) == h) return;
+    g_cpDrainWait++;
+    struct T_ { std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now(); ~T_() { g_cpDrainMs.store(g_cpDrainMs.load(std::memory_order_relaxed) + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(), std::memory_order_relaxed); } } t_;
+    for (int k = 0; (int32_t)(g_cpTail.load(std::memory_order_acquire) - h) < 0; k++)
+    {
+        if (k > 64 && g_cpSleep.load()) { std::lock_guard<std::mutex> lk(g_cpMu); g_cpCv.notify_one(); }
+        std::this_thread::yield();
+    }
+}
+// Antes de publicar el avance del anillo: solo si alguna copia pendiente lee del propio anillo
+void GpuCopyDrainRing() { if (g_cpRing.load(std::memory_order_relaxed)) { GpuCopyDrain(); g_cpRing.store(false, std::memory_order_relaxed); } }
+void GpuCopyReport()
+{
+    std::fprintf(stderr, "[copias] hilo ayudante 10 s: %ld copias encoladas (%ld MB), %ld en el momento; esperas a la cola %ld\n", g_cpN.exchange(0), g_cpDw.exchange(0) >> 18, g_cpSync.exchange(0), g_cpDrainWait.exchange(0));
+}
+namespace
+{
 // Puntero a los bytes [a, a+n) tal como los debe ver la GPU emulada ahora (con las copias aun vigentes encima)
 static const uint8_t* GpuSrc(uint32_t a, uint32_t n, std::vector<uint8_t>& tmp)
 {
@@ -163,6 +273,17 @@ static const uint8_t* GpuSrc(uint32_t a, uint32_t n, std::vector<uint8_t>& tmp)
     }
     g_shUses++;
     return tmp.data();
+}
+static void CpVb(void* dst, uint32_t a, uint32_t n, uint32_t en, std::vector<uint8_t>& tmp)
+{
+    if (n < 256 || !CpOn() || GpuShadowOverlaps(a, n * 4)) { g_cpSync++; VbCopy(dst, GpuSrc(a, n * 4, tmp), n, en); return; }
+    const uint32_t h = g_cpHead.load(std::memory_order_relaxed);
+    if (h - g_cpTail.load(std::memory_order_acquire) >= kCpQ) { g_cpSync++; VbCopy(dst, g_base + a, n, en); return; }   // cola llena
+    g_cpQ[h % kCpQ] = {dst, g_base + a, n, en};
+    if (a < g_cpRingHi && g_cpRingLo < a + 4 * n) g_cpRing.store(true, std::memory_order_relaxed);
+    g_cpHead.store(h + 1, std::memory_order_seq_cst);
+    g_cpN++; g_cpDw += n;
+    if (g_cpSleep.load()) { std::lock_guard<std::mutex> lk(g_cpMu); g_cpCv.notify_one(); }
 }
 inline uint32_t Swap(uint32_t v, uint32_t mode)
 {

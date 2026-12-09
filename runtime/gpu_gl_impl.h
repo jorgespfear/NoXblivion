@@ -2481,7 +2481,8 @@ void FrameStart()
             k = 0;
             const double pend = ::dkc::PendingEma(), busy = ::dkc::GpuBusyEma();   // 29GW: si la GPU esta parada (espera a la pantalla), no es el limite
             float ns = g_resS;
-            if (pend > 1.8 && (busy < 0 || busy > 0.85) && g_resS > g_resMin + 0.001f) ns = std::max(g_resMin, g_resS - 0.05f);
+            if (const int fx = ::g_abEscala.load(std::memory_order_relaxed)) ns = fx / 100.0f;
+            else if (pend > 1.8 && (busy < 0 || busy > 0.85) && g_resS > g_resMin + 0.001f) ns = std::max(g_resMin, g_resS - 0.05f);
             else if (pend < 1.25 && busy < 0.92 && g_resS < 0.999f) ns = std::min(1.0f, g_resS + 0.05f);
             if (ns != g_resS)
             {
@@ -3002,17 +3003,6 @@ std::vector<uint32_t> g_vbStage;
 struct VbJob { uint32_t a, st, n, en; };
 // 29ER: los vertices se copian al anillo ya en el orden de bytes del host (antes lo deshacia el shader en cada lectura: un tercio
 // de su codigo). en: 0 tal cual, 1 8in16, 2 8in32, 3 16in32. Bucles sencillos que el compilador convierte en REV de NEON.
-static void VbCopy(void* dstp, const void* srcp, size_t n, uint32_t en)
-{
-    uint32_t* d = (uint32_t*)dstp; const uint32_t* s = (const uint32_t*)srcp;
-    switch (en & 3)
-    {
-        case 0: std::memcpy(d, s, n * 4); break;
-        case 1: for (size_t i = 0; i < n; i++) { uint32_t v = s[i]; d[i] = ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu); } break;
-        case 2: for (size_t i = 0; i < n; i++) d[i] = __builtin_bswap32(s[i]); break;
-        default: for (size_t i = 0; i < n; i++) { uint32_t v = s[i]; d[i] = (v << 16) | (v >> 16); } break;
-    }
-}
 std::vector<VbJob> g_vbJobs; size_t g_vbTotal = 0; bool g_vbStaged = true;
 // 29EE: cache por bufer del anillo de los vertices ya copiados (direccion+tamano -> posicion), con una huella dispersa de los datos para
 // notar si el juego los reescribio. Cada objeto se dibuja en varias pasadas de luz: antes se copiaba 3-4 veces y el anillo de 32 MB se
@@ -3398,7 +3388,7 @@ static void BindVS(const VcbData& d, const VsObj* V = nullptr)
         glBindBufferRange(GL_UNIFORM_BUFFER, 2, g_uboV, (GLintptr)g_uboVOff, sizeof d);
         g_uboVOff += kVcbStep;
     }
-    if (!g_vbStaged && g_vbMap[g_vbCur]) { static std::vector<uint8_t> shTmp; for (const VbJob& j : g_vbJobs) VbCopy(g_vbMap[g_vbCur] + (g_vbOff + j.st) * 4, GpuSrc(j.a, j.n * 4, shTmp), j.n, j.en); }
+    if (!g_vbStaged && g_vbMap[g_vbCur]) { static std::vector<uint8_t> shTmp; for (const VbJob& j : g_vbJobs) CpVb(g_vbMap[g_vbCur] + (g_vbOff + j.st) * 4, j.a, j.n, j.en, shTmp); }   // 29HS: por el hilo ayudante
     else if (g_vbMap[g_vbCur]) std::memcpy(g_vbMap[g_vbCur] + g_vbOff * 4, g_vbStage.data(), g_vbStage.size() * 4);
     else
     {
@@ -3428,6 +3418,7 @@ static void BindVS(const VcbData& d, const VsObj* V = nullptr)
 // indices del dibujo y lo compara con el interprete de la CPU (posicion final de recorte + 4 primeras interpolantes).
 static void CheckVS(const uint32_t* regs, const std::vector<uint32_t>& vs, VsObj& V, const std::vector<uint32_t>& el, bool clip)
 {
+    GpuCopyDrain();   // 29HS
     static std::map<uint64_t, GLuint> tfProg; static GLuint tfBuf = 0; static std::map<uint64_t, int> nChecksV;
     int& nChecks = nChecksV[V.key];
     static const int maxChecks = [] { const char* e = std::getenv("OBLIVION_GPUVS_CHECKN"); return e ? std::atoi(e) : 3; }();
@@ -3544,6 +3535,11 @@ bool DrawVS(const uint32_t* regs, const std::vector<uint32_t>& vs, const std::ve
     }
     GcClip(true);
     QBegin();
+#ifndef __SWITCH__
+    GpuCopyDrain();   // 29HS: en OpenGL el controlador puede leer el bufer en cuanto se pide el dibujo
+#else
+    if (!::dkc::Enabled()) GpuCopyDrain();
+#endif
     glDrawElements(GL_TRIANGLES, (GLsizei)nEl, itype, (const void*)(uintptr_t)io);
     if (g_gpuTime) { static const bool porVs = [] { const char* e = std::getenv("OBLIVION_GPUTIME"); return e && !std::strcmp(e, "vs"); }(); QEnd(porVs ? V.hash : PsKey(ps), (uint32_t)(nEl / 3)); }   // 29HB: OBLIVION_GPUTIME=vs agrupa por shader de vertices
     if (!kGlCache) GcClip(false);   // 29CS: se deja activo; los dibujos de la CPU lo apagan

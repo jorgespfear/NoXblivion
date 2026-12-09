@@ -243,8 +243,77 @@ static void StallDetectorStart()
     }).detach();
 }
 
+// 29HN: prueba A/B en la misma partida (OBLIVION_AB=<segundos por tramo>, p. ej. 15): alterna "todo", "sin atajos nativos" y "sin el
+// atajo de los bloqueos de indices" y apunta los fps de cada tramo (los 2 primeros segundos de cada tramo no cuentan) y la media de cada
+// estado. Para medir cambios pequenos quieto en el mismo sitio (el recorrido cambia los fps mucho mas que el codigo).
+std::atomic<bool> g_abSinAtajos{false}, g_abSinInd{false};
+std::atomic<int> g_abEscala{0};   // 29HT: resolucion fija de la prueba A/B (0 = la normal)
+static inline const uint8_t* base_ab() { return g_base; }
+static void SinPoseStart(bool forzar)
+{   // 29HN: quieto mas de 30 s, el juego pone la camara de pose (gira alrededor del personaje: otra vista, otros fps). El ajuste
+    // fVanityModeAutoDelay lo carga Oblivion.esm despues del arranque (120 s), asi que se reescribe cada 5 s. Con OBLIVION_AB o
+    // OBLIVION_SINPOSE=1 (pruebas quieto, p. ej. con el perfilador).
+    const char* e = std::getenv("OBLIVION_SINPOSE");
+    if (!forzar && !(e && std::atoi(e) == 1)) return;
+    std::thread([] {
+        // 29HV: el usuario vio la camara girando al final de una prueba de la 29HT aunque el retardo estaba en 1e7 (¿se pasa a
+        // milisegundos en un entero y se desborda?). Ahora 1e5 s, y ademas velocidades de giro 0: aunque se active, no gira.
+        static const char* nms[3] = {"fVanityModeAutoDelay", "fVanityModeAutoXSpeed", "fVanityModeAutoYSpeed"};
+        static const float val[3] = {1e5f, 0.0f, 0.0f};
+        uint32_t at[3] = {};
+        for (uint32_t a = 0x82A50000u; a < 0x82B0F340u; a += 4)
+        {
+            const uint32_t p = GLoad32(a);
+            if (p < 0x82000400u || p >= 0x820C5000u) continue;
+            for (int i = 0; i < 3; i++) if (!at[i] && !std::strcmp((const char*)(base_ab() + p), nms[i])) at[i] = a - 4;
+        }
+        if (!at[0]) return;
+        for (int k = 0;; k++)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                if (!at[i]) continue;
+                const uint32_t v = GLoad32(at[i]); float f; std::memcpy(&f, &v, 4);
+                if (f != val[i]) { if (k < 100) std::fprintf(stderr, "[pose] %s: %g -> %g\n", nms[i], f, val[i]); uint32_t u; std::memcpy(&u, &val[i], 4); GStore32(at[i], u); }
+            }
+            std::this_thread::sleep_for(std::chrono::seconds(5));
+        }
+    }).detach();
+}
+static void AbStart()
+{
+    const char* e = std::getenv("OBLIVION_AB"); const int seg = e ? std::atoi(e) : 0;
+    SinPoseStart(seg >= 5);
+    if (seg < 5) return;
+    // 29HP: OBLIVION_AB_PRUEBA=fp (por defecto): modos de coma flotante 0 / 1 / 2 (g_fpModo); =atajos: la de la 29HN;
+    // 29HS: =hilo: copias de vertices con / sin el hilo ayudante
+    const char* pr = std::getenv("OBLIVION_AB_PRUEBA");
+    const int modo = pr && !std::strcmp(pr, "atajos") ? 1 : pr && !std::strcmp(pr, "hilo") ? 2 : pr && !std::strcmp(pr, "escala") ? 3 : 0;
+    static const char* desc[4] = {"coma flotante: modo 0 / 1 / 2", "todo / sin atajos / sin indices", "copias con / sin hilo ayudante", "resolucion fija 50 / 75 / 100 %"};
+    std::fprintf(stderr, "[ab] prueba A/B activa: tramos de %d s (%s)\n", seg, desc[modo]);
+    std::thread([seg, modo] {
+        extern int g_fpModo; extern std::atomic<bool> g_abSinHilo;
+        static const char* nmA[3] = {"todo", "sin-atajos", "sin-indices"}; static const char* nmF[3] = {"fpmodo0", "fpmodo1", "fpmodo2"}; static const char* nmH[3] = {"con-hilo", "sin-hilo", "-"}; static const char* nmE[3] = {"escala50", "escala75", "escala100"};
+        const char* const* nm = modo == 0 ? nmF : modo == 1 ? nmA : modo == 2 ? nmH : nmE;
+        const int ns = modo == 2 ? 2 : 3;
+        double sumF[3] = {}, sumS[3] = {}; int st = 0;
+        for (int k = 0;; k++, st = (st + 1) % ns)
+        {
+            if (modo == 0) g_fpModo = st; else if (modo == 1) { g_abSinAtajos = st == 1; g_abSinInd = st == 2; } else if (modo == 2) g_abSinHilo = st == 1; else g_abEscala = st == 0 ? 50 : st == 1 ? 75 : 100;
+            std::this_thread::sleep_for(std::chrono::seconds(2));
+            const uint32_t f0 = GpuSwapCount(); const auto t0 = std::chrono::steady_clock::now();
+            std::this_thread::sleep_for(std::chrono::seconds(seg - 2));
+            const uint32_t f1 = GpuSwapCount(); const double sd = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            const double fps = (f1 - f0) / sd;
+            if (fps > 5) { sumF[st] += f1 - f0; sumS[st] += sd; }
+            std::fprintf(stderr, "[ab] tramo %d %s: %.2f fps | medias: %s %.2f, %s %.2f, %s %.2f\n", k, nm[st], fps, nm[0],
+                         sumS[0] ? sumF[0] / sumS[0] : 0, nm[1], sumS[1] ? sumF[1] / sumS[1] : 0, nm[2], sumS[2] ? sumF[2] / sumS[2] : 0);
+        }
+    }).detach();
+}
 void WatchdogStart()
 {
+    AbStart();
     ProfilerStart();
     MemWatchStart();
     StallDetectorStart();
@@ -262,7 +331,7 @@ void WatchdogStart()
                     n * 10, sw, sw - lastSwaps, wn, wn - lastN, (wu - lastWait) / 1000, cpuMs - lastCpu);
                 lastSwaps = sw; lastWait = wu; lastCpu = cpuMs; lastN = wn;
             }
-            { void FenceReport(); FenceReport(); void LockReport(); LockReport(); }
+            { void FenceReport(); FenceReport(); void LockReport(); LockReport(); void OtraEsperaReport(); OtraEsperaReport(); void GpuCopyReport(); GpuCopyReport(); }
             std::fprintf(stderr, "[vigilante] t=%ds hilos=%zu\n", n * 10, g_wdThreads.size());
             for (auto& kv : g_wdThreads)
             {
@@ -294,8 +363,13 @@ void FenceNote(const void* ra, uint32_t distIssued, uint32_t distDone, uint32_t 
     std::lock_guard<std::mutex> g(g_fnMu);
     FenceSite& f = g_fn[(uintptr_t)ra]; f.n++; f.us += us; f.distIss += distIssued; f.distDone += distDone; f.type = type;
 }
+// 29HK: desglose del tiempo de BlockOnFence (antes de la primera vuelta / vueltas de Check sin atajo)
+std::atomic<long> g_bofPreUs{0}, g_bofN{0}, g_bofChecks{0}, g_bofArmadas{0}, g_bofAtajo{0};
+thread_local std::chrono::steady_clock::time_point t_bofT0; thread_local bool t_inBof = false;
 void FenceReport()
 {
+    std::fprintf(stderr, "[vallas] desglose (10 s): %ld BlockOnFence (%ld armadas, %ld por el atajo), %ld us antes de la primera vuelta, %ld vueltas de Check sin atajo\n",
+                 g_bofN.exchange(0), g_bofArmadas.exchange(0), g_bofAtajo.exchange(0), g_bofPreUs.exchange(0), g_bofChecks.exchange(0));
     std::lock_guard<std::mutex> g(g_fnMu);
     std::vector<std::pair<uintptr_t, FenceSite>> v(g_fn.begin(), g_fn.end());
     std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second.us > b.second.us; });
@@ -330,7 +404,10 @@ PPC_FUNC(sub_8255CE38)
     const void* ra = __builtin_return_address(0);
     { extern thread_local uint32_t t_bofDev, t_bofR1; extern thread_local bool t_lkArm; if (t_lkArm) { t_bofDev = heap; t_bofR1 = ctx.r1.u32; } }
     auto t0 = std::chrono::steady_clock::now();
+    g_bofN++; { extern thread_local bool t_lkArm; if (t_lkArm) g_bofArmadas++; }
+    t_bofT0 = t0; t_inBof = true;
     __imp__sub_8255CE38(ctx, base);
+    t_inBof = false;
     const long wus = (long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
     g_fenceWaitUs += wus;
     g_fenceWaits++;
@@ -579,6 +656,9 @@ PPC_FUNC(sub_82789040)
             const uint32_t d0 = g_dec640.load(), mx = ctx.r4.u32; bool ok = false;
             for (uint32_t i = 0; !(ok = GLoad32(obj + 640) == 0 || g_dec640.load() - d0 >= v0) && i < mx; i++) { ctx.r3.u64 = 0; sub_828E34C8(ctx, base); }
             ctx.r3.u64 = ok ? 1 : 0;
+            static std::atomic<int> nl{0};
+            const long ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            if (ms > 500 && nl++ < 20) std::fprintf(stderr, "[espera640] larga: %ld ms hilo=%u inicial=%u ahora=%u avisos=%u max=%u lr=%08X\n", ms, CurrentThreadId(), v0, GLoad32(obj + 640), g_dec640.load() - d0, mx, (uint32_t)ctx.lr);
         }
         else __imp__sub_82789040(ctx, base);
         static std::atomic<long> nOk{0}, nNo{0}, nWait{0}; static std::atomic<long long> usTot{0};
@@ -611,6 +691,27 @@ PPC_FUNC(sub_827890A0)
     if (!g_d640Seen.exchange(true)) std::fprintf(stderr, "[espera640] primer decremento del contador: se vuelve a la espera original\n");
     if (prof) { g_d640N++; uint32_t t = t_isGpuThread ? 0 : CurrentThreadId(); g_d640Thread[t < 64 ? t : 63]++; }
     g_dec640++;   // 29GM: antes que el contador del juego (ver sub_822B41F8)
+    // 29HL: el juego pone el contador a 0 (al cargar) aunque la GPU emulada aun deba avisos de fotogramas viejos (en la consola nunca va
+    // tantos por detras). Esos avisos lo bajaban a 0xFFFFFFFF y toda espera "a cero" (las cabezas al cargar: 70000 vueltas = 20-30 s cada
+    // una) se agotaba: la carga parecia colgada en cuanto el juego dejo de esperar a la GPU en los bloqueos de indices. Con el contador ya
+    // a 0 el aviso no lo baja. OBLIVION_TOPE640=0 lo quita.
+    static const bool kTope = [] { const char* e = std::getenv("OBLIVION_TOPE640"); return !(e && std::atoi(e) == 0); }();
+    if (kTope && GuestIsCommitted(ctx.r3.u32 + 640))
+    {   // el original es un lwarx/stwcx (resta atomica): aqui igual, pero sin pasar de 0
+        uint32_t* p = (uint32_t*)(base + ctx.r3.u32 + 640);
+        uint32_t cur = __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        for (;;)
+        {
+            const uint32_t v = __builtin_bswap32(cur);
+            if (v == 0)
+            {
+                static std::atomic<int> nl{0};
+                if (nl++ < 5) std::fprintf(stderr, "[espera640] aviso de fin de fotograma con el contador a 0 (lo habia puesto a 0 el juego): no se baja\n");
+                return;
+            }
+            if (__atomic_compare_exchange_n(p, &cur, __builtin_bswap32(v - 1), false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+        }
+    }
     __imp__sub_827890A0(ctx, base);
 }
 std::atomic<int> g_hiloJuego{0};   // 29GP (PC): hilo del sistema del juego, para OBLIVION_HOSTINC
@@ -1138,8 +1239,18 @@ PPC_FUNC(sub_8255EC78)
     g_lkFlags[t][(flags & 0x1000) ? 1 : (flags & 0x2000) ? 2 : (flags & 0x10) ? 3 : 0]++;
     static const bool kCopia = [] { const char* e = std::getenv("OBLIVION_COPIABLOQUEO"); return !(e && std::atoi(e) == 0); }();
     extern thread_local uint32_t t_lkAddr, t_lkSize, t_bofDev, t_bofR1; extern thread_local bool t_lkArm;
-    t_lkArm = kCopia && (type == 46 || type == 47) && (flags & 0xFFFF) == 0 && size > 0 && size <= 65536;
+    // 29HK: antes solo con indicadores 0. Los bloqueos de indices de 12 bytes (un rectangulo) que siguen a cada bloqueo de vertices
+    // llevan el indicador 0x2 y se quedaban esperando a que el hilo de la GPU se pusiera al dia (~30 vallas por detras: milisegundos cada
+    // uno). Copiar es siempre correcto (los dibujos de antes del bloqueo ven los bytes de entonces). Sin copia solo los que no esperan
+    // de todas formas: sin sobrescribir 0x1000, descartar 0x2000, solo lectura 0x10.
+    // PROBADO Y DESCARTADO (29HK): con la copia en esos bloqueos de indices la partida se queda en la pantalla de carga (PC, el usuario
+    // y la prueba automatica). Causa (29HL): el contador de fotogramas obj+640 bajaba de 0 (ver sub_827890A0). Arreglado eso, vuelve a
+    // estar encendido; OBLIVION_COPIAIND=0 lo quita.
+    static const bool kTodosInd = [] { const char* e = std::getenv("OBLIVION_COPIAIND"); return !(e && std::atoi(e) == 0); }();
+    extern std::atomic<bool> g_abSinInd; const bool kInd = kTodosInd && !g_abSinInd.load(std::memory_order_relaxed);
+    t_lkArm = kCopia && (type == 46 || type == 47) && (kInd ? (flags & 0x3010) == 0 : (flags & 0xFFFF) == 0) && size > 0 && size <= 65536;
     t_lkAddr = ctx.r9.u32; t_lkSize = size; t_bofDev = 0;
+    const bool kArmado = t_lkArm;
     { void GpuLockNote(uint32_t, uint32_t); GpuLockNote(ctx.r9.u32, size); }   // 29GD
     const long w0 = g_realWaits.load();
     const uint32_t lkA = ctx.r9.u32;
@@ -1152,6 +1263,10 @@ PPC_FUNC(sub_8255EC78)
     static const int kRet = [] { const char* e = std::getenv("OBLIVION_LOCKRETRASO"); return e ? std::atoi(e) : 0; }();
     if (kRet && t == 0 && size) std::this_thread::sleep_for(std::chrono::microseconds(kRet));
     pend = g_realWaits.load() != w0;
+    {   // 29HK: bloqueos que esperan sin atajo (por que no se armaron)
+        static std::atomic<int> nl{0};
+        if (pend && !kArmado && nl++ < 12) std::fprintf(stderr, "[bloqueos] espera sin atajo: tipo %u tam %u indicadores %08X recurso %08X\n", type, size, flags, res);
+    }
     t_lkArm = false;
     if (pend) { g_lkWait[t]++; g_lkWaitBytes[t] += size; }
     }
@@ -1176,9 +1291,31 @@ void LockReport()
 thread_local uint32_t t_lkAddr = 0, t_lkSize = 0, t_bofDev = 0, t_bofR1 = 0; thread_local bool t_lkArm = false;
 extern "C" PPC_FUNC(__imp__sub_82569A20);
 bool GpuShadowAdd2(uint32_t cpuAddr, uint32_t n, uint32_t fence, uint32_t donePtr);
+// 29HK: CBlocker::Check tambien lo usan otras esperas de la biblioteca grafica: falta de sitio en el anillo (sub_8255C070, desde
+// ReserveSpace), sub_8255BFC0 y sub_8256E200. BlockOnFence hace KickOff ANTES de su bucle y, si el anillo estaba lleno, KickOff esperaba
+// sitio con ese mismo Check: el atajo de arriba respondia "hecho" ahi (el juego seguia escribiendo en el anillo sin sitio) y la espera de
+// BlockOnFence, ya desarmada, daba vueltas a la antigua (~3-4 % del hilo del juego en la ciudad con el hilo de la GPU ocupado). Ahora
+// dentro de esas esperas el atajo no actua. [copias] cuenta cuantas veces se habria equivocado.
+static thread_local int t_otraEspera = 0;
+static std::atomic<long> g_otraArmada{0}, g_otraN{0};
+extern "C" PPC_FUNC(__imp__sub_8255C070); extern "C" PPC_FUNC(__imp__sub_8255BFC0); extern "C" PPC_FUNC(__imp__sub_8256E200);
+PPC_FUNC(sub_8255C070) { g_otraN++; t_otraEspera++; __imp__sub_8255C070(ctx, base); t_otraEspera--; }
+PPC_FUNC(sub_8255BFC0) { g_otraN++; t_otraEspera++; __imp__sub_8255BFC0(ctx, base); t_otraEspera--; }
+PPC_FUNC(sub_8256E200) { g_otraN++; t_otraEspera++; __imp__sub_8256E200(ctx, base); t_otraEspera--; }
+void OtraEsperaReport()
+{
+    std::fprintf(stderr, "[copias] 10 s: otras esperas de la GPU (anillo lleno...) %ld llamadas; %ld vueltas durante un bloqueo armado (antes: falso hecho)\n", g_otraN.exchange(0), g_otraArmada.exchange(0));
+}
 PPC_FUNC(sub_82569A20)
 {
-    if (t_lkArm && t_bofDev)
+    if (t_otraEspera && t_lkArm && t_bofDev) g_otraArmada++;   // (la 29HJ y anteriores respondian "hecho" aqui)
+    extern std::atomic<long> g_bofPreUs, g_bofChecks, g_bofAtajo; extern thread_local std::chrono::steady_clock::time_point t_bofT0; extern thread_local bool t_inBof;
+    if (t_inBof && !t_otraEspera)
+    {
+        if (t_lkArm && t_bofDev) { g_bofAtajo++; g_bofPreUs += (long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t_bofT0).count(); }
+        else g_bofChecks++;
+    }
+    if (t_lkArm && t_bofDev && t_otraEspera == 0)
     {
         const uint32_t fence = GLoad32(t_bofR1 + 28), donePtr = GLoad32(t_bofDev + 10384);
         GpuShadowAdd2(t_lkAddr, t_lkSize, fence, donePtr);
@@ -1187,4 +1324,384 @@ PPC_FUNC(sub_82569A20)
         return;
     }
     __imp__sub_82569A20(ctx, base);
+}
+
+// ---- 29HJ: atajos nativos ------------------------------------------------------------------------------------------------------
+// sub_825A60F8(dst r3, A r4, B r5): producto de dos matrices 3x3 del juego (filas de 16 bytes; la cuarta columna de dst = la constante
+// de 0x82083468). En la consola, ~1,7 % del hilo del juego. El codigo generado guarda cada registro de coma flotante en el contexto y
+// convierte en cada paso; aqui se leen las 18 cifras, se calcula con LAS MISMAS operaciones y redondeos (transcritas instruccion a
+// instruccion: tools/pruebas o el diario de la 29HJ) y se escriben las 12. Solo si dst no se solapa con A ni con B (si se solapa, el orden
+// de lecturas y escrituras importa: se usa el original). OBLIVION_ATAJOS=0 los quita; OBLIVION_ATAJOVERIF=1 (PC) calcula los dos y
+// compara bit a bit (linea [atajos]).
+static const bool kAtajos0 = [] { const char* e = std::getenv("OBLIVION_ATAJOS"); return !(e && std::atoi(e) == 0); }();
+extern std::atomic<bool> g_abSinAtajos;
+#define kAtajos (kAtajos0 && !g_abSinAtajos.load(std::memory_order_relaxed))
+static const bool kAtajoVerif = std::getenv("OBLIVION_ATAJOVERIF") != nullptr;
+static std::atomic<long> g_atN{0}, g_atMal{0}, g_atSolapa{0};
+static inline float GuestF(const uint8_t* p, int off) { uint32_t v; std::memcpy(&v, p + off, 4); v = __builtin_bswap32(v); float f; std::memcpy(&f, &v, 4); return f; }
+static inline void Mat33(const uint8_t* mA, const uint8_t* mB, float kZero, float* o)
+{
+    auto L = [](const uint8_t* p, int off) { return GuestF(p, off); };
+        const double f0_0 = (double)kZero;
+        o[3] = (float)f0_0;
+        o[7] = (float)f0_0;
+        o[11] = (float)f0_0;
+        const double f0_4 = (double)L(mB, 0);
+        const double f13_5 = (double)L(mA, 0);
+        const double f12_6 = (double)(float)(f0_4 * f13_5);
+        const double f11_7 = (double)L(mA, 32);
+        const double f10_8 = (double)L(mB, 8);
+        const double f8_9 = (double)L(mA, 16);
+        const double f7_10 = (double)L(mB, 4);
+        const double f9_11 = (double)(float)(f11_7 * f10_8 + f12_6);
+        const double f6_12 = (double)(float)(f8_9 * f7_10 + f9_11);
+        o[0] = (float)f6_12;
+        const double f5_14 = (double)L(mB, 20);
+        const double f4_15 = (double)L(mA, 16);
+        const double f3_16 = (double)(float)(f5_14 * f4_15);
+        const double f2_17 = (double)L(mA, 32);
+        const double f1_18 = (double)L(mB, 24);
+        const double f0_19 = (double)L(mB, 16);
+        const double f13_20 = (double)L(mA, 0);
+        const double f12_21 = (double)(float)(f2_17 * f1_18 + f3_16);
+        const double f11_22 = (double)(float)(f0_19 * f13_20 + f12_21);
+        o[4] = (float)f11_22;
+        const double f10_24 = (double)L(mB, 36);
+        const double f9_25 = (double)L(mA, 16);
+        const double f8_26 = (double)(float)(f10_24 * f9_25);
+        const double f7_27 = (double)L(mA, 32);
+        const double f6_28 = (double)L(mB, 40);
+        const double f5_29 = (double)L(mB, 32);
+        const double f4_30 = (double)L(mA, 0);
+        const double f3_31 = (double)(float)(f7_27 * f6_28 + f8_26);
+        const double f2_32 = (double)(float)(f5_29 * f4_30 + f3_31);
+        o[8] = (float)f2_32;
+        const double f1_34 = (double)L(mA, 4);
+        const double f0_35 = (double)L(mB, 0);
+        const double f13_36 = (double)(float)(f1_34 * f0_35);
+        const double f12_37 = (double)L(mA, 20);
+        const double f11_38 = (double)L(mB, 4);
+        const double f10_39 = (double)L(mB, 8);
+        const double f9_40 = (double)L(mA, 36);
+        const double f8_41 = (double)(float)(f12_37 * f11_38 + f13_36);
+        const double f7_42 = (double)(float)(f10_39 * f9_40 + f8_41);
+        o[1] = (float)f7_42;
+        const double f6_44 = (double)L(mB, 20);
+        const double f5_45 = (double)L(mA, 20);
+        const double f4_46 = (double)(float)(f6_44 * f5_45);
+        const double f3_47 = (double)L(mA, 36);
+        const double f2_48 = (double)L(mB, 24);
+        const double f1_49 = (double)L(mB, 16);
+        const double f0_50 = (double)L(mA, 4);
+        const double f13_51 = (double)(float)(f3_47 * f2_48 + f4_46);
+        const double f12_52 = (double)(float)(f1_49 * f0_50 + f13_51);
+        o[5] = (float)f12_52;
+        const double f11_54 = (double)L(mB, 36);
+        const double f10_55 = (double)L(mA, 20);
+        const double f9_56 = (double)(float)(f11_54 * f10_55);
+        const double f8_57 = (double)L(mA, 36);
+        const double f7_58 = (double)L(mB, 40);
+        const double f6_59 = (double)L(mB, 32);
+        const double f5_60 = (double)L(mA, 4);
+        const double f4_61 = (double)(float)(f8_57 * f7_58 + f9_56);
+        const double f3_62 = (double)(float)(f6_59 * f5_60 + f4_61);
+        o[9] = (float)f3_62;
+        const double f2_64 = (double)L(mB, 8);
+        const double f11_65 = (double)L(mA, 40);
+        const double f10_66 = (double)(float)(f11_65 * f2_64);
+        const double f1_67 = (double)L(mB, 0);
+        const double f0_68 = (double)L(mA, 8);
+        const double f13_69 = (double)L(mB, 4);
+        const double f12_70 = (double)L(mA, 24);
+        const double f9_71 = (double)(float)(f1_67 * f0_68 + f10_66);
+        const double f8_72 = (double)(float)(f13_69 * f12_70 + f9_71);
+        o[2] = (float)f8_72;
+        const double f7_74 = (double)L(mB, 16);
+        const double f6_75 = (double)L(mA, 8);
+        const double f4_76 = (double)L(mB, 20);
+        const double f5_77 = (double)(float)(f7_74 * f6_75);
+        const double f3_78 = (double)L(mA, 24);
+        const double f2_79 = (double)L(mA, 40);
+        const double f0_80 = (double)(float)(f4_76 * f3_78 + f5_77);
+        const double f1_81 = (double)L(mB, 24);
+        const double f13_82 = (double)(float)(f2_79 * f1_81 + f0_80);
+        o[6] = (float)f13_82;
+        const double f12_84 = (double)L(mB, 32);
+        const double f11_85 = (double)L(mA, 8);
+        const double f10_86 = (double)(float)(f12_84 * f11_85);
+        const double f9_87 = (double)L(mB, 36);
+        const double f8_88 = (double)L(mA, 24);
+        const double f7_89 = (double)L(mA, 40);
+        const double f6_90 = (double)L(mB, 40);
+        const double f5_91 = (double)(float)(f9_87 * f8_88 + f10_86);
+        const double f4_92 = (double)(float)(f7_89 * f6_90 + f5_91);
+        o[10] = (float)f4_92;
+}
+// 29HM: sub_825A6360(dst r3, M r4, v r5): matriz 3x3 del juego por vector (transpuesta: dst[i] = M[0][i] v0 + M[1][i] v1 + M[2][i] v2).
+// ~0,7 % del hilo del juego. Todas las lecturas van antes de las escrituras: el solape no importa. Mismo orden y redondeos que el codigo
+// generado (transcrito linea a linea).
+static inline void MatVec(const uint8_t* M, const uint8_t* v, float* o)
+{
+    const double f0 = GuestF(v, 8), f11a = GuestF(M, 32), f13 = GuestF(v, 4);
+    const double f2 = (double)(float)(f11a * f0);
+    const double f10a = GuestF(M, 20), f9a = GuestF(M, 24);
+    const double f1 = (double)(float)(f10a * f13);
+    const double f11 = (double)(float)(f9a * f13);
+    const double f8a = GuestF(M, 16), f12 = GuestF(v, 0), f7a = GuestF(M, 4), f6a = GuestF(M, 8), f5a = GuestF(M, 0), f4 = GuestF(M, 36), f3 = GuestF(M, 40);
+    const double f10 = (double)(float)(f8a * f13 + f2);
+    const double f9 = (double)(float)(f7a * f12 + f1);
+    const double f8 = (double)(float)(f6a * f12 + f11);
+    const double f7 = (double)(float)(f12 * f5a + f10);
+    o[0] = (float)f7;
+    const double f6 = (double)(float)(f4 * f0 + f9);
+    o[1] = (float)f6;
+    const double f5 = (double)(float)(f3 * f0 + f8);
+    o[2] = (float)f5;
+}
+#if defined(__aarch64__)
+static inline void FpBarrera(float& f) { __asm__ __volatile__("" : "+w"(f)); }
+#else
+static inline void FpBarrera(float& f) { __asm__ __volatile__("" : "+x"(f)); }
+#endif
+static inline void GuestPutF(uint8_t* p, const float* o, int n) { for (int i = 0; i < n; i++) { uint32_t v; std::memcpy(&v, &o[i], 4); v = __builtin_bswap32(v); std::memcpy(p + 4 * i, &v, 4); } }
+static bool AtajoCompara(const char* nm, const float* o, const uint8_t* g, int n)
+{
+    static std::atomic<long> mal{0};
+    for (int i = 0; i < n; i++)
+    {
+        uint32_t v; std::memcpy(&v, &o[i], 4); uint32_t w; std::memcpy(&w, g + 4 * i, 4); w = __builtin_bswap32(w);
+        if (v != w) { if (mal++ < 20) std::fprintf(stderr, "[atajos] %s DISTINTO en %d: nativo %08X original %08X\n", nm, i, v, w); return false; }
+    }
+    return true;
+}
+static std::atomic<long> g_atMvN{0}, g_atMvMal{0}, g_atTrN{0}, g_atTrMal{0}, g_atTrSol{0};
+extern "C" PPC_FUNC(__imp__sub_825A6360);
+PPC_FUNC(sub_825A6360)
+{
+    if (!kAtajos) { __imp__sub_825A6360(ctx, base); return; }
+    const uint32_t d = ctx.r3.u32;
+    ctx.fpscr.disableFlushMode();
+    float o[3]; MatVec(base + ctx.r4.u32, base + ctx.r5.u32, o);
+    if (kAtajoVerif)
+    {
+        __imp__sub_825A6360(ctx, base);
+        const long n = ++g_atMvN; if (!AtajoCompara("825A6360", o, base + d, 3)) g_atMvMal++;
+        if (n % 500000 == 0) std::fprintf(stderr, "[atajos] 825A6360: %ld comprobadas, %ld distintas\n", n, g_atMvMal.load());
+        return;
+    }
+    GuestPutF(base + d, o, 3);
+}
+// 29HM: sub_8229DDA0(dst r3, A r4, B r5) = NiTransform dst = A * B (rotacion A.rot*B.rot, traslacion A.t + A.rot*B.t*A.s, escala
+// A.s*B.s; 64 bytes). ~1,2 % del hilo del juego (sobre todo entrada y salida de la funcion y las copias por la pila). Si dst se solapa
+// con A o B el original escribe la escala antes de leer A: se usa el original. Devuelve dst en r3, como el original.
+static inline void Mat33(const uint8_t* mA, const uint8_t* mB, float kZero, float* o);
+extern "C" PPC_FUNC(__imp__sub_8229DDA0);
+PPC_FUNC(sub_8229DDA0)
+{
+    const uint32_t d = ctx.r3.u32, a = ctx.r4.u32, b = ctx.r5.u32;
+    if (!kAtajos || (d < a + 64 && a < d + 64) || (d < b + 64 && b < d + 64)) { if (kAtajos) g_atTrSol++; __imp__sub_8229DDA0(ctx, base); return; }
+    ctx.fpscr.disableFlushMode();
+    const float kZero = GuestF(base + 0x82083468ull, 0);
+    float o[16];
+    Mat33(base + a, base + b, kZero, o);                    // 0..11 (3, 7 y 11 = la constante, como las escribe el original)
+    o[15] = (float)((double)GuestF(base + b, 60) * (double)GuestF(base + a, 60));   // fmuls f12, f0 (B.s), f13 (A.s)
+    FpBarrera(o[15]);
+    float v[3]; MatVec(base + a, base + b + 48, v);
+    const double s = GuestF(base + a, 60);
+    // fmuls y luego fadds, cada uno redondeado: en ARM el compilador fundia los dos en un fmadd de precision simple (sin el redondeo
+    // de en medio; el original no lo hace porque guarda el producto en el contexto). La barrera vacia lo impide.
+    float t[3];
+    for (int i = 0; i < 3; i++) { t[i] = (float)((double)v[i] * s); FpBarrera(t[i]); }
+    o[12] = (float)((double)GuestF(base + a, 48) + (double)t[0]);
+    o[13] = (float)((double)GuestF(base + a, 52) + (double)t[1]);
+    o[14] = (float)((double)GuestF(base + a, 56) + (double)t[2]);
+    if (kAtajoVerif)
+    {
+        __imp__sub_8229DDA0(ctx, base);
+        const long n = ++g_atTrN; if (!AtajoCompara("8229DDA0", o, base + d, 16)) g_atTrMal++;
+        if (n % 200000 == 0) std::fprintf(stderr, "[atajos] 8229DDA0: %ld comprobadas, %ld distintas, %ld solapadas (original)\n", n, g_atTrMal.load(), g_atTrSol.load());
+        return;
+    }
+    GuestPutF(base + d, o, 16);
+    ctx.r3.u64 = d;
+}
+// 29HQ: sub_825ADBC0(this r3, otra r4) = NiBound::Merge: une la esfera envolvente de this {x, y, z, r} con otra (~1 % del hilo del juego
+// en la escena quieta de la partida 29). Mismas operaciones, redondeos y comparaciones (con NaN incluidos) que el codigo generado;
+// sub_828CA300 es fsqrt (doble). Si las dos esferas se solapan sin ser la misma, el original.
+static std::atomic<long> g_atBdN{0}, g_atBdMal{0};
+static inline void BoundMerge(uint8_t* t, const uint8_t* o, const float K[4])
+{
+    auto L = [](const uint8_t* p, int off) { return (double)GuestF(p, off); };
+    auto S = [](uint8_t* p, int off, double v) { float f = (float)v; uint32_t u; std::memcpy(&u, &f, 4); u = __builtin_bswap32(u); std::memcpy(p + off, &u, 4); };
+    const double f29 = (double)(float)(L(t, 8) - L(o, 8));
+    const double f30 = (double)(float)(L(t, 0) - L(o, 0));
+    const double f28 = (double)(float)(L(t, 4) - L(o, 4));
+    const double f31 = (double)(float)(L(o, 12) - L(t, 12));
+    const double f0 = K[0];
+    const double f6 = (double)(float)(f29 * f29);
+    const double f13 = (double)(float)(f31 * f31);
+    const double f5 = (double)(float)(f30 * f30 + f6);
+    const double f1 = (double)(float)(f28 * f28 + f5);
+    bool calc;
+    if (!(f31 < f0) && !std::isunordered(f31, f0))
+    {   // f31 >= 0
+        if ((f13 < f1) || std::isunordered(f13, f1)) calc = true;
+        else
+        {
+            std::memcpy(t, o, 12);   // lwz/stw: los bits tal cual
+            S(t, 12, L(o, 12));      // lfs/stfs
+            return;
+        }
+    }
+    else calc = !(f13 >= f1);
+    if (!calc) return;
+    const double r = (double)(float)std::sqrt(f1);
+    if (!(r <= (double)K[1]))   // ble: con NaN tambien calcula
+    {
+        const double a = (double)(float)(r - f31), b = (double)(float)(r * (double)K[2]);
+        const double q = (double)(float)(a / b);
+        float fx = (float)(f30 * q), fy = (float)(f28 * q), fz = (float)(f29 * q);
+        FpBarrera(fx); FpBarrera(fy); FpBarrera(fz);   // sin esto GCC funde fmuls+fadds en un fmadd s (ver 8229DDA0)
+        const double dx = fx, dy = fy, dz = fz;
+        const double ox = L(o, 0), oy = L(o, 4), oz = L(o, 8);
+        S(t, 0, ox + dx); S(t, 4, dy + oy); S(t, 8, oz + dz);
+    }
+    const double r1 = (double)(float)(L(o, 12) + r);
+    const double r2 = (double)(float)(r1 + L(t, 12));
+    S(t, 12, r2 * (double)K[3]);
+}
+extern "C" PPC_FUNC(__imp__sub_825ADBC0);
+PPC_FUNC(sub_825ADBC0)
+{
+    const uint32_t t = ctx.r3.u32, o = ctx.r4.u32;
+    if (!kAtajos || (t != o && t < o + 16 && o < t + 16)) { __imp__sub_825ADBC0(ctx, base); return; }
+    ctx.fpscr.disableFlushMode();
+    const float K[4] = {GuestF(base + 0x82083468ull, 0), GuestF(base + 0x82A65F88ull, 0), GuestF(base + 0x82001410ull, 0), GuestF(base + 0x8200140Cull, 0)};
+    if (kAtajoVerif)
+    {
+        uint8_t mine[16]; std::memcpy(mine, base + t, 16); uint8_t oc[16]; std::memcpy(oc, base + o, 16);
+        BoundMerge(mine, t == o ? mine : oc, K);
+        __imp__sub_825ADBC0(ctx, base);
+        const long n = ++g_atBdN;
+        if (std::memcmp(mine, base + t, 16))
+        {
+            if (g_atBdMal++ < 20) { uint32_t a[4], b[4]; std::memcpy(a, mine, 16); std::memcpy(b, base + t, 16); std::fprintf(stderr, "[atajos] 825ADBC0 DISTINTO: nativo %08X %08X %08X %08X original %08X %08X %08X %08X\n", __builtin_bswap32(a[0]), __builtin_bswap32(a[1]), __builtin_bswap32(a[2]), __builtin_bswap32(a[3]), __builtin_bswap32(b[0]), __builtin_bswap32(b[1]), __builtin_bswap32(b[2]), __builtin_bswap32(b[3])); }
+        }
+        if (n % 200000 == 0) std::fprintf(stderr, "[atajos] 825ADBC0: %ld comprobadas, %ld distintas\n", n, g_atBdMal.load());
+        return;
+    }
+    BoundMerge(base + t, base + o, K);
+}
+// 29HQ: sub_825A3108(recorte r3, objeto r4): prueba de la esfera del objeto (objeto+264..276) contra los planos activos del recorte
+// (mascara en recorte+140, planos de 16 bytes desde recorte+44). Si queda dentro, llama a objeto->vfunc124(objeto, recorte) con los
+// planos que ya contienen la esfera entera desactivados, y luego deja la mascara como estaba (~1 % del hilo del juego en la escena
+// quieta). Mismas operaciones y comparaciones (NaN incluidos) que el codigo generado; misma llamada indirecta, con su marco de pila.
+extern "C" PPC_FUNC(__imp__sub_825A3108);
+static std::atomic<long> g_atCuN{0};
+PPC_FUNC(sub_825A3108)
+{
+    if (!kAtajos || kAtajoVerif) { __imp__sub_825A3108(ctx, base); return; }
+    const uint32_t cu = ctx.r3.u32, ob = ctx.r4.u32;
+    const uint32_t mask0 = GLoad32(cu + 140);
+    auto vcall = [&]() {
+        const uint32_t r1 = ctx.r1.u32, nr1 = r1 - 112;
+        GStore32(nr1, r1); ctx.r1.u32 = nr1;
+        const uint64_t lr = ctx.lr;
+        ctx.r3.u64 = ob; ctx.r4.u64 = cu;
+        const uint32_t fn = GLoad32(GLoad32(ob) + 124);
+        ctx.lr = 0x825A3218;
+        PPC_CALL_INDIRECT_FUNC(fn);
+        ctx.r1.u32 = r1; ctx.lr = lr;
+    };
+    if (mask0 == 0) { vcall(); return; }
+    ctx.fpscr.disableFlushMode();
+    const double ox = GuestF(base + ob, 264), oy = GuestF(base + ob, 268), oz = GuestF(base + ob, 272), rad = GuestF(base + ob, 276);
+    int i = 0;
+    for (; i < 6; i++)
+    {
+        const uint32_t bit = 1u << i;
+        if (!(GLoad32(cu + 140) & bit)) continue;
+        const uint32_t pl = cu + 44 + 16 * i;
+        const double nx = GuestF(base + pl, 0), ny = GuestF(base + pl, 4), nz = GuestF(base + pl, 8), d = GuestF(base + pl, 12);
+        const double f9 = (double)(float)(nx * ox);
+        const double f6 = (double)(float)(nz * oz + f9);
+        const double f5 = (double)(float)(oy * ny + f6);
+        const double dist = (double)(float)(f5 - d);
+        const double neg = -rad;
+        if (!std::isunordered(dist, neg) && !(dist > neg)) break;   // fuera de este plano: no se dibuja
+        if ((dist < rad) || std::isunordered(dist, rad)) continue;
+        GStore32(cu + 140, GLoad32(cu + 140) & ~bit);              // la esfera entera dentro: los hijos no lo miran
+    }
+    if (i == 6) vcall();
+    GStore32(cu + 140, mask0);
+    g_atCuN++;
+}
+// 29HR: llamadas del codigo nativo a funciones del juego por puntero, con un marco de pila como el del original (cadena hacia atras en
+// el nuevo r1) para que la funcion llamada guarde sus registros donde lo haria.
+static inline void GuestCallFrame(PPCContext& ctx, uint8_t* base, uint32_t fn, uint32_t frame, uint32_t ret)
+{
+    const uint32_t r1 = ctx.r1.u32, nr1 = r1 - frame;
+    GStore32(nr1, r1); ctx.r1.u32 = nr1;
+    const uint64_t lr = ctx.lr; ctx.lr = ret;
+    PPC_CALL_INDIRECT_FUNC(fn);
+    ctx.r1.u32 = r1; ctx.lr = lr;
+}
+// 29HR: sub_8259F148(nodo r3, fTiempo f1, bActualizar r5) = NiNode::UpdateDownwardPass: controladores (sub_821A97B0) si r5, datos del
+// mundo (vfunc116), cada hijo (vfunc96, recursivo) y la esfera del nodo = union de las de los hijos con radio distinto de K0 (la
+// primera se copia, las demas con NiBound::Merge). ~0,9 % del hilo del juego (sin contar los hijos). Mismas lecturas (el numero de
+// hijos y la tabla se releen en cada vuelta), comparaciones y llamadas que el original.
+PPC_EXTERN_FUNC(sub_821A97B0);
+extern "C" PPC_FUNC(__imp__sub_8259F148);
+PPC_FUNC(sub_8259F148)
+{
+    if (!kAtajos || kAtajoVerif) { __imp__sub_8259F148(ctx, base); return; }
+    const uint32_t node = ctx.r3.u32; const double ft = ctx.f1.f64; const uint64_t r5in = ctx.r5.u64;
+    const uint32_t r1 = ctx.r1.u32, nr1 = r1 - 144; const uint64_t lr = ctx.lr;
+    GStore32(nr1, r1); ctx.r1.u32 = nr1;
+    if (r5in & 0xFF) { ctx.r5.u64 = 1; ctx.lr = 0x8259F17C; sub_821A97B0(ctx, base); }
+    ctx.r3.u64 = node; ctx.lr = 0x8259F190;
+    PPC_CALL_INDIRECT_FUNC(GLoad32(GLoad32(node) + 116));
+    const float k0f = GuestF(base + 0x82083468ull, 0); const double k0 = k0f;
+    { float f = (float)k0; uint32_t u; std::memcpy(&u, &f, 4); GStore32(node + 276, u); }
+    for (uint32_t i = 0; i < GLoad16(node + 522); i++)
+    {
+        const uint32_t ch = GLoad32(GLoad32(node + 516) + 4 * i);
+        if (!ch) continue;
+        ctx.r3.u64 = ch; ctx.r5.u64 = r5in; ctx.f1.f64 = ft; ctx.lr = 0x8259F1DC;
+        PPC_CALL_INDIRECT_FUNC(GLoad32(GLoad32(ch) + 96));
+        const double cr = GuestF(base + ch, 276);
+        if (!(cr == k0)) // bne: distinto o NaN
+        {
+            const double nrad = GuestF(base + node, 276);
+            if (nrad == k0) std::memcpy(base + node + 264, base + ch + 264, 16);
+            else { ctx.r3.u64 = node + 264; ctx.r4.u64 = ch + 264; ctx.lr = 0x8259F240; sub_825ADBC0(ctx, base); }
+        }
+    }
+    ctx.r1.u32 = r1; ctx.lr = lr;
+}
+extern "C" PPC_FUNC(__imp__sub_825A60F8);
+PPC_FUNC(sub_825A60F8)
+{
+    const uint32_t d = ctx.r3.u32, a = ctx.r4.u32, b = ctx.r5.u32;
+    if (!kAtajos || (d < a + 44 && a < d + 48) || (d < b + 44 && b < d + 48)) { if (kAtajos) g_atSolapa++; __imp__sub_825A60F8(ctx, base); return; }
+    ctx.fpscr.disableFlushMode();
+    float o[12];
+    Mat33(base + a, base + b, GuestF(base + 0x82083468ull, 0), o);
+    if (kAtajoVerif)
+    {
+        __imp__sub_825A60F8(ctx, base);
+        const long n = ++g_atN;
+        for (int i = 0; i < 12; i++)
+        {
+            uint32_t v; std::memcpy(&v, &o[i], 4);
+            if (__builtin_bswap32(v) != *(const uint32_t*)(base + d + 4 * i))
+            {
+                if (g_atMal++ < 10) std::fprintf(stderr, "[atajos] 825A60F8 DISTINTO en %d: nativo %08X original %08X\n", i, v, __builtin_bswap32(*(const uint32_t*)(base + d + 4 * i)));
+                break;
+            }
+        }
+        if (n % 200000 == 0) std::fprintf(stderr, "[atajos] 825A60F8: %ld comprobadas, %ld distintas, %ld solapadas (original)\n", n, g_atMal.load(), g_atSolapa.load());
+        return;
+    }
+    for (int i = 0; i < 12; i++) { uint32_t v; std::memcpy(&v, &o[i], 4); v = __builtin_bswap32(v); std::memcpy(base + d + 4 * i, &v, 4); }
 }
