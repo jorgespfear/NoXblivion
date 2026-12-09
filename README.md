@@ -39,7 +39,7 @@ Compared with what their authors document (December 2026):
 
 Highlights (some, such as adaptive resolution, exist in other ports in their own way):
 - **A different game build:** works with the GOTY `default.xex`, which NXOblivion does not accept (and vice versa).
-- **Settings window at start-up**, English and Spanish: draw distances, objects, shadows, water reflections, resolution, sharpness, vsync, 20–60 fps limit, fps counter and presets.
+- **Settings window at start-up**, English and Spanish: draw distances, objects, shadows, water reflections, resolution, sharpness, vsync, 20–60 fps limit, fps counter, presets and an experimental option (a vertex-copy helper thread on the third core, off by default).
 - **Native compressed textures:** the game's DXT textures and mipmaps go to the GPU as they are (BC1–5), 4–5 times less texture memory than decompressing them.
 - **Dynamic resolution driven by the real GPU load** (50–100 %) with FSR 1.0-style upscaling; menus and text are always full resolution.
 - **Selectable game language** without touching the original files (`oblivion/idiomas/<name>`).
@@ -194,7 +194,7 @@ Comparado con lo que sus autores documentan (diciembre de 2026):
 
 Características destacadas (algunas, como la resolución adaptable, también existen en otros ports a su manera):
 - **Otra versión del juego:** funciona con el `default.xex` de la GOTY, que NXOblivion no admite (y al revés).
-- **Ventana de configuración al abrir**, en inglés y español, sin editar ficheros: distancias, objetos, sombras, reflejos del agua, resolución, nitidez, sincronización vertical, límite de 20 a 60 fps, contador de fps y perfiles (Recomendado, Xbox 360 original, Más fotogramas).
+- **Ventana de configuración al abrir**, en inglés y español, sin editar ficheros: distancias, objetos, sombras, reflejos del agua, resolución, nitidez, sincronización vertical, límite de 20 a 60 fps, contador de fps, perfiles (Recomendado, Xbox 360 original, Más fotogramas) y una opción experimental (un hilo ayudante de copias de vértices en el tercer núcleo, desactivado de serie).
 - **Texturas comprimidas nativas:** las texturas DXT del juego y sus mipmaps van a la gráfica tal cual (BC1–5): de 4 a 5 veces menos memoria de texturas que descomprimiéndolas.
 - **Resolución dinámica que mira el trabajo real de la gráfica** (50–100 %), con reescalado propio al estilo de FSR 1.0. Los menús y los textos van siempre a resolución completa.
 - **Idioma del juego a elegir** sin tocar los ficheros originales (`oblivion/idiomas/<nombre>`).

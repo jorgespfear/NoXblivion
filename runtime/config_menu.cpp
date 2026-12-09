@@ -17,7 +17,7 @@ constexpr int W = 1280, H = 720;
 struct Str { const char* t[2]; };                                       // español, inglés
 struct Choice { const char* id; Str label; const char* ini; };          // ini: "nombre=valor;..." del motor (vacio = como la Xbox)
 struct Opt { const char* key; Str title, help1, help2; int n, rec, xbox, fast; Choice c[9]; };
-enum { O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_VSYNC, O_FPS, O_CONT, O_ML, O_GL, O_VER, O_N };
+enum { O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_VSYNC, O_FPS, O_CONT, O_EXPC, O_ML, O_GL, O_VER, O_N };   // (desde O_VSYNC no cambian con el perfil)
 constexpr Opt kOpt[O_N] = {
     {"distancia", {"Distancia de dibujado", "Draw distance"}, {"Hasta dónde se ven los objetos, los personajes y la hierba en el exterior.", "How far objects, characters and grass are drawn outdoors."},
      {"Más lejos = más bonito, pero menos fotogramas.", "Farther looks better but lowers the frame rate."}, 3, 0, 0, 0,
@@ -48,6 +48,11 @@ constexpr Opt kOpt[O_N] = {
      {{"60", {"60 (máximo)", "60 (maximum)"}, ""}, {"55", {"55", "55"}, ""}, {"50", {"50", "50"}, ""}, {"45", {"45", "45"}, ""}, {"40", {"40", "40"}, ""}, {"35", {"35", "35"}, ""}, {"30", {"30 (Xbox 360)", "30 (Xbox 360)"}, ""}, {"25", {"25", "25"}, ""}, {"20", {"20", "20"}, ""}}},
     {"contador", {"Contador de fotogramas", "Frame rate counter"}, {"Muestra los fotogramas por segundo arriba a la izquierda.", "Shows the frames per second at the top left."}, {"", ""}, 2, 0, 0, 0,
      {{"no", {"Oculto", "Hidden"}, ""}, {"si", {"Visible", "Shown"}, ""}}},
+    // 29HY: opcion experimental (fuera de los perfiles): el hilo ayudante de copias de vertices de la 29HS (OBLIVION_VBHILO)
+    {"hilo_copias", {"Experimental: hilo de copias", "Experimental: copy thread"},
+     {"Copia los vértices de los dibujos en un hilo aparte (tercer núcleo) para aliviar al hilo de la gráfica.", "Copies the vertices of each draw on a separate thread (third core) to relieve the GPU thread."},
+     {"En las pruebas no ha dado más fotogramas y es nuevo: puede fallar. Si no sabes, desactivado.", "In tests it gave no extra frames and it is new: it may fail. If unsure, leave it off."}, 2, 0, 0, 0,
+     {{"no", {"Desactivado", "Off"}, ""}, {"si", {"Activado", "On"}, ""}}},
     {"idioma_menu", {"Idioma / Language", "Language / Idioma"}, {"Sólo cambia esta ventana de configuración.", "Only changes this settings window."}, {"", ""}, 2, 1, 1, 1,
      {{"es", {"Español", "Español"}, ""}, {"en", {"English", "English"}, ""}}},
     {"idioma_juego", {"Idioma del juego", "Game language"}, {"Textos y voces del juego.", "Game text and voices."},
@@ -64,7 +69,7 @@ constexpr Str kMsgRec = {"Valores recomendados puestos. Pulsa Y para guardarlos.
               kMsgOk = {"Guardado: se usará cada vez que abras el juego.", "Saved: it will be used every time you start the game."},
               kMsgErr = {"No se ha podido guardar en la tarjeta SD.", "Could not save to the SD card."};
 // filas en pantalla: primero los idiomas (29GV: el de la ventana, en ingles por defecto), luego el perfil (-1) y el resto
-constexpr int kRow[] = {O_ML, O_GL, -1, O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_VSYNC, O_FPS, O_CONT, O_VER};
+constexpr int kRow[] = {O_ML, O_GL, -1, O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_VSYNC, O_FPS, O_CONT, O_EXPC, O_VER};
 constexpr int kRows = O_N + 1; static_assert(sizeof kRow / sizeof *kRow == kRows);
 const char* L(const Str& s) { return s.t[g_v[O_ML] ? 1 : 0]; }
 int OptN(int o) { return o == O_GL ? 1 + g_nPk : kOpt[o].n; }
@@ -113,7 +118,7 @@ void Text(int fi, int x, int y, const char* s, uint32_t col)
         x += g->adv;
     }
 }
-constexpr int kX = 110, kRW = 1060, kY0 = 102, kRH = 33, kVX = 640, kVW = 510;
+constexpr int kX = 110, kRW = 1060, kY0 = 102, kRH = 31, kVX = 640, kVW = 510;
 struct Btn { int x, w, key; const char* letter; Str label; };
 constexpr int kBY = 644, kBH = 52;
 constexpr Btn kBtns[3] = {{110, 330, CFG_RESTABLECER, "X", {"Restablecer", "Reset"}}, {475, 330, CFG_GUARDAR, "Y", {"Guardar", "Save"}}, {840, 330, CFG_JUGAR, "+", {"Jugar", "Play"}}};
@@ -154,6 +159,7 @@ void CfgApply()
     setenv("OBLIVION_DKVSYNC", g_v[O_VSYNC] ? "0" : "1", 1); setenv("OBLIVION_CONTADOR", g_v[O_CONT] ? "1" : "0", 1); setenv("OBLIVION_FPS", kOpt[O_FPS].c[g_v[O_FPS]].id, 1);
     char d[96]; std::snprintf(d, sizeof d, "sdmc:/oblivion/idiomas/%s", g_v[O_GL] ? g_pk[g_v[O_GL] - 1] : ""); setenv("OBLIVION_IDIOMA_DIR", g_v[O_GL] ? d : "", 1);
     static const char* const nit[4] = {"0.2", "0.8", "0.2", "0"};
+    setenv("OBLIVION_VBHILO", g_v[O_EXPC] ? "1" : "0", 1);   // 29HY
     setenv("OBLIVION_FSR", g_v[O_FSR] ? "1" : "0", 1); setenv("OBLIVION_FSR_NITIDEZ", nit[g_v[O_FSR]], 1);
 }
 void CfgText(char* out, int n)

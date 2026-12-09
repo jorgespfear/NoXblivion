@@ -249,7 +249,7 @@ void WatchdogStart();
 int g_fpModo = [] { const char* e = std::getenv("OBLIVION_FPMODO"); return e ? std::atoi(e) : 1; }();
 int main(int argc, char** argv)
 {
-#define OBLIVION_VERSION "2026-12-09HX (NoXblivion 1.0.4)"
+#define OBLIVION_VERSION "2026-12-09HY (NoXblivion 1.0.4+)"
     std::fprintf(stderr, "[version] runtime " OBLIVION_VERSION ", compilado %s %s\n", __DATE__, __TIME__);
 #ifdef __SWITCH__
     void SwitchInit(); SwitchInit();   // registro en la SD y por red, variables por defecto, sockets
