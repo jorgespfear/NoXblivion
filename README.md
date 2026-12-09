@@ -1,6 +1,6 @@
 <p align="center"><img src="switch/icono/icono_1024.png" width="256" alt="NoXblivion"></p>
 
-# NoXblivion 1.0.4
+# NoXblivion 1.0.5
 
 **[English](#english) · [Castellano](#castellano)**
 
