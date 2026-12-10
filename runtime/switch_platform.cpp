@@ -365,8 +365,17 @@ void SwitchInit()
     std::fprintf(stderr, "[salida] %s: fin del proceso\n", why);
     std::fflush(stderr); std::fflush(stdout);
     LogFlush(false);
+    if (g_logFd >= 0) fsync(g_logFd);   // 29IA: sin esto el final del registro se perdia (la SD no apuntaba el tamano nuevo del fichero)
     svcExitProcess();
     __builtin_unreachable();
+}
+// 29IA: TODA salida que vuelva al cargador (exit(), _exit(), fin de main, los std::exit de los errores del juego...) pasa por aqui:
+// libnx la define debil. Con hilos nuestros aun vivos, volver al cargador acababa en un informe de fallo de hbloader (29HV, y otra vez
+// con la 29HZ por un camino aun sin identificar). Se apunta el codigo y se termina el proceso entero.
+extern "C" [[noreturn]] void __libnx_exit(int rc)
+{
+    char why[64]; std::snprintf(why, sizeof why, "salida con codigo %d (exit/_exit)", rc);
+    SwitchExitNow(why);
 }
 bool SwitchMainLoop()
 {
@@ -629,6 +638,7 @@ bool SwCanAlloc(size_t size)
     free(p); return true;
 }
 bool SwHeapTight() { return SwHeapFree() < (350u << 20); }
+size_t SwHeapFreeBytes() { return SwHeapFree(); }   // 29ID
 void SwHeapLog(const char* what, size_t size)
 {
     const struct mallinfo mi = mallinfo(); char b[260];
@@ -799,6 +809,7 @@ void SwitchPinThread(int role, const char* name)
     if (!started) { started = true; std::thread(CpuReportLoop).detach(); }
 }
 bool NucleosFijosPub() { return NucleosFijos(); }
+void SwitchIoTotals(uint64_t out[3]) { out[0] = g_ioN[0] + g_ioN[1]; out[1] = g_ioBytes[0] + g_ioBytes[1]; out[2] = g_ioUs[0] + g_ioUs[1]; }   // 29IA
 void SwitchPinOnly(int core) { if (NucleosFijos()) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core); }   // 29HS: el hilo ayudante de copias, solo en su nucleo
 // 29HF: nombre del hilo (de los apuntados para el informe [cpu]) con ese handle; el SysNote de cerrojos agrupa por (cerrojo, dueno)
 const char* SwThreadName(u32 h)

@@ -23,7 +23,14 @@ bool SubDone(uint64_t n);                                    // ya terminado (si
 bool Transient(uint32_t size, uint32_t align, uint8_t*& cpu, DkGpuAddr& gpu);
 // bloque propio (texturas, buferes persistentes, shaders); DestroyLater lo libera cuando la GPU ya no lo use
 dk::MemBlock MakeBlock(uint32_t size, uint32_t flags);
+extern double g_msRoom, g_msBlk; extern long g_nBlk;   // 29ID
 void DestroyLater(dk::MemBlock b);
+// 29IE: memoria de imagenes (texturas y destinos de dibujo): las de hasta 1 MB salen de bloques de 16 MB repartidos aqui (crear un
+// bloque por textura costaba de 0,6 a 3,6 ms segun avanzaba la partida); las grandes, bloque propio. FreeLater: cuando la GPU acabe.
+struct Slab;
+struct ImgMem { dk::MemBlock blk; uint32_t off = 0, size = 0; Slab* slab = nullptr; explicit operator bool() const { return (bool)blk; } };
+ImgMem AllocImg(uint32_t size, uint32_t align);
+void FreeLater(ImgMem& m);                                   // la deja vacia
 // pantalla
 int AcquireFb(dk::Image*& img);                              // imagen de la pantalla del fotograma actual (la pide una vez)
 void SubmitBeforeAcquire();                                  // 29GW: envia lo dibujado y luego pide la imagen de la pantalla

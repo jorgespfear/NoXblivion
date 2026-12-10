@@ -833,6 +833,7 @@ void StartGpuThread()
     pthread_create(&th, &attr, GpuThread, nullptr);
 }
 }  // namespace
+double GpuRingBusyMsPub() { return g_ringBusyMs; }   // 29IB: para [tiron gl] (lo lee el mismo hilo de la GPU)
 
 // ---- Interfaz con kernel_vd.cpp --------------------------------------------------------------
 void GpuSetRing(uint32_t physBase, uint32_t sizeLog2)

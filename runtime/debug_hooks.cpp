@@ -1249,7 +1249,7 @@ PPC_FUNC(sub_8255EC78)
     static const bool kTodosInd = [] { const char* e = std::getenv("OBLIVION_COPIAIND"); return !(e && std::atoi(e) == 0); }();
     extern std::atomic<bool> g_abSinInd; const bool kInd = kTodosInd && !g_abSinInd.load(std::memory_order_relaxed);
     t_lkArm = kCopia && (type == 46 || type == 47) && (kInd ? (flags & 0x3010) == 0 : (flags & 0xFFFF) == 0) && size > 0 && size <= 65536;
-    t_lkAddr = ctx.r9.u32; t_lkSize = size; t_bofDev = 0;
+    t_lkAddr = ctx.r9.u32; t_lkSize = size; t_bofDev = 0; { extern thread_local uint32_t t_lkFence; t_lkFence = fence; }
     const bool kArmado = t_lkArm;
     { void GpuLockNote(uint32_t, uint32_t); GpuLockNote(ctx.r9.u32, size); }   // 29GD
     const long w0 = g_realWaits.load();
@@ -1266,6 +1266,13 @@ PPC_FUNC(sub_8255EC78)
     {   // 29HK: bloqueos que esperan sin atajo (por que no se armaron)
         static std::atomic<int> nl{0};
         if (pend && !kArmado && nl++ < 12) std::fprintf(stderr, "[bloqueos] espera sin atajo: tipo %u tam %u indicadores %08X recurso %08X\n", type, size, flags, res);
+    }
+    if (kArmado && t_lkArm && fence)
+    {   // 29IH (medida): bloqueo armado que no llego a la espera (la biblioteca vio la valla ya pasada): no hay copia y el juego escribe
+        // ya. Si nuestro hilo de la GPU aun no ha hecho el dibujo que lee esos bytes, ese dibujo vera los nuevos (parpadeo del HUD).
+        static std::atomic<long> nNo{0}; static std::atomic<int> nl{0}; nNo++;
+        uint32_t GpuShadowDoneNow(); const uint32_t done = GpuShadowDoneNow();
+        if (nl++ < 60) std::fprintf(stderr, "[bloqueos] SIN ESPERA NI COPIA: zona %08X+%u tipo %u valla del recurso %u, vallas hechas %u (%+d), recurso %08X (%ld)\n", lkA, size, type, fence, done, (int)(fence - done), res, nNo.load());
     }
     t_lkArm = false;
     if (pend) { g_lkWait[t]++; g_lkWaitBytes[t] += size; }
@@ -1288,7 +1295,7 @@ void LockReport()
 // ---- 29FX: CBlocker::Check (sub_82569A20): una vuelta de la espera de BlockOnFence. Si la espera viene de un bloqueo pequeno de
 // vertices armado arriba: la valla ya se ha enviado (BlockOnFence hace KickOff antes de la primera vuelta), asi que se copian los bytes
 // que el juego va a reescribir con la valla que se espera (la de BlockOnFence, en su marco: r1 de entrada + 28) y se responde "hecho".
-thread_local uint32_t t_lkAddr = 0, t_lkSize = 0, t_bofDev = 0, t_bofR1 = 0; thread_local bool t_lkArm = false;
+thread_local uint32_t t_lkAddr = 0, t_lkSize = 0, t_bofDev = 0, t_bofR1 = 0, t_lkFence = 0; thread_local bool t_lkArm = false;
 extern "C" PPC_FUNC(__imp__sub_82569A20);
 bool GpuShadowAdd2(uint32_t cpuAddr, uint32_t n, uint32_t fence, uint32_t donePtr);
 // 29HK: CBlocker::Check tambien lo usan otras esperas de la biblioteca grafica: falta de sitio en el anillo (sub_8255C070, desde
@@ -1317,7 +1324,14 @@ PPC_FUNC(sub_82569A20)
     }
     if (t_lkArm && t_bofDev && t_otraEspera == 0)
     {
-        const uint32_t fence = GLoad32(t_bofR1 + 28), donePtr = GLoad32(t_bofDev + 10384);
+        // 29IH: la valla de la copia es la del recurso bloqueado (argumento de la funcion de bloqueo). Antes se leia del marco de pila
+        // de BlockOnFence (r1+28) y, de vez en cuando (~1 de cada 20000 en la ciudad, siempre en el bufer del HUD), ese hueco ya estaba
+        // machacado y valia 0: la copia se daba por caducada al momento, el dibujo pendiente leia los vertices que el juego escribia
+        // para el SIGUIENTE elemento del HUD y durante un fotograma una barra o la brujula salian estiradas o con otra textura.
+        const uint32_t fPila = GLoad32(t_bofR1 + 28), fence = t_lkFence ? t_lkFence : fPila, donePtr = GLoad32(t_bofDev + 10384);
+        {   static std::atomic<long> nMal{0}; static std::atomic<int> nl{0};
+            if (fPila != fence) { nMal++; if (nl++ < 20) std::fprintf(stderr, "[copias] valla de la pila %u distinta de la del recurso %u en %08X+%u (%ld veces): se usa la del recurso\n", fPila, fence, t_lkAddr, t_lkSize, nMal.load()); }
+        }
         GpuShadowAdd2(t_lkAddr, t_lkSize, fence, donePtr);
         t_lkArm = false;
         ctx.r3.u64 = 0;   // "hecho": BlockOnFence sale del bucle

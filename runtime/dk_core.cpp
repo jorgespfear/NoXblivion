@@ -11,13 +11,16 @@
 #include <algorithm>
 #include <utility>
 #include <vector>
+#include <vector>
 
 bool SwCanAlloc(size_t); void SwHeapLog(const char*, size_t);   // switch_platform.cpp (29GN)
+size_t SwHeapFreeBytes();   // switch_platform.cpp (29ID)
 extern void (*g_lowMemEvict)(size_t, uint32_t);               // gpu_soft.cpp (29GN)
 #include "fps_digits.h"
 namespace dkgl { void MarkFbDirty(); }
 namespace dkc
 {
+void FreeImgNow(const ImgMem& m);   // 29IE (mas abajo)
 static bool g_noReclaim = false;
 double g_inflight = 0, g_pendEma = 1.0; uint64_t g_subAtWin = 0; double g_msPres = 0, g_msAcq = 0, g_msFenceRing = 0, g_msFenceOther = 0, g_msRead = 0, g_msCola = 0; int g_waitFrames = 0;   // 29EG: medidas de esperas
 uint64_t g_nBarreras = 0, g_nBarDibujo = 0, g_nSubidas = 0, g_nBarK[8] = {};
@@ -45,6 +48,7 @@ constexpr uint32_t kTrSeg = 1u << 20, kTrSegs = 64;
 dk::MemBlock g_tr; uint64_t g_trSegSub[kTrSegs]; uint32_t g_trSeg = 0, g_trOff = 0; bool g_trStarted = false;
 
 std::deque<std::pair<uint64_t, dk::MemBlock>> g_destroy;
+std::deque<std::pair<uint64_t, ImgMem>> g_freeImg;   // 29IE
 
 // ---- 29ED: tiempo de la GPU por fotograma (marca de tiempo al empezar y al acabar cada fotograma; DkCounter_Timestamp = ns) ----
 constexpr uint32_t kTsFrames = 16;
@@ -68,6 +72,7 @@ void Reap()
     while (g_done < g_subNo && dkFenceWait(&g_fence[g_done % kFences], 0) == DkResult_Success) g_done++;
     TsReap();
     while (!g_destroy.empty() && g_destroy.front().first < g_done) { g_destroy.front().second.destroy(); g_destroy.pop_front(); }
+    while (!g_freeImg.empty() && g_freeImg.front().first < g_done) { FreeImgNow(g_freeImg.front().second); g_freeImg.pop_front(); }
 }
 void TsReap()
 {
@@ -187,9 +192,22 @@ bool Transient(uint32_t size, uint32_t align, uint8_t*& cpu, DkGpuAddr& gpu)
 
 // 29GN: si no hay sitio, primero se libera lo que la GPU ya no usa, luego texturas viejas, y se reintenta (antes deko3d cortaba el
 // programa: 2359-0003 al cargar una zona). Desde CmdMemCallback no se puede enviar nada: alli no se libera.
+// 29ID: la prueba de SwCanAlloc pide y suelta un trozo del tamano del bloque: con el monticulo troceado tras un rato de juego cada
+// peticion grande recorre muchos huecos, y se hacia dos veces por textura (la prueba y la de verdad): la subida de una textura pasaba
+// de 1,1 a 4,8 ms. Si sobra memoria (mas de 400 MB sueltos, mirado con mallinfo cada 64 MB pedidos), los bloques de hasta 4 MB no se
+// prueban. OBLIVION_ROOMFAST=0 lo quita.
 static bool MakeRoom(uint32_t size)
 {
-    if (g_noReclaim || ::SwCanAlloc(size)) return true;
+    if (g_noReclaim) return true;
+    static const bool kFast = [] { const char* e = std::getenv("OBLIVION_ROOMFAST"); return !(e && std::atoi(e) == 0); }();
+    static uint64_t credit = 0;
+    if (kFast && size <= (4u << 20))
+    {
+        if (credit >= size) { credit -= size; return true; }
+        if (::SwHeapFreeBytes() > (400u << 20)) { credit = (64u << 20) - size; return true; }
+        credit = 0;
+    }
+    if (::SwCanAlloc(size)) return true;
     ::SwHeapLog("sin sitio para un bloque", size);
     g_noReclaim = true;
     bool ok = false;
@@ -204,13 +222,78 @@ static bool MakeRoom(uint32_t size)
     ::SwHeapLog(ok ? "sitio conseguido" : "SIGUE SIN SITIO", size);
     return ok;
 }
+double g_msRoom = 0, g_msBlk = 0; long g_nBlk = 0;   // 29ID: tiempo en MakeRoom y en crear el bloque (para [tiron gl])
 dk::MemBlock MakeBlock(uint32_t size, uint32_t flags)
 {
     size = (size + DK_MEMBLOCK_ALIGNMENT - 1) & ~(DK_MEMBLOCK_ALIGNMENT - 1);
+    const auto t0 = std::chrono::steady_clock::now();
     if (!MakeRoom(size)) return dk::MemBlock{};
-    return dk::MemBlockMaker{g_dev, size}.setFlags(flags).create();
+    const auto t1 = std::chrono::steady_clock::now();
+    dk::MemBlock b = dk::MemBlockMaker{g_dev, size}.setFlags(flags).create();
+    const auto t2 = std::chrono::steady_clock::now();
+    g_msRoom += std::chrono::duration<double, std::milli>(t1 - t0).count(); g_msBlk += std::chrono::duration<double, std::milli>(t2 - t1).count(); g_nBlk++;
+    return b;
 }
 void DestroyLater(dk::MemBlock b) { if (b) g_destroy.push_back({g_subNo, b}); }
+
+// ---- 29IE: reparto de bloques de 16 MB para las imagenes pequenas ----
+struct Slab { dk::MemBlock blk; std::vector<std::pair<uint32_t, uint32_t>> fr; uint32_t used = 0; };   // huecos (inicio, tamano) ordenados
+constexpr uint32_t kSlab = 16u << 20, kPoolMax = 1u << 20, kGran = 4096;
+std::vector<Slab*> g_slabs; long g_slabMade = 0, g_slabGone = 0;
+static bool PoolOn() { static const bool on = [] { const char* e = std::getenv("OBLIVION_TEXPOOL"); return !(e && std::atoi(e) == 0); }(); return on; }
+static bool Carve(Slab* s, uint32_t size, uint32_t align, uint32_t& off)
+{
+    for (size_t i = 0; i < s->fr.size(); i++)
+    {
+        const uint32_t a = s->fr[i].first, e = a + s->fr[i].second, o = (a + align - 1) & ~(align - 1);
+        if (o + size > e) continue;
+        s->fr.erase(s->fr.begin() + i);
+        size_t k = i;
+        if (o > a) { s->fr.insert(s->fr.begin() + k, {a, o - a}); k++; }
+        if (e > o + size) s->fr.insert(s->fr.begin() + k, {o + size, e - (o + size)});
+        s->used += size; off = o; return true;
+    }
+    return false;
+}
+ImgMem AllocImg(uint32_t size, uint32_t align)
+{
+    ImgMem m;
+    align = std::max(align, kGran); size = (size + kGran - 1) & ~(kGran - 1);
+    const uint32_t fl = DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image;
+    if (PoolOn() && size <= kPoolMax && align <= (64u << 10))
+    {
+        for (Slab* s : g_slabs) if (kSlab - s->used >= size && Carve(s, size, align, m.off)) { m.blk = s->blk; m.size = size; m.slab = s; return m; }
+        dk::MemBlock b = MakeBlock(kSlab, fl);
+        if (b)
+        {
+            Slab* s = new Slab; s->blk = b; s->fr.push_back({0, kSlab}); g_slabs.push_back(s); g_slabMade++;
+            if (Carve(s, size, align, m.off)) { m.blk = b; m.size = size; m.slab = s; return m; }
+        }
+    }
+    m.blk = MakeBlock(size + (align > DK_MEMBLOCK_ALIGNMENT ? align : 0), fl); m.size = size; m.off = 0;
+    return m;
+}
+void FreeImgNow(const ImgMem& m)
+{
+    if (!m.slab) { dk::MemBlock b = m.blk; if (b) b.destroy(); return; }
+    Slab* s = m.slab; auto& fr = s->fr;
+    auto it = std::lower_bound(fr.begin(), fr.end(), std::make_pair(m.off, 0u));
+    it = fr.insert(it, {m.off, m.size});
+    if (it + 1 != fr.end() && it->first + it->second == (it + 1)->first) { it->second += (it + 1)->second; fr.erase(it + 1); }
+    if (it != fr.begin() && (it - 1)->first + (it - 1)->second == it->first) { (it - 1)->second += it->second; fr.erase(it); }
+    s->used -= m.size;
+    if (s->used == 0)
+    {   // vacio: se devuelve al sistema si ya hay otro vacio de reserva
+        int empty = 0; for (Slab* o : g_slabs) if (o->used == 0) empty++;
+        if (empty > 1) { s->blk.destroy(); g_slabs.erase(std::find(g_slabs.begin(), g_slabs.end(), s)); delete s; g_slabGone++; }
+    }
+}
+void FreeLater(ImgMem& m) { if (m) g_freeImg.push_back({g_subNo, m}); m = ImgMem{}; }
+long SlabCount() { return (long)g_slabs.size(); }
+}   // namespace dkc
+namespace dkc { long SlabCount(); }
+double DkBlockMs(int k) { return k == 0 ? dkc::g_msRoom : k == 1 ? dkc::g_msBlk : k == 2 ? (double)dkc::g_nBlk : (double)dkc::SlabCount(); }   // 29ID (para [tiron gl])
+namespace dkc {
 
 // 29GW: antes de pedir la imagen de pantalla se envia lo dibujado. deko3d hace que la GPU espere a que la pantalla suelte la imagen
 // ANTES de lo que se envie despues; con todo el fotograma en un solo envio, la GPU se quedaba parada hasta el refresco y solo entonces

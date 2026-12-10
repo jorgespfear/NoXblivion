@@ -29,6 +29,7 @@ uint64_t PhysFreeGen();
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <strings.h>
 #include <atomic>
 #include <deque>
 #include <mutex>
@@ -36,8 +37,12 @@ uint64_t PhysFreeGen();
 #include <array>
 #include <thread>
 #include <vector>
+double GpuRingBusyMsPub();   // kernel_gpu.cpp (29IB)
 #ifdef __SWITCH__
-void (*g_lowMemEvict)(size_t, uint32_t) = nullptr; namespace dkgl { bool Init(); void* GetProc(const char*); unsigned SwapBuffers(void*, void*); }   // dkgl.cpp (29DS)
+double DkBlockMs(int k);     // dk_core.cpp (29ID)
+#endif
+#ifdef __SWITCH__
+void (*g_lowMemEvict)(size_t, uint32_t) = nullptr; namespace dkgl { bool Init(); void* GetProc(const char*); unsigned SwapBuffers(void*, void*); bool Precompile(unsigned, const std::string&); int PrecompileQueued(); void PrecompileReport(int, int); }   // dkgl.cpp (29DS; 29HZ precompilar)
 #ifdef __SWITCH__
 bool SwHeapLow();   // switch_platform.cpp (29GG)
 void WTrapReport(uint32_t);
@@ -109,6 +114,7 @@ static uint32_t LockGenOf(uint32_t a, uint32_t n)
 }
 }  // namespace (29FX: GpuShadowAdd se llama desde debug_hooks.cpp)
 void GpuLockNote(uint32_t cpuAddr, uint32_t n) { LockBump(Phys(cpuAddr), n); }
+uint32_t GpuShadowDoneNow() { const uint32_t dp = g_shDoneP.load(); return dp && GuestIsCommitted(dp) ? __builtin_bswap32(*(const uint32_t*)(g_base + dp)) : 0; }   // 29IH (medida)
 std::atomic<uint32_t> g_dec640{0}; /* 29GM: avisos de fin de fotograma (sub_827890A0). donePtr = 0: la copia vale hasta que g_dec640 llegue a "fence" */ bool GpuDrawToca(uint32_t a, uint32_t n); std::atomic<long> g_shEsp{0}, g_shLibre{0}; bool GpuShadowAdd2(uint32_t cpuAddr, uint32_t n, uint32_t fence, uint32_t donePtr)
 {
     const uint32_t a = Phys(cpuAddr);
@@ -122,7 +128,19 @@ std::atomic<uint32_t> g_dec640{0}; /* 29GM: avisos de fin de fotograma (sub_8278
     }
     // un dibujo que ya estaba leyendo (sin ver la copia) debe terminar antes de que el juego escriba
     const uint32_t q = g_drawSeq.load();
-    if (q & 1) { static const bool todo = std::getenv("OBLIVION_COPIAESPERA") != nullptr; if (todo || GpuDrawToca(a, n)) { g_shEsp++; for (int k = 0; k < 200000 && g_drawSeq.load() == q; k++) std::this_thread::yield(); } else g_shLibre++; }   // 29GQ: solo si el dibujo en curso lee esa zona
+    if (q & 1)
+    {   static const bool todo = std::getenv("OBLIVION_COPIAESPERA") != nullptr;
+        if (todo || GpuDrawToca(a, n))
+        {   g_shEsp++; const auto t0 = std::chrono::steady_clock::now();
+            for (int k = 0; k < 200000 && g_drawSeq.load() == q; k++) std::this_thread::yield();
+            if (g_drawSeq.load() == q)
+            {   // 29IH (medida): la espera al dibujo en curso se agoto: el juego escribira mientras ese dibujo puede estar leyendo
+                static std::atomic<int> nl{0};
+                if (nl++ < 40) std::fprintf(stderr, "[copias] ESPERA AGOTADA al dibujo en curso (%.1f ms) zona %08X+%u\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), a, n);
+            }
+        }
+        else g_shLibre++;
+    }   // 29GQ: solo si el dibujo en curso lee esa zona
     { void GpuCopyDrain(); GpuCopyDrain(); }   // 29HS: las copias encoladas de antes leen la memoria que el juego va a reescribir
     return true; }
 namespace
@@ -492,10 +510,10 @@ void BcDecode(uint32_t f, const uint8_t* b, float px[16][4])
     else { BcAlpha(b, a); for (int k = 0; k < 16; k++) px[k][3] = a[k]; }
 }
 // error medio (0..255) entre el nivel L y el nivel L-1 reducido a la mitad; -1 si no se puede
-double MipCheck(const Tex& t, uint32_t L)
+// 29IC: con los dos niveles ya ordenados (el llamador los tiene: antes se volvian a sacar de la memoria aqui, ~2/3 del coste)
+double MipCheckBuf(const Tex& t, const std::vector<uint8_t>& b0, uint32_t w0, uint32_t h0, const std::vector<uint8_t>& b1, uint32_t w1, uint32_t h1)
 {
-    std::vector<uint8_t> b0, b1; uint32_t w0, h0, w1, h1;
-    if (!DxtLevel(t, L - 1, b0, w0, h0) || !DxtLevel(t, L, b1, w1, h1) || w0 < 8 || h0 < 8) return -1;
+    if (w0 < 8 || h0 < 8) return -1;
     const uint32_t bpb = DxtBpb(t.format), bw0 = (w0 + 3) / 4, bw1 = (w1 + 3) / 4;
     auto texel = [&](const std::vector<uint8_t>& b, uint32_t bw, uint32_t x, uint32_t y, float* o)
     { float px[16][4]; BcDecode(t.format, b.data() + ((size_t)(y / 4) * bw + x / 4) * bpb, px); std::memcpy(o, px[(y & 3) * 4 + (x & 3)], 16); };
@@ -509,6 +527,12 @@ double MipCheck(const Tex& t, uint32_t L)
             for (int c = 0; c < 3; c++) e += std::fabs(v[c] - m[c]) * 255; n += 3;
         }
     return n ? e / n : -1;
+}
+double MipCheck(const Tex& t, uint32_t L)
+{
+    std::vector<uint8_t> b0, b1; uint32_t w0, h0, w1, h1;
+    if (!DxtLevel(t, L - 1, b0, w0, h0) || !DxtLevel(t, L, b1, w1, h1)) return -1;
+    return MipCheckBuf(t, b0, w0, h0, b1, w1, h1);
 }
 
 struct BlkCache { uint64_t tag = ~0ull; float px[16][4]; };

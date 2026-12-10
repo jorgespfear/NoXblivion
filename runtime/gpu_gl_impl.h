@@ -52,6 +52,7 @@ void InitVS();
 size_t g_uboOff = 0;
 GLuint g_ibo = 0;
 std::string g_renderer;
+double g_tbDxt = 0, g_tbChk = 0, g_tbTexel = 0, g_tbUp = 0; long g_tbNew = 0, g_tbNewDxt = 0; uint64_t g_tbBytes = 0;   // 29IB: desglose del coste de las texturas nuevas
 long g_nDrawGL = 0; double g_msGL = 0, g_msVert = 0, g_msTex = 0, g_msRead = 0, g_msResolve = 0, g_msGeom = 0, g_msState = 0, g_msSubmit = 0, g_msFlush = 0; long g_nTris = 0; double g_sProg = 0, g_sUbo = 0, g_sTex = 0, g_sOut = 0;
 bool g_dirty = false;   // hay dibujos en la GPU que aun no se han leido
 
@@ -303,6 +304,8 @@ GLuint GetTexture(const Tex& t)
     struct TT { std::chrono::steady_clock::time_point t; ~TT() { g_msTex += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); } } tt{tt0};
     if (!e.id) glGenTextures(1, &e.id);
     uint32_t w = t.w, h = t.h;
+    g_tbNew++;
+    using TbClk = std::chrono::steady_clock; auto tbMs = [](TbClk::time_point a) { return std::chrono::duration<double, std::milli>(TbClk::now() - a).count(); };
     {   // 29DJ: planos de video (8 bits, lineales; Bink los cambia en cada fotograma): se suben tal cual desde la memoria del juego como
         // R8 y la GPU repite el canal (r,r,r,1), como Texel. Antes pasaban pixel a pixel por Texel (95% del hilo de la GPU durante los
         // videos en la Switch). OBLIVION_VIDEOFAST=0 lo quita.
@@ -331,26 +334,44 @@ GLuint GetTexture(const Tex& t)
         static const bool kBC = [] { const char* e = std::getenv("OBLIVION_TEXBC"); return !(e && std::atoi(e) == 0); }();
         static const bool kChk = std::getenv("OBLIVION_MIPCHECK") != nullptr;
         std::vector<uint8_t> l0; uint32_t lw, lh;
-        if (kBC && dxt && !t.packX && !t.packY && DxtLevel(t, 0, l0, lw, lh))
+        auto tb0 = TbClk::now();
+        const bool okL0 = kBC && dxt && !t.packX && !t.packY && DxtLevel(t, 0, l0, lw, lh);
+        if (kBC && dxt) g_tbDxt += tbMs(tb0);
+        if (okL0)
         {
+            g_tbNewDxt++;
             std::vector<std::vector<uint8_t>> lv; lv.push_back(std::move(l0));
+            // 29IC: la disposicion de los niveles solo depende de formato, tamano, mosaico y paso: una clase que ya ha cuadrado entera
+            // 3 veces no se vuelve a comprobar (la comprobacion era ~4-5 ms por textura nueva: la mitad de los tirones al andar por
+            // la ciudad). Si una falla no se apunta y se sigue comprobando. OBLIVION_MIPCACHE=0 lo quita.
+            static const bool kMipCache = [] { const char* e = std::getenv("OBLIVION_MIPCACHE"); return !(e && std::atoi(e) == 0); }();
+            static std::unordered_map<uint64_t, uint8_t> mipOk;
+            const uint64_t mk = (uint64_t)t.format | (uint64_t)w << 8 | (uint64_t)h << 22 | (uint64_t)(t.tiled ? 1 : 0) << 36 | (uint64_t)t.pitchTexels << 37 | (uint64_t)std::min(t.mipMax, 15u) << 52;
+            const bool skipChk = kMipCache && !kChk && mipOk[mk] >= 3;
+            bool allOk = true; uint32_t pw = lw, ph = lh;
             if (t.mipAddr && t.mipMax && g_mips)
             {
                 const uint32_t maxL = std::min(t.mipMax, Log2Ceil(std::max(w, h)));
                 for (uint32_t L = 1; L <= maxL; L++)
                 {
                     std::vector<uint8_t> b; uint32_t a_, b_;
-                    if (!DxtLevel(t, L, b, a_, b_)) break;
-                    const double err = (std::max(w, h) >> L) >= 8 ? MipCheck(t, L) : 0.0;
+                    auto tl = TbClk::now();
+                    if (!DxtLevel(t, L, b, a_, b_)) { g_tbDxt += tbMs(tl); break; }
+                    g_tbDxt += tbMs(tl); tl = TbClk::now();
+                    const double err = skipChk || (std::max(w, h) >> L) < 8 ? 0.0 : MipCheckBuf(t, lv.back(), pw, ph, b, a_, b_);
+                    pw = a_; ph = b_;
+                    g_tbChk += tbMs(tl);
                     if (kChk) { static int nl = 0; if (nl++ < 400) std::fprintf(stderr, "[mipcheck] %08X %ux%u fmt %u nivel %u/%u: error %.1f%s\n", t.base, w, h, t.format, L, maxL, err, err > 40 ? "  <- MAL" : ""); }
-                    if (err > 40) { static int nb = 0; if (nb++ < 20) std::fprintf(stderr, "[gl] textura %08X %ux%u: nivel %u no cuadra (error %.0f), se usan %u\n", t.base, w, h, L, err, L); break; }
+                    if (err > 40) { allOk = false; static int nb = 0; if (nb++ < 20) std::fprintf(stderr, "[gl] textura %08X %ux%u: nivel %u no cuadra (error %.0f), se usan %u\n", t.base, w, h, L, err, L); break; }
                     lv.push_back(std::move(b));
                 }
             }
+            if (allOk && !skipChk) { uint8_t& c = mipOk[mk]; if (c < 3) c++; }
             {   static const bool lg = std::getenv("OBLIVION_BCLOG") != nullptr;   // 29HC: lista de texturas comprimidas
                 if (lg) std::fprintf(stderr, "[bc] %08X %ux%u fmt %u niveles %zu tiled %d pitch %u\n", t.base, w, h, t.format, lv.size(), (int)t.tiled, (unsigned)t.pitchTexels); }
             const GLenum gf = t.format == 18 ? GL_COMPRESSED_RGBA_S3TC_DXT1_EXT : t.format == 19 ? GL_COMPRESSED_RGBA_S3TC_DXT3_EXT : t.format == 20 ? GL_COMPRESSED_RGBA_S3TC_DXT5_EXT
                             : t.format == 59 ? GL_COMPRESSED_RED_RGTC1 : GL_COMPRESSED_RG_RGTC2;
+            auto tu = TbClk::now();
             glBindTexture(GL_TEXTURE_2D, e.id);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)lv.size() - 1);
             size_t mem = 0;
@@ -359,6 +380,7 @@ GLuint GetTexture(const Tex& t)
                 glCompressedTexImage2D(GL_TEXTURE_2D, (GLint)L, gf, (GLsizei)std::max(1u, w >> L), (GLsizei)std::max(1u, h >> L), 0, (GLsizei)lv[L].size(), lv[L].data());
                 mem += lv[L].size();
             }
+            g_tbUp += tbMs(tu); g_tbBytes += mem;
             if (t.format == 59)   // DXT5A: un canal repetido en RGBA (como DxtBlockPx)
             { glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_RED); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_RED); e.swzRed = true; }
             e.mips = lv.size() > 1; g_lastMips = e.mips;
@@ -379,6 +401,7 @@ GLuint GetTexture(const Tex& t)
         if (s16) { uint16_t* d = (uint16_t*)px.data() + 4 * ((size_t)y * w + x); for (int c = 0; c < 4; c++) d[c] = (uint16_t)(Sat(v[c]) * 65535.0f + 0.5f); }
         else { uint8_t* d = px.data() + 4 * ((size_t)y * w + x); for (int c = 0; c < 4; c++) d[c] = (uint8_t)(Sat(v[c]) * 255.0f + 0.5f); }
     };
+    auto tbx = TbClk::now();
     if (dxt)
     {
         for (uint32_t by = 0; by < h; by += 4)
@@ -393,6 +416,7 @@ GLuint GetTexture(const Tex& t)
     else
         for (uint32_t y = 0; y < h; y++)
             for (uint32_t x = 0; x < w; x++) { V4 v = Texel(t, (int)x, (int)y); put(x, y, v.v); }
+    g_tbTexel += tbMs(tbx);
     {   // diagnostico: OBLIVION_TEXDUMP=<direccion hex>: guarda la textura decodificada (color y alfa) en texdump_<dir>_rgb/_a.ppm
         // tambien vale un tamano: OBLIVION_TEXDUMP=1024x16
         static const char* de = std::getenv("OBLIVION_TEXDUMP");
@@ -423,6 +447,7 @@ GLuint GetTexture(const Tex& t)
                          t.base, w, h, t.format, (int)t.tiled, t.endian, t.pitchTexels, bytes, nz, first, last, nz2);
         }
     }
+    auto tbu = TbClk::now();
     glBindTexture(GL_TEXTURE_2D, e.id);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     if (flt) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_FLOAT, px.data());
@@ -431,6 +456,7 @@ GLuint GetTexture(const Tex& t)
     if (e.mips) glGenerateMipmap(GL_TEXTURE_2D);
     else glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
     g_lastMips = e.mips;
+    g_tbUp += tbMs(tbu); g_tbBytes += px.size();
     g_texMem -= e.mem; e.mem = px.size() * (e.mips ? 4 : 3) / 3; g_texMem += e.mem;
     e.hash = hsh; e.addr = addr; e.bytes = bytes;
     return e.id;
@@ -862,6 +888,8 @@ bool PresentAsync(uint32_t addr, uint32_t w, uint32_t h, std::vector<uint32_t>& 
 extern "C" unsigned long DisplayXWindow();   // display.cpp: ventana X11 de SDL (0 = aun no)
 extern "C" int DisplayDirectState();          // 0 pendiente, 1 presentando directo, -1 no se puede (la ventana usa SDL)
 extern "C" void DisplaySetDirect(int st);
+void PreFeedTick();   // 29HZ (mas abajo)
+void TironGl();   // 29IB (mas abajo)
 bool PresentDirect(uint32_t addr, uint32_t w, uint32_t h)
 {
     if (DisplayDirectState() < 0) return false;
@@ -899,6 +927,7 @@ bool PresentDirect(uint32_t addr, uint32_t w, uint32_t h)
     glBlitFramebuffer(0, 0, (GLint)w, (GLint)h, 0, wh, ww, 0, GL_COLOR_BUFFER_BIT, GL_LINEAR);
     QEnd(0xFB000000u, 0);
     p_eglSwapBuffers(g_eglDpy, g_eglWin);
+    PreFeedTick(); TironGl();
     glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
     g_msFlush += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return true;
@@ -2187,6 +2216,86 @@ uint64_t Fnv64(const std::string& s) { uint64_t h = 1469598103934665603ull; for 
 struct VsObj { GLuint obj = 0; bool bad = false; std::string src, why; std::vector<VSlot> slots; uint64_t key = 0; uint32_t hash = 0;
                bool cAll = true; std::vector<std::pair<int, int>> cRanges; };   // 29CR: constantes usadas (rangos [ini, fin)) o todas
 std::map<uint64_t, VsObj> g_vsObjs;
+// 29HZ: precompilar en segundo plano los shaders de pixeles del paquete del juego (disco1/data/Shaders/shaderpackage.sdp, 241 .pso).
+// Los de pixeles que usa el juego son esos mismos tal cual (prueba en el PC: 50 de 51); los de vertices no (el D3D del juego reescribe
+// sus vfetch segun la declaracion de vertices), esos solo se conocen jugando. Cada fotograma, si el hilo de los shaders tiene poco
+// encargado, se genera el GLSL del siguiente (primero todos sin la variante sin descarte, luego con ella) y se le pasa a dkgl.
+// Solo con deko3d (la cache DKSH de la SD). OBLIVION_SHPRE=0 lo quita.
+// 29IB: tirones vistos desde el motor: fotograma de mas de 150 ms con el desglose de las texturas nuevas (descomponer y ordenar los
+// bloques DXT, comprobar los niveles de detalle, decodificar pixel a pixel los demas formatos, subir) y cuanto paso el hilo de la GPU
+// trabajando o esperando a que el juego le mande comandos (si espera, el lento es el hilo del juego). Hasta 300 lineas.
+void TironGl()
+{
+    static auto last = std::chrono::steady_clock::now(); static double l[6] = {}; static long ln = 0, lnd = 0; static uint64_t lb = 0; static int nLog = 0; static uint32_t fr = 0;
+    const auto now = std::chrono::steady_clock::now(); fr++;
+    const double ms = std::chrono::duration<double, std::milli>(now - last).count(); last = now;
+    const double c[6] = {g_tbDxt, g_tbChk, g_tbTexel, g_tbUp, g_sHash, ::GpuRingBusyMsPub()};
+    double room = 0, blk = 0; long nb = 0;
+#ifdef __SWITCH__
+    { static double lr = 0, lk = 0; static long lnb = 0; room = ::DkBlockMs(0) - lr; blk = ::DkBlockMs(1) - lk; nb = (long)::DkBlockMs(2) - lnb; lr += room; lk += blk; lnb += nb; }
+#endif
+    if (ms > 150 && fr > 30 && nLog < 300)
+    {
+        nLog++;
+        if (nb) std::fprintf(stderr, "[tiron gl] memoria de la GPU: %ld bloques nuevos, %.0f ms mirando si caben, %.0f ms creandolos%s\n", nb, room, blk,
+#ifdef __SWITCH__
+                             (std::string("; bloques repartidos de 16 MB: ") + std::to_string((long)::DkBlockMs(3))).c_str()
+#else
+                             ""
+#endif
+                             );
+        std::fprintf(stderr, "[tiron gl] %.0f ms | texturas nuevas %ld (%ld DXT, %llu KB): bloques DXT %.0f ms, comprobar niveles %.0f ms, pixel a pixel %.0f ms, subir %.0f ms; huellas %.0f ms | hilo de la GPU trabajando %.0f ms, esperando al juego %.0f ms\n",
+                     ms, g_tbNew - ln, g_tbNewDxt - lnd, (unsigned long long)((g_tbBytes - lb) >> 10), c[0] - l[0], c[1] - l[1], c[2] - l[2], c[3] - l[3], c[4] - l[4], c[5] - l[5], ms - (c[5] - l[5]));
+    }
+    for (int k = 0; k < 6; k++) l[k] = c[k];
+    ln = g_tbNew; lnd = g_tbNewDxt; lb = g_tbBytes;
+}
+void PreFeedTick()
+{
+#ifdef __SWITCH__
+    static int state = 0; static std::vector<std::vector<uint32_t>> ps; static size_t next = 0; static int pass = 0, fed = 0; static uint32_t frames = 0;
+    if (state == 2) return;
+    if (state == 0)
+    {
+        state = 2;
+        if (g_interp || g_renderer.compare(0, 6, "deko3d") != 0) return;
+        if (const char* e = std::getenv("OBLIVION_SHPRE"); e && std::atoi(e) == 0) return;
+        const char* gd = std::getenv("OBLIVION_GAME_DIR");
+        const std::string fn = std::string(gd ? gd : ".") + "/data/Shaders/shaderpackage.sdp";
+        std::vector<unsigned char> d;
+        if (FILE* f = std::fopen(fn.c_str(), "rb")) { std::fseek(f, 0, SEEK_END); long n = std::ftell(f); std::rewind(f); if (n > 0) { d.resize(n); if (std::fread(d.data(), 1, n, f) != (size_t)n) d.clear(); } std::fclose(f); }
+        auto be = [&](size_t o) { return (uint32_t)d[o] << 24 | (uint32_t)d[o + 1] << 16 | (uint32_t)d[o + 2] << 8 | d[o + 3]; };
+        for (size_t p = 12; p + 260 <= d.size(); )
+        {   // entrada: nombre (256 bytes), tamano (BE), contenedor de shader de Xenos (cabecera: +4 tamano virtual, +8 microcodigo en bytes)
+            const uint32_t sz = be(p + 256); const size_t c = p + 260;
+            if (c + sz > d.size()) break;
+            const char* nm = (const char*)&d[p]; const size_t ln = strnlen(nm, 256);
+            if (ln > 4 && !strcasecmp(nm + ln - 4, ".pso") && sz >= 12 && d[c] == 0x10 && d[c + 1] == 0x2A)
+            {
+                const uint32_t v = be(c + 4), m = be(c + 8);
+                if (v + m <= sz && m >= 12 && !(m & 3)) { std::vector<uint32_t> w(m / 4); for (uint32_t i = 0; i < m / 4; i++) w[i] = be(c + v + 4 * i); ps.push_back(std::move(w)); }
+            }
+            p = c + sz;
+        }
+        std::fprintf(stderr, "[shaders] paquete del juego: %zu shaders de pixeles para precompilar (%s)\n", ps.size(), d.empty() ? "no se pudo leer" : "en segundo plano");
+        if (!ps.empty()) state = 1;
+        return;
+    }
+    if (++frames < 600) return;   // no durante el arranque y la primera carga
+    if (::dkgl::PrecompileQueued() >= 2) return;
+    const uint32_t keepHash = g_curPsHash;
+    for (int k = 0; k < 4 && state == 1; k++)
+    {
+        const std::string src = GenFS(ps[next], pass == 1);
+        fed++;
+        if (++next == ps.size()) { next = 0; if (++pass == 2) state = 2; }
+        if (::dkgl::Precompile(GL_FRAGMENT_SHADER, src)) break;
+    }
+    g_curPsHash = keepHash;
+    if (state == 2 || fed % 100 == 0) ::dkgl::PrecompileReport((int)ps.size() * 2, fed);
+#endif
+}
+
 VsObj& GetVS(const std::vector<uint32_t>& vs)
 {
     uint64_t key = ((uint64_t)HashV(vs) << 32) | (uint32_t)vs.size();
@@ -3499,6 +3608,127 @@ static void CheckVS(const uint32_t* regs, const std::vector<uint32_t>& vs, VsObj
                      V.hash, pts.size(), maxP, maxI, bad, bad ? "  <-- DIFERENTE" : "", err, (int)clip, pts.empty() ? 0 : *std::min_element(pts.begin(), pts.end()), pts.empty() ? 0 : *std::max_element(pts.begin(), pts.end()));
 }
 
+// 29IF: parpadeo del HUD (video del usuario): durante UN fotograma un icono sale con su textura buena pero con la posicion/tamano
+// de otra cosa (fondo de la brujula estirado, punos aplastados en una raya). Para cada dibujo pequeno
+// (cuadrados sueltos; clave: textura, shaders y orden entre los iguales del fotograma) se guarda lo que la CPU le pasa a la GPU: vertices, constantes
+// que lee el shader, ventana e indices. Si en tres fotogramas seguidos sale A, B, A, se avisa con lo que cambio: si salta, el dato
+// ya llega mal desde el juego o la emulacion; si el parpadeo se ve y esto no salta, se estropea al leerlo la GPU. OBLIVION_HUDGEO=0 lo quita.
+static void HudGeoCheck(const uint32_t* regs, const VsObj& V, const std::vector<uint32_t>& ps, const std::vector<uint32_t>& el, const IdxSrc* isrc,
+                        uint32_t minIdx, uint32_t maxIdx, const VcbData& d)
+{
+    static const bool on = [] { const char* e = std::getenv("OBLIVION_HUDGEO"); return !(e && std::atoi(e) == 0); }();
+    {   static const int dbgF = [] { const char* e = std::getenv("OBLIVION_HUDGEO_DBG"); return e ? std::atoi(e) : 0; }();
+        if (dbgF && g_frameNo == (uint32_t)dbgF) std::fprintf(stderr, "[hudgeo-dbg] vs %08X ps %08X prof %08X idx %u..%u slots %zu tex %08X el %zu isrc %d\n", V.hash, HashV(ps), regs[0x2200], minIdx, maxIdx, V.slots.size(), regs[0x4801] & 0xFFFFF000u, el.size(), isrc ? 1 : 0); }
+    // (los del HUD tienen la prueba de profundidad puesta: se reconocen por ser cuadrados sueltos: 4 vertices, hasta 12 indices)
+    if (!on || maxIdx < minIdx || maxIdx - minIdx > 31 || V.slots.empty() || (isrc ? isrc->n : el.size()) > 48) return;   // 29IH: hasta 8 cuadrados
+    struct Snap { uint32_t f = ~0u; uint64_t h = 0; std::vector<uint32_t> vb, cc, ci; uint64_t ih = 0; uint32_t a0 = 0, n0 = 0, decl = 0, gen = 0; bool sh = false; std::string cps; };   // 29IG: a0..sh = de donde se leyo; 29IH: cps = copias encima
+    struct Hist { Snap s[3]; };
+    static std::unordered_map<uint64_t, Hist> hist; static std::unordered_map<uint64_t, uint32_t> ord; static uint32_t of = ~0u, lclean = 0, lsum = 0;
+    static long nLog = 0, nPat = 0, nDraw = 0;
+    if (of != g_frameNo) { of = g_frameNo; ord.clear(); }
+    const uint32_t tb = regs[0x4801] & 0xFFFFF000u, ph = HashV(ps);
+    const uint64_t base = ((uint64_t)tb << 32) ^ ((uint64_t)V.hash * 0x9E3779B97F4A7C15ull) ^ ph;
+    const uint64_t key = base + (uint64_t)(ord[base]++) * 0x100000001B3ull;
+    Snap cur; cur.f = g_frameNo;
+    static std::vector<uint8_t> tmp;
+    for (const VSlot& sl : V.slots)
+    {
+        const uint32_t fc0 = regs[0x4800 + 2 * sl.k];
+        const int64_t lo = (int64_t)minIdx * sl.stride + sl.lo, hi = (int64_t)maxIdx * sl.stride + sl.hi;
+        if (hi <= lo || hi - lo > 256) return;
+        const uint32_t a = Phys(fc0 & ~3u) + (uint32_t)lo * 4, n = (uint32_t)(hi - lo);
+        if (cur.vb.empty())
+        {   cur.a0 = a; cur.n0 = n; cur.decl = (regs[0x4801 + 2 * sl.k] >> 2) & 0xFFFFFF; cur.gen = LockGenOf(a, n * 4); cur.sh = GpuShadowOverlaps(a, n * 4);
+#ifndef __SWITCH__
+            if (cur.sh)
+            {   // 29IH: las copias de bloqueo que tapan esta zona (orden de creacion): valla, donde mira y su valor, y las primeras palabras
+                std::lock_guard<std::mutex> lk(g_shMu); char b[160];
+                for (size_t i = 0; i < g_sh.size(); i++)
+                {   const LockShadow& c = g_sh[i]; if (!(c.a < a + n * 4 && a < c.a + c.n)) continue;
+                    const uint32_t dn = !c.donePtr ? g_dec640.load() : GuestIsCommitted(c.donePtr) ? __builtin_bswap32(*(const uint32_t*)(g_base + c.donePtr)) : 0;
+                    uint32_t w10 = 0; if (a + 40 + 4 <= c.a + c.n && a + 40 >= c.a) std::memcpy(&w10, c.data.data() + (a + 40 - c.a), 4);
+                    std::snprintf(b, sizeof b, " [#%zu %08X+%u valla %u hecho %u p10 %08X]", i, c.a, c.n, c.fence, dn, __builtin_bswap32(w10)); cur.cps += b; }
+            }
+#endif
+        }
+        const uint8_t* q = GpuSrc(a, n * 4, tmp); if (!q) return;
+        const size_t o = cur.vb.size(); cur.vb.resize(o + n); std::memcpy(&cur.vb[o], q, (size_t)n * 4);
+    }
+    auto addC = [&](uint32_t reg, const float* v) { for (int i = 0; i < 4; i++) { uint32_t w; std::memcpy(&w, v + i, 4); cur.cc.push_back(w); cur.ci.push_back(reg); } };
+    if (V.cAll) for (uint32_t r = 0; r < 64; r++) addC(r, d.c + 4 * r);
+    else for (const auto& r : V.cRanges) for (int k = r.first; k < r.second; k++) addC((uint32_t)k, d.c + 4 * k);
+    addC(9000, d.p0); addC(9001, d.p1);
+    {   uint64_t h = 1469598103934665603ull;
+        if (isrc) { h = (h ^ isrc->buf) * 1099511628211ull; h = (h ^ isrc->off) * 1099511628211ull; h = (h ^ isrc->n) * 1099511628211ull; }
+        else for (uint32_t x : el) h = (h ^ x) * 1099511628211ull;
+        cur.ih = h; }
+    {   uint64_t h = cur.ih ^ minIdx ^ ((uint64_t)maxIdx << 20);
+        for (uint32_t x : cur.vb) h = (h ^ x) * 1099511628211ull;
+        for (uint32_t x : cur.cc) h = (h ^ x) * 1099511628211ull;
+        cur.h = h; }
+    Hist& H = hist[key];
+    if (H.s[0].f == g_frameNo) return;
+    H.s[2] = std::move(H.s[1]); H.s[1] = std::move(H.s[0]); H.s[0] = std::move(cur);
+    nDraw++;
+    const Snap &A = H.s[2], &B = H.s[1], &C = H.s[0];
+    // 29IH: A, B, A exacto no pilla los que cambian poco a poco (barras de salud/fatiga al correr: en el video del usuario una barra
+    // salio de lado a lado un fotograma y no salto). Ahora tambien: B lejos de A y de C mientras A y C estan cerca. Distancia por
+    // palabra: si las dos son flotantes normales (o cero), la diferencia; si no (enteros pequenos, NaN...), cualquier cambio cuenta 1e6.
+    // Solo cuentan las palabras que en A y en C son "posiciones normales" (cero o flotante normal de modulo < 1e5): los colores
+    // empaquetados (4 bytes leidos como flotante = numeros enormes) y demas se ignoran (en el PC cada fundido saltaba).
+    auto posLike = [](uint32_t w) { const uint32_t e = (w >> 23) & 0xFF; if ((w & 0x7FFFFFFFu) == 0) return true; if (e == 0 || e == 0xFF) return false; float f; std::memcpy(&f, &w, 4); return std::fabs(f) < 1e5f; };
+    auto dist = [&](const Snap& X, const Snap& Y) -> double
+    {
+        if (X.vb.size() != Y.vb.size() || X.cc.size() != Y.cc.size() || X.vb.size() != A.vb.size() || X.cc.size() != A.cc.size() || C.vb.size() != A.vb.size() || C.cc.size() != A.cc.size()) return -1;
+        double m = 0;
+        auto one = [&](uint32_t x, uint32_t y, uint32_t ra, uint32_t rc)
+        {
+            if (x == y || !posLike(ra) || !posLike(rc)) return;
+            if (!posLike(x) || !posLike(y)) { m = std::max(m, 1e6); return; }
+            float fx, fy; std::memcpy(&fx, &x, 4); std::memcpy(&fy, &y, 4);
+            m = std::max(m, (double)std::fabs(fx - fy));
+        };
+        for (size_t i = 0; i < X.vb.size(); i++) one(__builtin_bswap32(X.vb[i]), __builtin_bswap32(Y.vb[i]), __builtin_bswap32(A.vb[i]), __builtin_bswap32(C.vb[i]));   // (vertices: memoria del juego)
+        // (las constantes no: en el PC los objetos 3D pequenos cambian de orden entre fotogramas y saltaban; los fallos del HUD vistos
+        //  estaban en los vertices. Los cambios A, B, A exactos de constantes se siguen avisando)
+        return m;
+    };
+    const bool seq = A.f != ~0u && B.f == A.f + 1 && C.f == B.f + 1 && B.h != A.h;
+    bool spike = false; double dAB = 0, dAC = 0, dCB = 0;
+    if (seq && C.h != A.h && A.ih == B.ih && B.ih == C.ih)
+    {   dAB = dist(A, B); dAC = dist(A, C); dCB = dist(C, B);
+        spike = dAB >= 0 && dCB >= 0 && dAC >= 0 && dAB > 8 * dAC + 16 && dCB > 8 * dAC + 16; }
+    if (seq && (C.h == A.h || spike))
+    {
+        if (spike && nLog < 60) std::fprintf(stderr, "[hudgeo] (salto: B se aleja %.4g de A y %.4g de C; A y C distan %.4g)\n", dAB, dCB, dAC);
+        nPat++;
+        if (nLog++ < 60)
+        {
+            auto fl = [](uint32_t w, bool be) { uint32_t x = be ? __builtin_bswap32(w) : w; float f; std::memcpy(&f, &x, 4); return f; };
+            std::string vd, cd;
+            if (A.vb.size() != B.vb.size()) vd = "tamano distinto";
+            else { int nd = 0; for (size_t i = 0; i < A.vb.size(); i++) if (A.vb[i] != B.vb[i]) { if (nd++ < 6) { char b[96]; std::snprintf(b, sizeof b, " [%zu] %g->%g", i, fl(A.vb[i], true), fl(B.vb[i], true)); vd += b; } } if (!nd) vd = "iguales"; else vd = std::to_string(nd) + " distintos:" + vd; }
+            if (A.cc.size() != B.cc.size()) cd = "tamano distinto";
+            else { int nd = 0; for (size_t i = 0; i < A.cc.size(); i++) if (A.cc[i] != B.cc[i]) { if (nd++ < 8) { char b[96]; std::snprintf(b, sizeof b, " c%u.%c %g->%g", A.ci[i], "xyzw"[i & 3], fl(A.cc[i], false), fl(B.cc[i], false)); cd += b; } } if (!nd) cd = "iguales"; else cd = std::to_string(nd) + " distintas:" + cd; }
+            std::fprintf(stderr, "[hudgeo] UN FOTOGRAMA DISTINTO (fotograma %u): textura %08X %ux%u vs %08X ps %08X orden %u | vertices: %s | constantes: %s | indices %s\n",
+                         B.f, tb, (regs[0x4802] & 0x1FFF) + 1, ((regs[0x4802] >> 13) & 0x1FFF) + 1, V.hash, ph, (unsigned)(ord[base] - 1), vd.c_str(), cd.c_str(), A.ih == B.ih ? "iguales" : "DISTINTOS");
+            // 29IG: de donde salieron: direccion, tamano declarado del bufer, generacion de bloqueos de sus paginas (sube si el juego
+            // bloqueo esa memoria o se retiro una copia) y si habia una copia de bloqueo vigente encima; y todos los datos
+            std::fprintf(stderr, "[hudgeo]   bufer: A %08X+%u (declarado %u) bloqueos %u copia %d | B %08X+%u (declarado %u) bloqueos %u copia %d | C %08X bloqueos %u copia %d | copias vigentes %zu, avisos de fin de fotograma %u\n",
+                         A.a0, A.n0, A.decl, A.gen, (int)A.sh, B.a0, B.n0, B.decl, B.gen, (int)B.sh, C.a0, C.gen, (int)C.sh, g_sh.size(), g_dec640.load());
+            std::fprintf(stderr, "[hudgeo]   copias A:%s\n[hudgeo]   copias B:%s\n[hudgeo]   copias C:%s\n", A.cps.c_str(), B.cps.c_str(), C.cps.c_str());
+            for (int w = 0; w < 2; w++)
+            {
+                const Snap& X = w ? B : A; std::string line; char b[16];
+                for (size_t i = 0; i < X.vb.size() && i < 40; i++) { std::snprintf(b, sizeof b, " %08X", __builtin_bswap32(X.vb[i])); line += b; }
+                std::fprintf(stderr, "[hudgeo]   %s:%s\n", w ? "B" : "A", line.c_str());
+            }
+        }
+    }
+    if (g_frameNo - lsum >= 1800) { lsum = g_frameNo; std::fprintf(stderr, "[hudgeo] %ld dibujos del HUD vigilados, %ld cambios de un solo fotograma, %zu claves\n", nDraw, nPat, hist.size()); }
+    if (g_frameNo - lclean >= 600) { lclean = g_frameNo; for (auto it = hist.begin(); it != hist.end();) { if (g_frameNo - it->second.s[0].f > 300) it = hist.erase(it); else ++it; } }
+}
+
 bool DrawVS(const uint32_t* regs, const std::vector<uint32_t>& vs, const std::vector<uint32_t>& ps, const std::vector<uint32_t>& el,
             uint32_t minIdx, uint32_t maxIdx, bool clip, float halfOff = 0.0f)
 {
@@ -3515,6 +3745,7 @@ bool DrawVS(const uint32_t* regs, const std::vector<uint32_t>& vs, const std::ve
     auto lap = [&]() { auto n = std::chrono::steady_clock::now(); double dd = std::chrono::duration<double, std::milli>(n - t0).count(); t0 = n; return dd; };
     static VcbData d;
     if (!PrepVS(regs, V, minIdx, maxIdx, clip, d)) { if (!g_failWhy || std::strncmp(g_failWhy, "PrepVS", 6)) g_failWhy = "DrawVS#4"; return false; }
+    HudGeoCheck(regs, V, ps, el, isrc, minIdx, maxIdx, d);   // 29IF
     d.p1[2] = halfOff;   // desplazamiento de medio pixel (D3D9) en pixeles
     d.p1[3] = IsShadowTarget(regs) && g_shFbo ? (float)kShH : 720.0f;   // alto del destino (23AV)
     g_msGeom += lap();
