@@ -63,6 +63,7 @@ dkp=""
 [ -f "$DEVKITPRO/portlibs/switch/lib/libEGL.a" ] || dkp="$dkp switch-mesa"
 [ -f "$DEVKITPRO/portlibs/switch/lib/libSDL2.a" ] || dkp="$dkp switch-sdl2"
 [ -f "$DEVKITPRO/portlibs/switch/lib/libavcodec.a" ] || dkp="$dkp switch-ffmpeg"
+[ -x "$DEVKITPRO/tools/bin/uam" ] || dkp="$dkp uam"   # para dejar hechos en el PC los shaders de la cache de la SD
 if [ -n "$dkp" ]; then
   echo "     missing devkitPro or these packages:$dkp"
   if ! command -v dkp-pacman >/dev/null; then
@@ -137,6 +138,27 @@ if [ -n "$D" ] && [ ! -d "$SD/oblivion/disco1" ]; then
     mv "$SD/oblivion/disco1.parte" "$SD/oblivion/disco1"
   fi
 fi
+# Shaders: los de pixeles del disco, traducidos y compilados aqui igual que en la consola (mismos ficheros de la cache de la SD), para
+# que la primera partida no tenga que compilarlos. Los que ya haya en la carpeta no se tocan. Si algo falla, la consola los hace.
+precache() {
+  local pkg="" c
+  for c in "$D" "$SD/oblivion/disco1"; do
+    [ -n "$c" ] && [ -d "$c" ] || continue
+    pkg=$(find "$c" -maxdepth 3 -ipath '*/data/shaders/shaderpackage.sdp' -type f 2>/dev/null | head -1); [ -n "$pkg" ] && break
+  done
+  [ -n "$pkg" ] || { echo "     (shaders: data/Shaders/shaderpackage.sdp not found; the console will prepare them while you play)"; return 0; }
+  [ -x "$DEVKITPRO/tools/bin/uam" ] || { echo "     (shaders: uam is not installed; the console will prepare them while you play)"; return 0; }
+  local t0=$SECONDS g="$W/shaders_glsl" out="$SD/oblivion/cache/dksh"
+  clang++ -std=c++20 -O1 -o "$W/shader_cache" "$SRC/tools/shader_cache.cpp" >> "$LOG" 2>&1 || { echo "     (shaders: the tool did not build; see $LOG)"; return 0; }
+  rm -rf "$g"; mkdir -p "$g" "$out"
+  "$W/shader_cache" "$pkg" "$g" >> "$LOG" 2>&1 || { echo "     (shaders: could not read $pkg; see $LOG)"; return 0; }
+  ls "$g" | sed -n 's/\.frag$//p' | while read -r k; do [ -f "$out/$k.dksh" ] || echo "$k"; done > "$g/lista"
+  local n; n=$(wc -l < "$g/lista")
+  xargs -P"$JOBS" -I@ sh -c '"$1" -s frag -o "$3/@.dksh.parte" "$2/@.frag" >/dev/null 2>&1 && mv "$3/@.dksh.parte" "$3/@.dksh"; rm -f "$3/@.dksh.parte"' _ "$DEVKITPRO/tools/bin/uam" "$g" "$out" < "$g/lista" || true
+  local hechos=0 k; while read -r k; do [ -f "$out/$k.dksh" ] && hechos=$((hechos + 1)); done < "$g/lista"
+  echo "     shaders: $hechos of $n new ones prepared for the SD card ($(( SECONDS - t0 )) s; $(ls "$out" | grep -c '\.dksh$') in oblivion/cache/dksh)"
+}
+precache
 echo
 echo "Done. Copy the contents of this folder to the root of the SD card:"
 echo "   $SD"

@@ -104,6 +104,7 @@ wsl --install -d Ubuntu
 
 - About 15 minutes on a 12-thread laptop, 4 GB of free disk and Internet for the first run. Later runs only redo what changed.
 - If `data` and `Data2` are next to `default.xex`, it offers to copy them too. `--help` lists the options.
+- If it finds the game data, it also compiles the game's pixel shaders on the PC (about 420, a few seconds) into `oblivion/cache/dksh`, the same files the console would make, so the first game does not have to compile them. Vertex shaders depend on what is drawn and are still compiled on the console the first time they appear.
 - Your saves, `config.txt` and settings on the SD card are not overwritten when updating.
 - Tested on Ubuntu 26.04 under WSL with the tools already installed; automatic installation of the tools on a clean system is untested.
 
@@ -250,7 +251,7 @@ SD:/
 1. Necesitas Atmosphère y el menú homebrew.
 2. Ábrelo **manteniendo R al iniciar cualquier juego**, no desde el Álbum: allí el sistema da muy poca memoria.
 3. Entra en *NoXblivion*. En la ventana de configuración, **Y** guarda y **+** juega.
-4. La primera vez que aparece algo nuevo en pantalla se compilan sus shaders; puede haber parones que luego desaparecen.
+4. La primera vez que aparece algo nuevo en pantalla se compilan sus shaders (salvo los que ya dejó hechos el instalador); puede haber parones que luego desaparecen.
 
 ## Instalación (la forma fácil)
 
@@ -275,6 +276,7 @@ wsl --install -d Ubuntu
 
 - Unos 15 minutos en un portátil de 12 hilos, 4 GB libres e Internet la primera vez. Después solo rehace lo que cambie.
 - Si `data` y `Data2` están junto a `default.xex`, ofrece copiarlas también. `--help` muestra las opciones.
+- Si encuentra los datos del juego, compila también en el PC los shaders de píxeles del juego (unos 420, en pocos segundos) en `oblivion/cache/dksh`: los mismos ficheros que haría la consola, así la primera partida no tiene que compilarlos. Los de vértices dependen de lo que se dibuja y la consola los sigue compilando la primera vez que aparecen.
 - Al actualizar no se pisan tus partidas, `config.txt` ni tus ajustes de la SD.
 - Probado en Ubuntu 26.04 con WSL y los programas ya instalados; la instalación automática de los programas en un sistema limpio está sin probar.
 
