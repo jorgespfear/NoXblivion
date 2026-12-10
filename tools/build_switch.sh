@@ -84,7 +84,9 @@ echo "== 3/3  enlace y .nro (deko3d: lib${DEKO3D_LIB:-deko3d}; DEKO3D_LIB=deko3d
 $CXX -specs=$DEVKITPRO/libnx/switch.specs $ARCH -Wl,-Map,"$OUT/$NAME.map" -Wl,--wrap=svcSendSyncRequest,--wrap=svcArbitrateLock,--wrap=mutexLock,--wrap=svcWaitProcessWideKeyAtomic,--wrap=nvMapCreate,--wrap=nvMapClose,--wrap=nvAddressSpaceMap,--wrap=nvAddressSpaceUnmap,--wrap=nvGpuChannelKickoff,--wrap=nvGpuChannelGetErrorNotification,--wrap=nvGpuChannelGetErrorInfo -o "$OUT/$NAME.elf" "$OBJ"/*.o \
     $( [ -f "$OUT/libuam.a" ] && echo "$OUT/libuam.a" ) \
     -L$PORTLIBS/lib -L$DEVKITPRO/libnx/lib $FFLIBS -l${DEKO3D_LIB:-deko3d} -lSDL2 -lEGL -lglapi -ldrm_nouveau -lnx -lm $PGOL
-$DEVKITPRO/tools/bin/nacptool --create "NoXblivion" "Jorgespfear" "1.0.3" "$OUT/$NAME.nacp"
+# version que ensena el menu de homebrew: la de OBLIVION_VERSION en runtime/main.cpp (antes estaba fija en 1.0.3)
+NXVER=$(grep -m1 -o 'NoXblivion [0-9][0-9.+]*' "$HERE/runtime/main.cpp" | cut -d' ' -f2); NXVER=${NXVER:-0.0.0}
+$DEVKITPRO/tools/bin/nacptool --create "NoXblivion" "Jorgespfear" "$NXVER" "$OUT/$NAME.nacp"
 $DEVKITPRO/tools/bin/elf2nro "$OUT/$NAME.elf" "$OUT/$NAME.nro" --nacp="$OUT/$NAME.nacp" --icon="$HERE/switch/icono/icon.jpg"
 echo
 echo "Listo: $OUT/$NAME.nro ($(du -h "$OUT/$NAME.nro" | cut -f1))"
