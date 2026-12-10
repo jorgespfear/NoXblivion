@@ -381,12 +381,13 @@ extern "C" [[noreturn]] void __libnx_exit(int rc)
 // ---- 29IT: velocidad del procesador y de la grafica (ventana de ajustes: OBLIVION_CPU_MHZ, OBLIVION_GPU_MHZ; 0 = la del sistema) ----
 // Cada medio segundo (hilo principal): si el sistema cambio la velocidad (base/portatil, vuelta del menu HOME) se toma la nueva como
 // "la del sistema" y se vuelve a poner la elegida. El procesador nunca baja de la del sistema; la grafica elegida solo se pone en
-// portatil (exacta: 307, 384 o 460,8) y en la base se deja la del sistema (768 MHz). Sin el foco
+// portatil (exacta: 307, 384 o 460,8) y en la base se deja la del sistema (768 MHz). La memoria (29IW), solo en portatil y sin bajar
+// nunca de la del sistema. Sin el foco
 // (menu HOME) y al salir se devuelve la del sistema. Con 8.0.0 o mas se usa clkrst; antes, pcv.
 namespace
 {
 struct ClkMod { const char* name; PcvModuleId id; PcvModule old; u32 want, sys, set; bool open, failLogged; ClkrstSession s; };
-ClkMod g_clk[2] = {{"procesador", PcvModuleId_CpuBus, PcvModule_CpuBus}, {"grafica", PcvModuleId_GPU, PcvModule_GPU}};
+ClkMod g_clk[3] = {{"procesador", PcvModuleId_CpuBus, PcvModule_CpuBus}, {"grafica", PcvModuleId_GPU, PcvModule_GPU}, {"memoria", PcvModuleId_EMC, PcvModule_EMC}};
 bool g_clkInit, g_clkOn, g_clkNew; int g_clkLogs;
 u32 ClkGet(ClkMod& m) { u32 hz = 0; const Result rc = g_clkNew ? clkrstGetClockRate(&m.s, &hz) : pcvGetClockRate(m.old, &hz); return R_SUCCEEDED(rc) ? hz : 0; }
 Result ClkSet(ClkMod& m, u32 hz) { return g_clkNew ? clkrstSetClockRate(&m.s, hz) : pcvSetClockRate(m.old, hz); }
@@ -425,7 +426,9 @@ static void ClockTick()
         const int mc = ec ? std::atoi(ec) : 0, mg = eg ? std::atoi(eg) : 0;
         g_clk[0].want = mc > 0 ? (u32)mc * 1000000u : 0;
         g_clk[1].want = mg == 460 ? 460800000u : mg == 384 ? 384000000u : mg == 307 ? 307200000u : mg > 0 ? (u32)mg * 1000000u : 0;
-        if (!g_clk[0].want && !g_clk[1].want) { std::fprintf(stderr, "[relojes] procesador y grafica: los del sistema\n"); return; }
+        const char* em = std::getenv("OBLIVION_MEM_MHZ"); const int mm = em ? std::atoi(em) : 0;   // 29IW
+        g_clk[2].want = mm > 0 ? (u32)mm * 1000000u : 0;
+        if (!g_clk[0].want && !g_clk[1].want && !g_clk[2].want) { std::fprintf(stderr, "[relojes] procesador, grafica y memoria: los del sistema\n"); return; }
         g_clkNew = hosversionAtLeast(8, 0, 0);
         const Result rc = g_clkNew ? clkrstInitialize() : pcvInitialize();
         if (R_FAILED(rc)) { std::fprintf(stderr, "[relojes] no se puede usar %s (rc %X): velocidades del sistema\n", g_clkNew ? "clkrst" : "pcv", rc); return; }
@@ -441,15 +444,17 @@ static void ClockTick()
     }
     if (!g_clkOn) return;
     const bool focus = appletGetFocusState() == AppletFocusState_InFocus;
-    const bool handheld = appletGetOperationMode() == AppletOperationMode_Handheld;   // 29IV: la grafica elegida solo en portatil
+    const bool handheld = appletGetOperationMode() == AppletOperationMode_Handheld;   // 29IV: la grafica (y la memoria, 29IW) elegida solo en portatil
     for (ClkMod& m : g_clk)
     {
         if (!m.want) continue;
         const u32 cur = ClkGet(m); if (!cur) continue;
         if (cur != m.set) { if (m.set) ClkLog(m, "cambiada por el sistema", m.set, cur, 0); m.sys = cur; m.set = 0; }
-        const bool gpu = &m == &g_clk[1];
-        if (!focus || (gpu && !handheld)) { if (m.set) { const Result rc = ClkSet(m, m.sys); ClkLog(m, focus ? "devuelta (en la base)" : "devuelta (sin foco)", m.set, m.sys, rc); m.set = 0; } continue; }
-        const u32 target = gpu ? m.want : std::max(m.want, m.sys);   // 29IV: la grafica, la elegida (puede bajar de 384 a 307); el procesador nunca baja
+        const bool gpu = &m == &g_clk[1], hh = &m != &g_clk[0];   // grafica y memoria (29IW): solo en portatil
+        if (!focus || (hh && !handheld)) { if (m.set) { const Result rc = ClkSet(m, m.sys); ClkLog(m, focus ? "devuelta (en la base)" : "devuelta (sin foco)", m.set, m.sys, rc); m.set = 0; } continue; }
+        // 29IV: la grafica, la elegida (puede bajar de 384 a 307). El procesador y la memoria nunca bajan de la del sistema (29IX: la
+        // .131 tiene la memoria a 2016 MHz por un overclock y la 29IW la bajaba a 1600, y el sistema la volvia a subir)
+        const u32 target = gpu ? m.want : std::max(m.want, m.sys);
         if (target == cur || m.set) continue;
         const Result rc = ClkSet(m, target);
         if (R_SUCCEEDED(rc)) { m.set = ClkGet(m); ClkLog(m, "puesta", cur, m.set, rc); if (!m.set) m.set = target; }
