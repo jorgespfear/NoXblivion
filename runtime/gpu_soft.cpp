@@ -41,6 +41,7 @@ double GpuRingBusyMsPub();   // kernel_gpu.cpp (29IB)
 #ifdef __SWITCH__
 double DkBlockMs(int k);     // dk_core.cpp (29ID)
 #endif
+bool GpuShaderHashOf(const std::vector<uint32_t>* v, uint32_t* h);   // 29IR (kernel_gpu.cpp)
 #ifdef __SWITCH__
 void (*g_lowMemEvict)(size_t, uint32_t) = nullptr; namespace dkgl { bool Init(); void* GetProc(const char*); unsigned SwapBuffers(void*, void*); bool Precompile(unsigned, const std::string&); int PrecompileQueued(); void PrecompileReport(int, int); }   // dkgl.cpp (29DS; 29HZ precompilar)
 #ifdef __SWITCH__

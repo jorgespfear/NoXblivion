@@ -2,6 +2,7 @@
 // Los hilos del invitado son hilos del anfitrión, así que los bloqueos son mutex reales
 // identificados por la dirección de la estructura en memoria del invitado.
 #include "guest.h"
+#include "kobj.h"
 
 #include <atomic>
 #include <cstdio>
@@ -146,7 +147,7 @@ static void CsDiag(const char* what, uint32_t a, uint32_t lr)
 }
 GUEST_IMPORT(RtlEnterCriticalSection)
 {
-    if (__builtin_expect(!kCsSlow, 1)) { CsEnter(ctx.r3.u32, CsMe(ctx)); return; }
+    if (__builtin_expect(!kCsSlow, 1)) { WAIT_TAG(ctx.r3.u32); CsEnter(ctx.r3.u32, CsMe(ctx)); return; }
     CsDiag("entra", ctx.r3.u32, (uint32_t)ctx.lr);
     // diagnostico: OBLIVION_HEAPLOCKDIAG=1 cuenta, por cerrojo e hilo, las entradas desde el asignador del juego (lr 828E7390)
     const bool hd = kHeapLockDiag;

@@ -362,6 +362,7 @@ void SwitchInit()
 // lo pendiente del registro y se termina el proceso entero de una vez.
 [[noreturn]] void SwitchExitNow(const char* why)
 {
+    { void ClockRestore(); ClockRestore(); }   // 29IT: devolver la velocidad del sistema
     std::fprintf(stderr, "[salida] %s: fin del proceso\n", why);
     std::fflush(stderr); std::fflush(stdout);
     LogFlush(false);
@@ -377,9 +378,88 @@ extern "C" [[noreturn]] void __libnx_exit(int rc)
     char why[64]; std::snprintf(why, sizeof why, "salida con codigo %d (exit/_exit)", rc);
     SwitchExitNow(why);
 }
+// ---- 29IT: velocidad del procesador y de la grafica (ventana de ajustes: OBLIVION_CPU_MHZ, OBLIVION_GPU_MHZ; 0 = la del sistema) ----
+// Cada medio segundo (hilo principal): si el sistema cambio la velocidad (base/portatil, vuelta del menu HOME) se toma la nueva como
+// "la del sistema" y se vuelve a poner la elegida. El procesador nunca baja de la del sistema; la grafica elegida solo se pone en
+// portatil (exacta: 307, 384 o 460,8) y en la base se deja la del sistema (768 MHz). Sin el foco
+// (menu HOME) y al salir se devuelve la del sistema. Con 8.0.0 o mas se usa clkrst; antes, pcv.
+namespace
+{
+struct ClkMod { const char* name; PcvModuleId id; PcvModule old; u32 want, sys, set; bool open, failLogged; ClkrstSession s; };
+ClkMod g_clk[2] = {{"procesador", PcvModuleId_CpuBus, PcvModule_CpuBus}, {"grafica", PcvModuleId_GPU, PcvModule_GPU}};
+bool g_clkInit, g_clkOn, g_clkNew; int g_clkLogs;
+u32 ClkGet(ClkMod& m) { u32 hz = 0; const Result rc = g_clkNew ? clkrstGetClockRate(&m.s, &hz) : pcvGetClockRate(m.old, &hz); return R_SUCCEEDED(rc) ? hz : 0; }
+Result ClkSet(ClkMod& m, u32 hz) { return g_clkNew ? clkrstSetClockRate(&m.s, hz) : pcvSetClockRate(m.old, hz); }
+u32 ClkNearest(ClkMod& m, u32 want)
+{   // la velocidad de la tabla de la consola mas cercana a la pedida (y la tabla al registro)
+    if (!g_clkNew) return want;
+    u32 r[64]; PcvClockRatesListType t; s32 n = 0;
+    if (R_FAILED(clkrstGetPossibleClockRates(&m.s, r, 64, &t, &n)) || n <= 0 || t != PcvClockRatesListType_Discrete) return want;
+    char l[512]; int k = std::snprintf(l, sizeof l, "[relojes] velocidades posibles de la %s (MHz):", m.name);
+    u32 best = r[0];
+    for (s32 i = 0; i < n && i < 64; i++)
+    {
+        if (k < (int)sizeof l) k += std::snprintf(l + k, sizeof l - k, " %.1f", r[i] / 1e6);
+        if ((r[i] > want ? r[i] - want : want - r[i]) < (best > want ? best - want : want - best)) best = r[i];
+    }
+    std::fprintf(stderr, "%s\n", l);
+    return best;
+}
+void ClkLog(ClkMod& m, const char* what, u32 a, u32 b, Result rc)
+{
+    if (g_clkLogs++ < 40) std::fprintf(stderr, "[relojes] %s %s: %.1f -> %.1f MHz (rc %X)\n", m.name, what, a / 1e6, b / 1e6, rc);
+}
+}  // namespace
+void ClockRestore()
+{
+    if (!g_clkOn) return;
+    for (ClkMod& m : g_clk) if (m.set && m.sys) { const Result rc = ClkSet(m, m.sys); ClkLog(m, "devuelta (salida)", m.set, m.sys, rc); m.set = 0; }
+}
+static void ClockTick()
+{
+    static u32 n; if (n++ % 30) return;
+    if (!g_clkInit)
+    {
+        g_clkInit = true;
+        const char* ec = std::getenv("OBLIVION_CPU_MHZ"); const char* eg = std::getenv("OBLIVION_GPU_MHZ");
+        const int mc = ec ? std::atoi(ec) : 0, mg = eg ? std::atoi(eg) : 0;
+        g_clk[0].want = mc > 0 ? (u32)mc * 1000000u : 0;
+        g_clk[1].want = mg == 460 ? 460800000u : mg == 384 ? 384000000u : mg == 307 ? 307200000u : mg > 0 ? (u32)mg * 1000000u : 0;
+        if (!g_clk[0].want && !g_clk[1].want) { std::fprintf(stderr, "[relojes] procesador y grafica: los del sistema\n"); return; }
+        g_clkNew = hosversionAtLeast(8, 0, 0);
+        const Result rc = g_clkNew ? clkrstInitialize() : pcvInitialize();
+        if (R_FAILED(rc)) { std::fprintf(stderr, "[relojes] no se puede usar %s (rc %X): velocidades del sistema\n", g_clkNew ? "clkrst" : "pcv", rc); return; }
+        bool any = false;
+        for (ClkMod& m : g_clk)
+        {
+            if (!m.want) continue;
+            if (g_clkNew) { const Result r2 = clkrstOpenSession(&m.s, m.id, 3); if (R_FAILED(r2)) { std::fprintf(stderr, "[relojes] %s: clkrstOpenSession rc %X\n", m.name, r2); m.want = 0; continue; } }
+            m.open = true; m.want = ClkNearest(m, m.want); any = true;
+            std::fprintf(stderr, "[relojes] %s: pedida %.1f MHz (ahora %.1f)\n", m.name, m.want / 1e6, ClkGet(m) / 1e6);
+        }
+        g_clkOn = any;
+    }
+    if (!g_clkOn) return;
+    const bool focus = appletGetFocusState() == AppletFocusState_InFocus;
+    const bool handheld = appletGetOperationMode() == AppletOperationMode_Handheld;   // 29IV: la grafica elegida solo en portatil
+    for (ClkMod& m : g_clk)
+    {
+        if (!m.want) continue;
+        const u32 cur = ClkGet(m); if (!cur) continue;
+        if (cur != m.set) { if (m.set) ClkLog(m, "cambiada por el sistema", m.set, cur, 0); m.sys = cur; m.set = 0; }
+        const bool gpu = &m == &g_clk[1];
+        if (!focus || (gpu && !handheld)) { if (m.set) { const Result rc = ClkSet(m, m.sys); ClkLog(m, focus ? "devuelta (en la base)" : "devuelta (sin foco)", m.set, m.sys, rc); m.set = 0; } continue; }
+        const u32 target = gpu ? m.want : std::max(m.want, m.sys);   // 29IV: la grafica, la elegida (puede bajar de 384 a 307); el procesador nunca baja
+        if (target == cur || m.set) continue;
+        const Result rc = ClkSet(m, target);
+        if (R_SUCCEEDED(rc)) { m.set = ClkGet(m); ClkLog(m, "puesta", cur, m.set, rc); if (!m.set) m.set = target; }
+        else if (!m.failLogged) { m.failLogged = true; ClkLog(m, "NO se puede poner", cur, target, rc); }
+    }
+}
 bool SwitchMainLoop()
 {
     svcSleepThread(16000000ull);
+    ClockTick();   // 29IT
     return appletMainLoop();
 }
 
@@ -658,13 +738,14 @@ bool SwHeapLow()
 // (--wrap en build_switch.sh) a estas funciones, que en el hilo del juego apuntan la direccion de retorno (funcion de libnx o del
 // runtime) y el LR del invitado (que funcion del juego llamo al sistema), con el tiempo. El informe [cpu] los resume cada 10 s.
 thread_local bool t_swGameThread = false;
+extern thread_local uint64_t t_waitTag; extern thread_local uint32_t t_waitObj;   // 29IN/29IO (kobj.h)
 namespace
 {
 struct SysSite { u64 ra; u32 glr; u8 kind; u32 n; u64 ticks; };
 SysSite g_sys[256]; std::atomic<u32> g_sysLost{0};
 inline void SysNote(u8 kind, u64 ra, u64 dt, u32 owner = 0)
 {
-    const u32 glr = kind == 1 ? owner : g_threadCtx ? (u32)g_threadCtx->lr : 0;   // 29HF: en cerrojos, el hilo que lo tenia (el LR del juego no vale)
+    const u32 glr = kind == 1 || kind == 2 ? owner : g_threadCtx ? (u32)g_threadCtx->lr : 0;   // 29IO: en esperas, el objeto esperado   // 29HF: en cerrojos, el hilo que lo tenia (el LR del juego no vale)
     u32 i = (u32)(((ra >> 2) ^ glr ^ kind) * 2654435761u) & 255;
     for (int k = 0; k < 256; k++, i = (i + 1) & 255)
     {
@@ -715,7 +796,7 @@ extern "C" Result __wrap_svcWaitProcessWideKeyAtomic(u32* a, u32* b, u32 tag, s6
 {
     if (!t_swGameThread) return __real_svcWaitProcessWideKeyAtomic(a, b, tag, ns);
     const u64 t0 = armGetSystemTick(); Result r = __real_svcWaitProcessWideKeyAtomic(a, b, tag, ns);
-    SysNote(2, (u64)__builtin_return_address(0), armGetSystemTick() - t0); return r;
+    SysNote(2, t_waitTag ? t_waitTag : (u64)__builtin_return_address(0), armGetSystemTick() - t0, t_waitObj); return r;   // 29IN/29IO: quien del juego espera y a que
 }
 // resumen (y vacia la tabla): las 12 entradas con mas tiempo
 const char* SwThreadName(u32 h);
@@ -732,6 +813,7 @@ static void SysReport()
     for (int i = 0; i < 12 && cp[i].n && n < (int)sizeof line - 80; i++)
     {
         if (cp[i].kind == 1) n += std::snprintf(line + n, sizeof line - n, " cerr %lx de=%s n=%u %.1fms;", cp[i].ra >= img && cp[i].ra - img < 0x8000000u ? cp[i].ra - img : cp[i].ra, SwThreadName(cp[i].glr), cp[i].n, cp[i].ticks / 19200.0);
+        else if (cp[i].kind == 2) n += std::snprintf(line + n, sizeof line - n, " esp ra=%lx obj=%08X n=%u %.1fms;", cp[i].ra >= img && cp[i].ra - img < 0x8000000u ? cp[i].ra - img : cp[i].ra, cp[i].glr, cp[i].n, cp[i].ticks / 19200.0);
         else n += std::snprintf(line + n, sizeof line - n, " %s ra=%lx n=%u %.1fms;", kn[cp[i].kind], cp[i].ra >= img && cp[i].ra - img < 0x8000000u ? cp[i].ra - img : cp[i].ra, cp[i].n, cp[i].ticks / 19200.0);
     }
     std::fprintf(stderr, "%s\n", line);
@@ -810,6 +892,17 @@ void SwitchPinThread(int role, const char* name)
 }
 bool NucleosFijosPub() { return NucleosFijos(); }
 void SwitchIoTotals(uint64_t out[3]) { out[0] = g_ioN[0] + g_ioN[1]; out[1] = g_ioBytes[0] + g_ioBytes[1]; out[2] = g_ioUs[0] + g_ioUs[1]; }   // 29IA
+void SwitchWorkerCores()   // 29IP (kernel_obj.cpp)
+{
+    // 29IQ: apagado de serie. En la consola la prioridad 60 no se puede poner (rc E001: 59 es la mas baja permitida), asi que en el
+    // nucleo 0 compartian turnos de 10 ms con el hilo del juego; en la .131 no se vio ganancia (22,7 frente a 22,6 fps con ~1100
+    // dibujos). OBLIVION_AYUDANTES=1 lo enciende.
+    static const bool on = [] { const char* e = std::getenv("OBLIVION_AYUDANTES"); return e && std::atoi(e) == 1; }();
+    if (!on || !NucleosFijos()) return;
+    Result r1 = svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, 0x5), r2 = svcSetThreadPriority(CUR_THREAD_HANDLE, 60);
+    static std::atomic<int> nl{0};
+    if (nl++ < 3) std::fprintf(stderr, "[nucleos] hilo de trabajo del juego: nucleos 0 y 2, prioridad 60 (rc %X %X)\n", (unsigned)r1, (unsigned)r2);
+}
 void SwitchPinOnly(int core) { if (NucleosFijos()) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core); }   // 29HS: el hilo ayudante de copias, solo en su nucleo
 // 29HF: nombre del hilo (de los apuntados para el informe [cpu]) con ese handle; el SysNote de cerrojos agrupa por (cerrojo, dueno)
 const char* SwThreadName(u32 h)

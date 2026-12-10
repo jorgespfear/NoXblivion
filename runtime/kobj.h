@@ -45,6 +45,14 @@ struct KObj
 
 extern std::mutex g_kobjMutex;
 extern std::condition_variable g_kobjCv;
+// 29IN/29IO (medida): quien espera en el hilo del juego: direccion de vuelta (en el anfitrion) de la llamada a la funcion del nucleo,
+// es decir, dentro de la funcion traducida del juego que espera (addr2line sobre el .elf), y el objeto esperado. El informe [sys] de
+// la Switch lo usa en vez de la vuelta de libnx (siempre condvarWaitTimeout). (El lr del invitado no vale: en la compilacion
+// optimizada no se actualiza en cada llamada.)
+extern thread_local uint64_t t_waitTag; extern thread_local uint32_t t_waitObj;
+struct WaitTagScope { WaitTagScope(uint64_t t, uint32_t o) { t_waitTag = t; t_waitObj = o; } ~WaitTagScope() { t_waitTag = 0; t_waitObj = 0; } };
+extern thread_local uint64_t t_waitOuter;   // 29IP: llamador de WaitForSingleObject del juego (debug_hooks.cpp)
+#define WAIT_TAG(obj) WaitTagScope wt_(t_waitOuter ? t_waitOuter : (uint64_t)__builtin_return_address(0), (obj))
 // 29FP: con g_kobjMutex tomado, despierta solo a los hilos que esperan ESTE objeto (antes notify_all despertaba a todos)
 void KObjWake(KObj& o);
 // 29HF: g_kobjMutex tomado; los avisos de KObjWake se dan al soltarlo (antes se despertaba al otro hilo con el cerrojo aun tomado y

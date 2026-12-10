@@ -16,6 +16,7 @@
 
 std::mutex g_kobjMutex;
 std::condition_variable g_kobjCv;
+thread_local uint64_t t_waitTag = 0; thread_local uint32_t t_waitObj = 0;
 
 static std::unordered_map<uint32_t, std::shared_ptr<KObj>> g_handles;
 static std::unordered_map<uint32_t, std::shared_ptr<KObj>> g_guestObjs;
@@ -238,7 +239,7 @@ GUEST_IMPORT(KeWaitForSingleObject)
     TRACE_IMPORT("KeWaitForSingleObject");
     std::vector<std::shared_ptr<KObj>> v{ GuestObjectAt(ctx.r3.u32) };
     uint32_t objAddr = ctx.r3.u32, timeoutPtr = ctx.r7.u32;
-    ctx.r3.u64 = WaitFor(v, false, timeoutPtr);
+    { WAIT_TAG(objAddr); ctx.r3.u64 = WaitFor(v, false, timeoutPtr); }
     static std::atomic<uint64_t> nw{0};
     uint64_t k = ++nw;
     if (k == 3000 || k == 300000)
@@ -257,6 +258,7 @@ GUEST_IMPORT(NtWaitForSingleObjectEx)
     auto o = HandleGet(ctx.r3.u32);
     if (!o) { ctx.r3.u64 = STATUS_INVALID_PARAMETER; return; }
     std::vector<std::shared_ptr<KObj>> v{ o };
+    WAIT_TAG(ctx.r3.u32);
     ctx.r3.u64 = WaitFor(v, false, ctx.r6.u32);
 }
 
@@ -272,6 +274,7 @@ GUEST_IMPORT(NtWaitForMultipleObjectsEx)
         if (!o) { ctx.r3.u64 = STATUS_INVALID_PARAMETER; return; }
         v.push_back(o);
     }
+    WAIT_TAG(count == 0 ? 0u : GLoad32(handles));
     ctx.r3.u64 = WaitFor(v, ctx.r5.u32 == 0, ctx.r8.u32);
 }
 
@@ -467,6 +470,16 @@ static void* GuestThreadMain(void* p)
         // 29DD: prioridad 59: el nucleo de Horizon solo reparte turnos (cada 10 ms) entre hilos de prioridad 59; con la de serie (44)
         // un hilo del juego que espera dando vueltas no deja correr a los demas de su nucleo y todo se queda parado.
         svcSetThreadPriority(CUR_THREAD_HANDLE, 59);
+        // 29IP: los 3 hilos de trabajo del juego (8268EBA8, Havok/tareas) hacen trabajos que el hilo del juego reparte y luego espera
+        // (sub_8268E828: medido en el PC con OBLIVION_ESPERAS=1; en la .131, 0,3-0,65 s de cada 10). Estaban en los nucleos 1 (hilo de
+        // la GPU al 80-95 %) y 2, asi que corrian casi de uno en uno, y el nucleo 0 se quedaba parado mientras el juego esperaba.
+        // Ahora pueden ir a los nucleos 0 y 2 con prioridad 60 (menos que el resto, 59): en el 0 solo corren cuando el hilo del juego
+        // duerme (y este les quita el nucleo en cuanto despierta). 29IQ: la prioridad 60 no se puede (rc E001) y no dio mas fps:
+        // desactivado de serie; OBLIVION_AYUDANTES=1 lo prueba.
+        {
+            void SwitchWorkerCores(); 
+            if (static_cast<GuestThreadStart*>(p)->entry == 0x8268EBA8u) SwitchWorkerCores();
+        }
     }
 #endif
     std::unique_ptr<GuestThreadStart> s(static_cast<GuestThreadStart*>(p));

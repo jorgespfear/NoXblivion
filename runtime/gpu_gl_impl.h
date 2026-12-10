@@ -6,6 +6,13 @@
 namespace glr
 {
 inline uint32_t HashV(const std::vector<uint32_t>& v) { uint32_t h = 2166136261u; for (uint32_t x : v) h = (h ^ x) * 16777619u; return h; }
+// (GpuShaderHashOf: kernel_gpu.cpp, declarada en gpu_soft.cpp fuera de los espacios de nombres)
+// 29IR: la misma huella, sin recorrer el shader si es uno de los cargados (la guarda IM_LOAD). OBLIVION_HUELLASH=0 la recalcula.
+inline uint32_t HashSh(const std::vector<uint32_t>& v)
+{
+    static const bool on = [] { const char* e = std::getenv("OBLIVION_HUELLASH"); return !(e && std::atoi(e) == 0); }();
+    uint32_t h; if (on && GpuShaderHashOf(&v, &h)) return h; return HashV(v);
+}
 #define X(ret, name, args) ret (*name) args = nullptr;
 GLFN_LIST(X)
 void (*glBufferStorage_)(GLenum, GLsizeiptr, const void*, GLbitfield) = nullptr;   // 23BJ: opcional (ARB_buffer_storage)
@@ -54,6 +61,7 @@ GLuint g_ibo = 0;
 std::string g_renderer;
 double g_tbDxt = 0, g_tbChk = 0, g_tbTexel = 0, g_tbUp = 0; long g_tbNew = 0, g_tbNewDxt = 0; uint64_t g_tbBytes = 0;   // 29IB: desglose del coste de las texturas nuevas
 long g_nDrawGL = 0; double g_msGL = 0, g_msVert = 0, g_msTex = 0, g_msRead = 0, g_msResolve = 0, g_msGeom = 0, g_msState = 0, g_msSubmit = 0, g_msFlush = 0; long g_nTris = 0; double g_sProg = 0, g_sUbo = 0, g_sTex = 0, g_sOut = 0;
+static double g_sFind = 0, g_sSwz = 0; static long g_nMapHit = 0, g_nUnitHit = 0, g_nTexUsed = 0, g_nHudLook = 0;   // 29IR (medida): buscar textura, modos/uniform; usadas; busquedas del HUD   // (los dos ultimos: detectores 29GI)
 double g_pvT[6] = {}; long g_pvCB = 0;   // 29IL (medida): constantes, zona, anillo, HudGeoCheck, resto; bytes de constantes
 long g_vbaDraw = 0, g_vbaOk = 0, g_vbaNo[8] = {}, g_vbaTbo = 0, g_vbPSamp = 0, g_vbPBad = 0;   // 29IL (medida): dibujos, a la zona, rechazos (rango, pequeno, memoria, cambiante, copia encima, llena, otros), cambios de textura de vertices
 bool g_dirty = false;   // hay dibujos en la GPU que aun no se han leido
@@ -1557,7 +1565,7 @@ bool CreateContext()
     return true;
 }
 
-struct Prog { GLuint id = 0; GLint locSwz = -1, locN = -1; bool bad = false; bool swzSet = false; GLint lastSwz[16] = {};
+struct Prog { GLuint id = 0; GLint locSwz = -1, locN = -1; bool bad = false; bool swzSet = false; GLint lastSwz[16] = {}; uint32_t usedTex = 0; bool usedSet = false;   /* 29IR: texturas que lee (UsedTex, una vez) */
               bool cAll = true; std::vector<std::pair<int, int>> cRanges; uint64_t cMask[4] = {~0ull, ~0ull, ~0ull, ~0ull}; };   // 29CS: constantes de pixeles usadas
 std::map<uint64_t, Prog> g_progs;
 GLuint g_vsObj = 0;
@@ -1664,7 +1672,7 @@ void PreFeedTick()
 
 VsObj& GetVS(const std::vector<uint32_t>& vs)
 {
-    uint64_t key = ((uint64_t)HashV(vs) << 32) | (uint32_t)vs.size();
+    uint64_t key = ((uint64_t)HashSh(vs) << 32) | (uint32_t)vs.size();
     auto it = g_vsObjs.find(key);
     if (it != g_vsObjs.end()) return it->second;
     VsObj& V = g_vsObjs[key];
@@ -1717,7 +1725,7 @@ VsObj& GetVS(const std::vector<uint32_t>& vs)
 
 Prog& GetProg(const std::vector<uint32_t>& ps, VsObj* V = nullptr, bool noAT = false)
 {
-    uint64_t key = ((uint64_t)HashV(ps) << 32) | (uint32_t)ps.size();
+    uint64_t key = ((uint64_t)HashSh(ps) << 32) | (uint32_t)ps.size();
     if (V) key ^= V->key * 0x9E3779B97F4A7C15ull + 0x5851F42D4C957F2Dull;
     if (noAT) key ^= 0xA17E57D15CA2D000ull;   // 29EX: variante sin discard
     auto it = g_progs.find(key);
@@ -1977,6 +1985,10 @@ void FrameStart()
         std::fprintf(stderr, "[gl] ultimos 120 fotogramas, por fotograma: vertices %.1f ms, geometria->bufer %.1f ms, estado/texturas %.1f ms, envio (glDraw) %.1f ms, textura %.1f ms, volcado del frontbuffer %.1f ms, resolves %.1f ms; %ld dibujos, %ld triangulos; %zu texturas (%zu MB); estado desglosado: programa %.1f, constantes %.1f, texturas %.1f (comprobar contenido %.1f ms en %ld texturas, leer registros %.1f), salida %.1f ms; resolves descartados por tamano %ld, por cambio de contenido %ld; %.1f fps; vertices en la GPU en %ld dibujos; planos de video usados %ld\n",
                      (g_msVert - l0) / 120, (g_msGeom - l1) / 120, (g_msState - l2) / 120, (g_msSubmit - l3) / 120, (g_msTex - l4) / 120, (g_msFlush - l5) / 120, (g_msResolve - l6) / 120, (g_nDrawGL - ln) / 120, (g_nTris - lt) / 120, g_tex.size(), g_texMem >> 20, (g_sProg - m0) / 120, (g_sUbo - m1) / 120, (g_sTex - m2) / 120, (g_sHash - m4) / 120, (g_nHash - m5) / 120, (g_sLoad - m6) / 120, (g_sOut - m3) / 120, g_nDropSize - m7, g_nDropHash - m8,
                      120.0 / std::max(1e-6, std::chrono::duration<double>(std::chrono::steady_clock::now() - tFps).count()), (g_nVsGpu - lvs) / 120, g_nVideoTex - lvt);
+        { static double f0 = 0, w0 = 0; static long u0 = 0, h0 = 0, hl0 = 0, mh0 = 0;
+          std::fprintf(stderr, "[estado] texturas por fotograma: %.0f usadas, %.0f por la cache (%.0f de la tabla del fotograma), %.0f busquedas del HUD; buscar %.2f ms, modos y uniform %.2f ms\n",
+                       (g_nTexUsed - u0) / 120.0, (g_nUnitHit - h0) / 120.0, (g_nMapHit - mh0) / 120.0, (g_nHudLook - hl0) / 120.0, (g_sFind - f0) / 120, (g_sSwz - w0) / 120);
+          f0 = g_sFind; w0 = g_sSwz; u0 = g_nTexUsed; h0 = g_nUnitHit; hl0 = g_nHudLook; mh0 = g_nMapHit; }
         { static double pw = 0, pc = 0, pr = 0, pm = 0; std::fprintf(stderr, "[gl] presentacion por fotograma: lectura %.1f ms, espera a la GPU %.1f ms, mapeo %.1f ms, copia %.1f ms\n", (g_msPresRead - pr) / 120, (g_msPresWait - pw) / 120, (g_msPresMap - pm) / 120, (g_msPresCopy - pc) / 120); pw = g_msPresWait; pc = g_msPresCopy; pr = g_msPresRead; pm = g_msPresMap; }
         lvs = g_nVsGpu; lvt = g_nVideoTex;
         if (g_idxMap) { static long h0 = 0, m0 = 0; std::fprintf(stderr, "[gl] cache de indices (120 fotogramas): %ld aciertos, %ld guardados; %zu entradas, %zu de %zu MB en la GPU; cambiantes %ld, vaciados %ld, llena %ld\n",
@@ -2045,7 +2057,14 @@ static void BindTarget(const uint32_t* regs)
 
 struct UnitCache { uint32_t fc[6]; uint32_t frame, gen; GLuint id; bool mips, ok; Tex t; };
 static UnitCache g_uc[16];
-static long g_nUnitHit = 0, g_smallBad = 0, g_unitBad = 0;   // (los dos ultimos: detectores 29GI)
+// 29IR: la cache por unidad solo acierta si el dibujo anterior uso la misma textura en la misma unidad (en la mazmorra de la .131,
+// 360 de ~3000 texturas por fotograma); el resto se buscaba entero (LoadTex + FindRT + GetTexture). Ahora tambien una tabla por
+// fotograma, por las 6 palabras de la constante de textura, con las mismas condiciones (mismo fotograma, sin cambios en las texturas:
+// g_texGen). OBLIVION_TEXMAPA=0 la quita.
+static std::unordered_map<uint64_t, UnitCache> g_fcMap; static uint32_t g_fcMapFrame = ~0u, g_fcMapGen = 0;
+static const bool kTexMapa = [] { const char* e = std::getenv("OBLIVION_TEXMAPA"); return !(e && std::atoi(e) == 0); }();
+static inline uint64_t FcKey(const uint32_t* f) { uint64_t h = 1469598103934665603ull; for (int k = 0; k < 6; k++) { h ^= f[k]; h *= 1099511628211ull; } return h; }
+static long g_smallBad = 0, g_unitBad = 0;
 static const bool kUnitCache = [] { const char* e = std::getenv("OBLIVION_TEXUNIDAD"); return !(e && std::atoi(e) == 0); }();
 static bool PrepState(const uint32_t* regs, const std::vector<uint32_t>& ps, VsObj* V = nullptr)
 {
@@ -2064,7 +2083,7 @@ static bool PrepState(const uint32_t* regs, const std::vector<uint32_t>& ps, VsO
     GcProg(P.id);
     if (g_interp)
     {
-        uint32_t hsh = HashV(ps);
+        uint32_t hsh = HashSh(ps);
         glBindBuffer(GL_UNIFORM_BUFFER, g_uboCode);
         if (hsh != g_codeHash || ps.size() != g_codeSize)
         {
@@ -2143,7 +2162,10 @@ static bool PrepState(const uint32_t* regs, const std::vector<uint32_t>& ps, VsO
     }
     g_sUbo += lp();
     // texturas
-    uint32_t used = UsedTex(ps);
+    // 29IR: antes se recorria el shader entero en cada dibujo; el programa depende del shader de pixeles, asi que se guarda en el.
+    static const bool kUsedCache = [] { const char* e = std::getenv("OBLIVION_USADAS"); return !(e && std::atoi(e) == 0); }();
+    if (!kUsedCache || !P.usedSet) { P.usedTex = UsedTex(ps); P.usedSet = true; }
+    const uint32_t used = P.usedTex;
     GLint swz[16];
     static uint32_t sampKey[16] = {};
     for (int i = 0; i < 16; i++) swz[i] = 0x688;
@@ -2156,7 +2178,13 @@ static bool PrepState(const uint32_t* regs, const std::vector<uint32_t>& ps, VsO
         // 29FT: misma constante de textura que el ultimo dibujo en esta unidad, en este fotograma y sin cambios en las texturas desde
         // entonces (g_texGen): se reutiliza lo ya resuelto (sin LoadTex, FindRT ni GetTexture). OBLIVION_TEXUNIDAD=0 lo quita.
         const uint32_t* fcw = regs + 0x4800 + 6 * i;
-        const bool uhit = kUnitCache && g_uc[i].ok && g_uc[i].frame == g_frameNo && g_uc[i].gen == g_texGen && std::memcmp(g_uc[i].fc, fcw, sizeof g_uc[i].fc) == 0;
+        bool uhit = kUnitCache && g_uc[i].ok && g_uc[i].frame == g_frameNo && g_uc[i].gen == g_texGen && std::memcmp(g_uc[i].fc, fcw, sizeof g_uc[i].fc) == 0;
+        if (!uhit && kUnitCache && kTexMapa)
+        {   // 29IR: tabla por fotograma
+            if (g_fcMapFrame != g_frameNo || g_fcMapGen != g_texGen) { g_fcMap.clear(); g_fcMapFrame = g_frameNo; g_fcMapGen = g_texGen; }
+            auto it = g_fcMap.find(FcKey(fcw));
+            if (it != g_fcMap.end() && std::memcmp(it->second.fc, fcw, sizeof it->second.fc) == 0) { g_uc[i] = it->second; uhit = true; g_nMapHit++; }
+        }
         bool okT;
         if (uhit) { t = g_uc[i].t; okT = true; g_nUnitHit++; }
         else
@@ -2180,8 +2208,10 @@ static bool PrepState(const uint32_t* regs, const std::vector<uint32_t>& ps, VsO
         if (okT && t.w && t.h && t.w <= 4096 && t.h <= 4096)
         {
             GLuint id; bool mips = false;
+            auto tf0 = std::chrono::steady_clock::now();
             if (uhit && V && V->hash == 0x9B2CC948u)
             {   // 29GI: en los dibujos del HUD se busca siempre la textura y se compara con la de la cache por unidad
+                g_nHudLook++;
                 id = FindRT(t); if (!id) { id = GetTexture(t); mips = g_lastMips; }
                 if (id != g_uc[i].id && g_unitBad++ < 40) std::fprintf(stderr, "[textura] DISTINTA fotograma %u: unidad %d, cache %u, buena %u (%08X %ux%u)\n", g_frameNo, i, g_uc[i].id, id, t.base, (unsigned)t.w, (unsigned)t.h);
                 g_uc[i].id = id; g_uc[i].mips = mips;
@@ -2192,8 +2222,10 @@ static bool PrepState(const uint32_t* regs, const std::vector<uint32_t>& ps, VsO
             if (g_texMem > (size_t)1500 * 1024 * 1024) { for (auto& e : g_tex) glDeleteTextures(1, &e.second.id); g_tex.clear(); g_texMem = 0; g_texGen++; }
             id = FindRT(t);
             if (!id) { id = GetTexture(t); mips = g_lastMips; }
-            if (kUnitCache) { UnitCache& uc = g_uc[i]; std::memcpy(uc.fc, fcw, sizeof uc.fc); uc.frame = g_frameNo; uc.gen = g_texGen; uc.id = id; uc.mips = mips; uc.t = t; uc.ok = true; }
+            if (kUnitCache) { UnitCache& uc = g_uc[i]; std::memcpy(uc.fc, fcw, sizeof uc.fc); uc.frame = g_frameNo; uc.gen = g_texGen; uc.id = id; uc.mips = mips; uc.t = t; uc.ok = true;
+                              if (kTexMapa) { if (g_fcMapFrame != g_frameNo || g_fcMapGen != g_texGen) { g_fcMap.clear(); g_fcMapFrame = g_frameNo; g_fcMapGen = g_texGen; } g_fcMap[FcKey(fcw)] = uc; } }
             }
+            g_sFind += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf0).count(); g_nTexUsed++;
             glBindTexture(GL_TEXTURE_2D, id);
             // el estado de muestreo va en un "sampler" por unidad (varias unidades pueden compartir la misma textura)
             key = 0x80000000u | (t.magFilter == 0 ? 0 : 1) | ((t.clampX > 1 ? 2 : t.clampX) << 1) | ((t.clampY > 1 ? 2 : t.clampY) << 3) | (mips ? 0x20 : 0);
@@ -2232,6 +2264,7 @@ static bool PrepState(const uint32_t* regs, const std::vector<uint32_t>& ps, VsO
             if (!kGlCache || !g_gc.samp[i]) { glBindSampler(i, g_samp[i]); g_gc.samp[i] = true; }
         }
     }
+    auto tsw0 = std::chrono::steady_clock::now();
     {   // 29ET: cuantas texturas usadas leen con el orden normal sin modos (esas se saltan fsw en el shader)
         static long nId = 0, nAll = 0;
         for (int i = 0; i < 16; i++) if (used & (1u << i)) { nAll++; if (swz[i] == 1672) nId++; }
@@ -2241,6 +2274,7 @@ static bool PrepState(const uint32_t* regs, const std::vector<uint32_t>& ps, VsO
     {
         glUniform1iv(P.locSwz, 16, swz); std::memcpy(P.lastSwz, swz, sizeof swz); P.swzSet = true;
     }
+    g_sSwz += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tsw0).count();
     g_sTex += lp();
     // estado de salida
     BindTarget(regs);

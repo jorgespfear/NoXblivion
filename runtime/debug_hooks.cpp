@@ -1719,3 +1719,42 @@ PPC_FUNC(sub_825A60F8)
     }
     for (int i = 0; i < 12; i++) { uint32_t v; std::memcpy(&v, &o[i], 4); v = __builtin_bswap32(v); std::memcpy(base + d + 4 * i, &v, 4); }
 }
+
+// ---- 29IP (medida): quien llama a WaitForSingleObject del juego (sub_828E2948 -> sub_828E8F98 -> NtWaitForSingleObjectEx) -------
+// La 29IO dijo que casi todas las esperas del hilo del juego (0,3-0,65 s de cada 10 en la mazmorra de la .131) pasan por aqui, pero
+// tiene 27 llamadores. Aqui se apunta la vuelta en el anfitrion (dentro del llamador traducido) para el informe [sys] de la Switch, y
+// en el PC se suma el tiempo por (hilo, llamador) y se escribe cada 10 s (OBLIVION_ESPERAS=1).
+#include "kobj.h"
+#ifndef __SWITCH__
+#include <dlfcn.h>
+#endif
+extern "C" PPC_FUNC(__imp__sub_828E2948);
+thread_local uint64_t t_waitOuter = 0;
+PPC_FUNC(sub_828E2948)
+{
+    static const bool kLog = [] { const char* e = std::getenv("OBLIVION_ESPERAS"); return e && std::atoi(e) == 1; }();
+    const uint64_t ra = (uint64_t)__builtin_return_address(0); const uint32_t h = ctx.r3.u32, to = ctx.r4.u32;
+    t_waitOuter = ra;
+#ifdef __SWITCH__
+    (void)kLog; (void)h; (void)to; __imp__sub_828E2948(ctx, base); t_waitOuter = 0;
+#else
+    if (!kLog) { __imp__sub_828E2948(ctx, base); t_waitOuter = 0; return; }
+    const auto t0 = std::chrono::steady_clock::now();
+    __imp__sub_828E2948(ctx, base); t_waitOuter = 0;
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    struct E { long n = 0; double ms = 0; uint32_t h = 0, to = 0; };
+    static std::mutex mu; static std::map<std::pair<uint32_t, uint64_t>, E> m; static auto tl = std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> g(mu);
+    E& e = m[{CurrentThreadIdForDebug(), ra}]; e.n++; e.ms += ms; e.h = h; e.to = to;
+    if (std::chrono::steady_clock::now() - tl > std::chrono::seconds(10))
+    {
+        tl = std::chrono::steady_clock::now();
+        std::vector<std::pair<double, std::pair<std::pair<uint32_t, uint64_t>, E>>> v; for (auto& kv : m) v.push_back({kv.second.ms, kv});
+        std::sort(v.rbegin(), v.rend(), [](auto& a, auto& b) { return a.first < b.first; });
+        std::fprintf(stderr, "[esperas] WaitForSingleObject del juego (10 s), por hilo y llamador:");
+        for (size_t i = 0; i < v.size() && i < 8; i++) { Dl_info di{}; const char* nm = dladdr((void*)v[i].second.first.second, &di) && di.dli_sname ? di.dli_sname : "?";
+            std::fprintf(stderr, " hilo %u %s n=%ld %.1fms (handle %08X, espera %08X);", v[i].second.first.first, nm, v[i].second.second.n, v[i].second.second.ms, v[i].second.second.h, v[i].second.second.to); }
+        std::fprintf(stderr, "\n"); m.clear();
+    }
+#endif
+}

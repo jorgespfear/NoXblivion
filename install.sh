@@ -28,7 +28,7 @@ done
 pregunta() { [ "$SI" = 1 ] && return 0; local r; read -r -p "$1 [y/N] " r || return 1; case "$r" in y|Y|yes|YES|s|S) return 0;; *) return 1;; esac; }
 
 [ "$(id -u)" != 0 ] || mal "do not run it as root"
-echo "== NoXblivion 1.0.6 =="
+echo "== NoXblivion 1.0.7 =="
 # ---- 1. tu copia del juego
 [ -n "$XEX" ] || { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 [ -d "$XEX" ] && XEX="$XEX/default.xex"

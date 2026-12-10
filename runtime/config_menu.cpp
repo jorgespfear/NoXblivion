@@ -17,7 +17,7 @@ constexpr int W = 1280, H = 720;
 struct Str { const char* t[2]; };                                       // español, inglés
 struct Choice { const char* id; Str label; const char* ini; };          // ini: "nombre=valor;..." del motor (vacio = como la Xbox)
 struct Opt { const char* key; Str title, help1, help2; int n, rec, xbox, fast; Choice c[9]; };
-enum { O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_VSYNC, O_FPS, O_CONT, O_SHPRE, O_EXPC, O_ML, O_GL, O_VER, O_N };   // (desde O_VSYNC no cambian con el perfil)
+enum { O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_VSYNC, O_FPS, O_CONT, O_CPU, O_GPU, O_SHPRE, O_EXPC, O_ML, O_GL, O_VER, O_N };   // (desde O_VSYNC no cambian con el perfil)
 constexpr Opt kOpt[O_N] = {
     {"distancia", {"Distancia de dibujado", "Draw distance"}, {"Hasta dónde se ven los objetos, los personajes y la hierba en el exterior.", "How far objects, characters and grass are drawn outdoors."},
      {"Más lejos = más bonito, pero menos fotogramas.", "Farther looks better but lowers the frame rate."}, 3, 0, 0, 0,
@@ -48,6 +48,16 @@ constexpr Opt kOpt[O_N] = {
      {{"60", {"60 (máximo)", "60 (maximum)"}, ""}, {"55", {"55", "55"}, ""}, {"50", {"50", "50"}, ""}, {"45", {"45", "45"}, ""}, {"40", {"40", "40"}, ""}, {"35", {"35", "35"}, ""}, {"30", {"30 (Xbox 360)", "30 (Xbox 360)"}, ""}, {"25", {"25", "25"}, ""}, {"20", {"20", "20"}, ""}}},
     {"contador", {"Contador de fotogramas", "Frame rate counter"}, {"Muestra los fotogramas por segundo arriba a la izquierda.", "Shows the frames per second at the top left."}, {"", ""}, 2, 0, 0, 0,
      {{"no", {"Oculto", "Hidden"}, ""}, {"si", {"Visible", "Shown"}, ""}}},
+    // 29IT: velocidad del procesador y de la grafica (switch_platform.cpp, ClockTick: OBLIVION_CPU_MHZ / OBLIVION_GPU_MHZ)
+    {"procesador", {"Procesador", "CPU speed"},
+     {"Velocidad del procesador mientras juegas. El juego va limitado sobre todo por el procesador.", "CPU speed while playing. The game is mostly limited by the CPU."},
+     {"Más rápido = más fotogramas, pero más calor, ruido y gasto de batería. Recomendado: Normal.", "Faster = more frames, but more heat, fan noise and battery use. Recommended: Stock."}, 5, 0, 0, 0,
+     {{"normal", {"Normal (1020 MHz)", "Stock (1020 MHz)"}, ""}, {"1224", {"1224 MHz", "1224 MHz"}, ""}, {"1428", {"1428 MHz", "1428 MHz"}, ""},
+      {"1581", {"1581 MHz", "1581 MHz"}, ""}, {"1785", {"1785 MHz (máximo)", "1785 MHz (maximum)"}, ""}}},
+    {"grafica", {"Gráfica en modo portátil", "GPU in handheld mode"},
+     {"Velocidad de la gráfica sin la base. Las tres son modos oficiales de la consola.", "GPU speed when not docked. All three are official console modes."},
+     {"En la base no cambia nada (ya va a 768 MHz). Más MHz = más fluidez pero más batería.", "Docked nothing changes (already 768 MHz). More MHz = smoother but more battery use."}, 3, 2, 2, 2,
+     {{"307", {"307 MHz", "307 MHz"}, ""}, {"384", {"384 MHz", "384 MHz"}, ""}, {"460", {"460 MHz", "460 MHz"}, ""}}},
     // 29IB: precompilar en segundo plano los shaders de pixeles del paquete del juego (29HZ, OBLIVION_SHPRE)
     {"precarga_shaders", {"Precargar shaders", "Preload shaders"},
      {"Prepara poco a poco, mientras juegas, los shaders del disco del juego (solo la primera vez).", "Prepares the game disc's shaders little by little while you play (first time only)."},
@@ -74,7 +84,7 @@ constexpr Str kMsgRec = {"Valores recomendados puestos. Pulsa Y para guardarlos.
               kMsgOk = {"Guardado: se usará cada vez que abras el juego.", "Saved: it will be used every time you start the game."},
               kMsgErr = {"No se ha podido guardar en la tarjeta SD.", "Could not save to the SD card."};
 // filas en pantalla: primero los idiomas (29GV: el de la ventana, en ingles por defecto), luego el perfil (-1) y el resto
-constexpr int kRow[] = {O_ML, O_GL, -1, O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_VSYNC, O_FPS, O_CONT, O_SHPRE, O_EXPC, O_VER};
+constexpr int kRow[] = {O_ML, O_GL, -1, O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_VSYNC, O_FPS, O_CPU, O_GPU, O_CONT, O_SHPRE, O_EXPC, O_VER};
 constexpr int kRows = O_N + 1; static_assert(sizeof kRow / sizeof *kRow == kRows);
 const char* L(const Str& s) { return s.t[g_v[O_ML] ? 1 : 0]; }
 int OptN(int o) { return o == O_GL ? 1 + g_nPk : kOpt[o].n; }
@@ -123,9 +133,9 @@ void Text(int fi, int x, int y, const char* s, uint32_t col)
         x += g->adv;
     }
 }
-constexpr int kX = 110, kRW = 1060, kY0 = 102, kRH = 29, kVX = 640, kVW = 510;
+constexpr int kX = 110, kRW = 1060, kY0 = 90, kRH = 27, kVX = 640, kVW = 510;
 struct Btn { int x, w, key; const char* letter; Str label; };
-constexpr int kBY = 644, kBH = 52;
+constexpr int kBY = 656, kBH = 48;
 constexpr Btn kBtns[3] = {{110, 330, CFG_RESTABLECER, "X", {"Restablecer", "Reset"}}, {475, 330, CFG_GUARDAR, "Y", {"Guardar", "Save"}}, {840, 330, CFG_JUGAR, "+", {"Jugar", "Play"}}};
 }  // namespace
 
@@ -166,6 +176,7 @@ void CfgApply()
     static const char* const nit[4] = {"0.2", "0.8", "0.2", "0"};
     setenv("OBLIVION_VBHILO", g_v[O_EXPC] ? "1" : "0", 1);   // 29HY
     setenv("OBLIVION_SHPRE", g_v[O_SHPRE] ? "0" : "1", 1);   // 29IB
+    setenv("OBLIVION_CPU_MHZ", g_v[O_CPU] ? kOpt[O_CPU].c[g_v[O_CPU]].id : "0", 1); setenv("OBLIVION_GPU_MHZ", kOpt[O_GPU].c[g_v[O_GPU]].id, 1);   // 29IT
     setenv("OBLIVION_FSR", g_v[O_FSR] ? "1" : "0", 1); setenv("OBLIVION_FSR_NITIDEZ", nit[g_v[O_FSR]], 1);
 }
 void CfgText(char* out, int n)
@@ -195,17 +206,17 @@ void CfgDraw(uint32_t* px, int stride)
 {
     Init(); P = px; S = stride;
     for (int y = 0; y < H; y++) { const uint32_t c = Mix(RGB(30, 23, 14), RGB(12, 9, 6), y * 255 / H); for (int x = 0; x < W; x++) P[y * S + x] = c; }
-    Text(2, kX, 28, L({"Configuración", "Settings"}), kGold);
+    Text(2, kX, 20, L({"Configuración", "Settings"}), kGold);
     const char* st = g_dirty ? L({"Cambios sin guardar", "Unsaved changes"}) : "";
-    Text(0, kX + kRW - TextW(0, st), 48, st, kGold);
-    Rect(kX, 96, kRW, 2, kLine);
+    Text(0, kX + kRW - TextW(0, st), 40, st, kGold);
+    Rect(kX, 84, kRW, 2, kLine);
     for (int r = 0; r < kRows; r++)
     {
         const int y = kY0 + r * kRH; const bool sel = r == g_sel; const int o = kRow[r];
         if (sel) { Rect(kX, y, kRW, kRH - 3, kSelBg); Frame(kX, y, kRW, kRH - 3, kGold); }
-        Text(sel ? 1 : 0, kX + 22, y + 2, o >= 0 ? L(kOpt[o].title) : L({"Perfil", "Profile"}), sel ? kGold : kText);
+        Text(sel ? 1 : 0, kX + 22, y, o >= 0 ? L(kOpt[o].title) : L({"Perfil", "Profile"}), sel ? kGold : kText);
         const char* v = o >= 0 ? ChLabel(o, g_v[o]) : L(kPerf[GetPerf()]);
-        Text(1, kVX + (kVW - TextW(1, v)) / 2, y + 2, v, sel ? kGold : kText);
+        Text(1, kVX + (kVW - TextW(1, v)) / 2, y, v, sel ? kGold : kText);
         Tri(kVX + 22, y + (kRH - 3) / 2, 14, -1, sel ? kGold : kLine); Tri(kVX + kVW - 22, y + (kRH - 3) / 2, 14, 1, sel ? kGold : kLine);
     }
     const int hy = kY0 + kRows * kRH + 6;
@@ -219,7 +230,7 @@ void CfgDraw(uint32_t* px, int stride)
         const bool main = b.key == CFG_JUGAR;
         Rect(b.x, kBY, b.w, kBH, main ? kSelBg : kBtn); Frame(b.x, kBY, b.w, kBH, main ? kGold : kLine);
         const int w = TextW(1, b.letter) + 14 + TextW(0, L(b.label)), x = b.x + (b.w - w) / 2;
-        Text(1, x, kBY + 13, b.letter, kGold); Text(0, x + TextW(1, b.letter) + 14, kBY + 13, L(b.label), kText);
+        Text(1, x, kBY + 11, b.letter, kGold); Text(0, x + TextW(1, b.letter) + 14, kBY + 11, L(b.label), kText);
     }
 }
 

@@ -926,3 +926,10 @@ void GpuDumpState()
 // 23AT: captura de fotograma bajo demanda (orden "captura" de OBLIVION_PADFILE)
 void SoftRequestCapture(uint32_t ahead);
 void GpuRequestCapture(uint32_t ahead) { g_capFrame = g_swaps + ahead; g_capLines = 0; g_capMaxLines = 200000; SoftRequestCapture(ahead); }
+
+// 29IR: huella de un shader cargado (ya calculada en IM_LOAD): el motor de dibujo la recalculaba en cada dibujo (GetVS / GetProg).
+bool GpuShaderHashOf(const std::vector<uint32_t>* v, uint32_t* h)
+{
+    for (int t = 0; t < 2; t++) if (v == &g_shader[t]) { *h = g_shaderHash[t]; return true; }
+    return false;
+}
