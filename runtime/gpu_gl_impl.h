@@ -54,6 +54,8 @@ GLuint g_ibo = 0;
 std::string g_renderer;
 double g_tbDxt = 0, g_tbChk = 0, g_tbTexel = 0, g_tbUp = 0; long g_tbNew = 0, g_tbNewDxt = 0; uint64_t g_tbBytes = 0;   // 29IB: desglose del coste de las texturas nuevas
 long g_nDrawGL = 0; double g_msGL = 0, g_msVert = 0, g_msTex = 0, g_msRead = 0, g_msResolve = 0, g_msGeom = 0, g_msState = 0, g_msSubmit = 0, g_msFlush = 0; long g_nTris = 0; double g_sProg = 0, g_sUbo = 0, g_sTex = 0, g_sOut = 0;
+double g_pvT[6] = {}; long g_pvCB = 0;   // 29IL (medida): constantes, zona, anillo, HudGeoCheck, resto; bytes de constantes
+long g_vbaDraw = 0, g_vbaOk = 0, g_vbaNo[8] = {}, g_vbaTbo = 0, g_vbPSamp = 0, g_vbPBad = 0;   // 29IL (medida): dibujos, a la zona, rechazos (rango, pequeno, memoria, cambiante, copia encima, llena, otros), cambios de textura de vertices
 bool g_dirty = false;   // hay dibujos en la GPU que aun no se han leido
 
 // ---- Texturas ------------------------------------------------------------------------------
@@ -1981,6 +1983,14 @@ void FrameStart()
                              g_idxHit - h0, g_idxMiss - m0, g_idxCache.size(), g_idxOff >> 20, g_idxCap >> 20, g_idxDynN, g_idxReset, g_idxFull); h0 = g_idxHit; m0 = g_idxMiss; }
         tFps = std::chrono::steady_clock::now();
         m0 = g_sProg; m1 = g_sUbo; m2 = g_sTex; m3 = g_sOut; m4 = g_sHash; m5 = g_nHash; m6 = g_sLoad; m7 = g_nDropSize; m8 = g_nDropHash;
+        {   static long a0 = 0, a1 = 0, a2[8] = {}, a3 = 0;
+            std::fprintf(stderr, "[vbzona] 120 fotogramas: %ld dibujos con vertices en la GPU, %ld a la zona fija; rechazos: rango %ld, pequenos %ld, memoria %ld, cambiantes %ld, copia de bloqueo encima %ld, llena %ld, otros %ld; cambios de textura de vertices %ld (%.1f por fotograma); total cambios sin bloqueo: %ld vistos por la muestra, %ld no vistos\n",
+                         g_vbaDraw - a0, g_vbaOk - a1, g_vbaNo[0] - a2[0], g_vbaNo[1] - a2[1], g_vbaNo[2] - a2[2], g_vbaNo[3] - a2[3], g_vbaNo[4] - a2[4], g_vbaNo[5] - a2[5], g_vbaNo[6] - a2[6], g_vbaTbo - a3, (g_vbaTbo - a3) / 120.0, g_vbPSamp, g_vbPBad);
+            {   static double b[6] = {}; static long cb0 = 0;
+                std::fprintf(stderr, "[vbzona] PrepVS por fotograma: constantes %.2f ms (%.0f KB), zona %.2f, anillo y resto %.2f; HudGeoCheck %.2f ms\n",
+                             (g_pvT[0] - b[0]) / 120, (g_pvCB - cb0) / 120.0 / 1024, (g_pvT[1] - b[1]) / 120, (g_pvT[2] - b[2]) / 120, (g_pvT[3] - b[3]) / 120);
+                for (int k = 0; k < 6; k++) b[k] = g_pvT[k]; cb0 = g_pvCB; }
+            a0 = g_vbaDraw; a1 = g_vbaOk; for (int k = 0; k < 8; k++) a2[k] = g_vbaNo[k]; a3 = g_vbaTbo; }
         l0 = g_msVert; l1 = g_msGeom; l2 = g_msState; l3 = g_msSubmit; l4 = g_msTex; l5 = g_msFlush; l6 = g_msResolve; ln = g_nDrawGL; lt = g_nTris;
     }
     ++frames;
@@ -2501,18 +2511,28 @@ static uint32_t VbHash(uint32_t a, uint32_t n)
 // textura de bufer) con una copia de los bytes originales; la primera vez que se usan en cada fotograma se comparan enteros (memcmp:
 // exacto) y dentro del fotograma basta la huella dispersa, como antes. Los que cambian 3 veces siguen por el anillo. Si la zona se
 // llena se espera a la GPU y se vacia (dos veces en menos de 60 fotogramas: 600 sin entradas nuevas). OBLIVION_VBPERSIST=0 lo quita.
-struct VbPE { uint32_t off, n, rawOff, hash, frameVal; uint8_t changes; bool dyn; };
+struct VbPE { uint32_t off = ~0u, n = 0, hash = 0, samp = 0, gen = 0, genCopied = 0, lastCh = 0, uses = 0; uint8_t changes = 0; bool dyn = false; };   // 29IL: + huella de muestra   // 29IK: por generacion de bloqueos
 std::unordered_map<uint64_t, VbPE> g_vbPers;
 GLuint g_vbArenaBuf = 0, g_vbArenaTex = 0; uint8_t* g_vbArenaMap = nullptr; size_t g_vbArenaCap = 0, g_vbArenaOff = 0;   // (dwords)
-std::vector<uint32_t> g_vbRaw; size_t g_vbRawOff = 0;   // (dwords)
-bool g_vbUseArena = false; long g_vbPHit = 0, g_vbPNew = 0, g_vbPDyn = 0, g_vbPReset = 0, g_vbPFull = 0;
+bool g_vbUseArena = false; long g_vbPHit = 0, g_vbPNew = 0, g_vbPDyn = 0, g_vbPReset = 0, g_vbPFull = 0, g_vbPChk = 0; bool g_vbPOff = false;
 uint32_t g_vbPLastReset = 0xFFFFFFFFu, g_vbPNoNewUntil = 0;
+// 29IL: huella de 32 palabras repartidas por todo el bufer (cada uso de la zona fija la compara: barata). En la consola y en el PC
+// hay bufferes que cambian sin pasar por un bloqueo (memoria reutilizada para otra malla al cargar celdas, sospecha); la generacion
+// sola no basta.
+static uint32_t VbSamp(uint32_t a, uint32_t n)
+{
+    const uint32_t* p = (const uint32_t*)(g_base + a); uint32_t h = 2166136261u ^ n;
+    for (uint32_t i = 0; i < 32; i++) { h ^= p[(uint64_t)i * (n - 1) / 31]; h *= 16777619u; }
+    return h;
+}
 static bool VbArenaOn()
 {
     static int st = -1;
     if (st >= 0) return st == 1;
     st = 0;
-    const char* e = std::getenv("OBLIVION_VBPERSIST"); if (!(e && std::atoi(e) == 1)) return false;   // 29FT: desactivado de serie (en la consola cuesta mas de lo que ahorra y el video de entrada no se veia)
+    // 29FT: estaba desactivada (en la consola comparar los vertices enteros costaba mas que copiarlos y el video de entrada no se veia).
+    // 29IK: otra vez encendida, por generacion de bloqueos y sin los pequenos. OBLIVION_VBPERSIST=0 la quita.
+    const char* e = std::getenv("OBLIVION_VBPERSIST"); if (e && std::atoi(e) == 0) return false;
     if (!glBufferStorage_) return false;
     g_vbArenaCap = 16u << 20;   // 64 MB
     glGenBuffers(1, &g_vbArenaBuf); glGenTextures(1, &g_vbArenaTex);
@@ -2524,8 +2544,7 @@ static bool VbArenaOn()
     glActiveTexture(GL_TEXTURE0 + 16); glBindTexture(GL_TEXTURE_BUFFER, g_vbArenaTex); glTexBuffer(GL_TEXTURE_BUFFER, GL_R32UI, g_vbArenaBuf);
     glActiveTexture(GL_TEXTURE0);
     g_gc.tbo = 0;   // la unidad 16 ha cambiado: que el siguiente dibujo vuelva a enlazar la suya
-    g_vbRaw.resize(g_vbArenaCap);
-    std::fprintf(stderr, "[gl] vertices entre fotogramas: %zu MB en la GPU, %zu MB de copia\n", (g_vbArenaCap * 4) >> 20, (g_vbRaw.size() * 4) >> 20);
+    std::fprintf(stderr, "[gl] vertices entre fotogramas: %zu MB en la GPU (29IK: por generacion de bloqueos)\n", (g_vbArenaCap * 4) >> 20);
     st = 1; return true;
 }
 uint8_t* g_vbMap[kVbRing] = {};   // 23BJ: mapeo persistente del anillo de vertices
@@ -2567,9 +2586,11 @@ static inline void VbRecorta(int64_t& lo, int64_t& hi, uint32_t fc1)
 }
 static bool PrepVS(const uint32_t* regs, VsObj& V, uint32_t minIdx, uint32_t maxIdx, bool clip, VcbData& d)
 {
+    auto pv0 = std::chrono::steady_clock::now();
+    auto pvLap = [&](int k) { auto n = std::chrono::steady_clock::now(); g_pvT[k] += std::chrono::duration<double, std::milli>(n - pv0).count(); pv0 = n; };
     static const bool kCMask = [] { const char* e = std::getenv("OBLIVION_CMASK"); return !(e && std::atoi(e) == 0); }();
-    if (!kCMask || V.cAll) std::memcpy(d.c, regs + 0x4000, 1024 * 4);
-    else for (const auto& r : V.cRanges) std::memcpy(d.c + 4 * r.first, regs + 0x4000 + 4 * r.first, (size_t)(r.second - r.first) * 16);
+    if (!kCMask || V.cAll) { std::memcpy(d.c, regs + 0x4000, 1024 * 4); g_pvCB += 4096; }
+    else for (const auto& r : V.cRanges) { std::memcpy(d.c + 4 * r.first, regs + 0x4000 + 4 * r.first, (size_t)(r.second - r.first) * 16); g_pvCB += (r.second - r.first) * 16; }
     std::memcpy(d.b, regs + 0x4900, 8 * 4);
     d.p0[0] = F(regs[0x210F]); d.p0[1] = F(regs[0x2110]); d.p0[2] = F(regs[0x2111]); d.p0[3] = F(regs[0x2112]);
     d.p1[0] = F(regs[0x2113]); d.p1[1] = F(regs[0x2114]); d.p1[2] = 0; d.p1[3] = 0;
@@ -2606,68 +2627,104 @@ retry:
     static const bool vbDiag = std::getenv("OBLIVION_VBRACE") != nullptr;
     g_vbStaged = !kDirect || vbDiag || g_hashVb || !g_vbMap[g_vbCur];
     g_vbUseArena = false;
-    if (kVbCache && !vbDiag && !g_hashVb && !rotated && V.slots.size() <= 16 && g_shN.load() == 0 && VbArenaOn())
-    {   // 29FS: ¿pueden ir todos los bufferes de este dibujo a la zona fija?
-        struct PS { uint64_t key; uint32_t a, n, en, vh; int64_t lo; int k; bool ins; };
-        PS ps[16]; int np = 0; bool all = true; size_t need = 0, needRaw = 0;
+    pvLap(0);
+    struct PvEnd { decltype(pvLap)& f; ~PvEnd() { f(2); } } pvEnd{pvLap};
+    if (kVbCache && !vbDiag && !g_hashVb && !rotated && !g_vbPOff && V.slots.size() <= 16 && VbArenaOn())
+    {   // 29FS/29IK: ¿pueden ir todos los bufferes de este dibujo a la zona fija (entre fotogramas)?
+        // 29IK: vale mientras ningun bloqueo del juego (ni la retirada de una copia) haya tocado sus paginas: misma generacion = mismo
+        // contenido (medido en el PC, OBLIVION_VBXF=1: 95-98 % de lo copiado en cada fotograma estaba igual, 0 fallos). Sin leer los
+        // vertices (la 29FS los comparaba enteros: en la Switch costaba mas que copiar). Los pequenos (<= 64 palabras: HUD, rectangulos,
+        // video) siguen por el anillo con su huella. Red de seguridad: 1 de cada 16 usos compara la huella guardada; si no cuadra, la zona
+        // se apaga para siempre. Los que cambian a menudo (3 veces en menos de 30 fotogramas) siguen por el anillo; vuelven si se quedan
+        // quietos 120 fotogramas.
+        struct PS { uint64_t key; uint32_t a, n, en, gen; int64_t lo; int k; bool ins; };
+        PS ps[16]; int np = 0; bool all = true; size_t need = 0; int why = 6; g_vbaDraw++;
         for (const VSlot& sl : V.slots)
         {
             uint32_t fc0 = regs[0x4800 + 2 * sl.k], fc1 = regs[0x4801 + 2 * sl.k];
             int64_t lo = (int64_t)minIdx * sl.stride + sl.lo, hi = (int64_t)maxIdx * sl.stride + sl.hi; VbRecorta(lo, hi, fc1);
-            if (lo < 0 || hi <= lo || hi - lo > (8 << 20)) { all = false; break; }
+            if (lo < 0 || hi <= lo || hi - lo > (8 << 20)) { all = false; why = 0; break; }
             uint32_t a = Phys(fc0 & ~3u) + (uint32_t)lo * 4, n = (uint32_t)(hi - lo);
-            if (!GuestIsCommitted(a) || !GuestIsCommitted(a + 4 * n - 4)) { all = false; break; }
+            if (n <= 64) { all = false; why = 1; break; }
+            if (!GuestIsCommitted(a) || !GuestIsCommitted(a + 4 * n - 4)) { all = false; why = 2; break; }
             const uint32_t en = fc1 & 3; const uint64_t key = ((uint64_t)a << 32) | ((uint64_t)n << 2) | en;
-            const uint32_t vh = VbHash(a, n);
+            const uint32_t gen = LockGenOf(a, n * 4);
             bool ins = true;
             auto it = g_vbPers.find(key);
             if (it != g_vbPers.end())
             {
                 VbPE& pe = it->second;
-                if (pe.dyn) { all = false; break; }
-                bool ok = pe.hash == vh && (pe.frameVal == g_frameNo || std::memcmp(g_base + a, g_vbRaw.data() + pe.rawOff, (size_t)n * 4) == 0);
-                if (ok) { pe.frameVal = g_frameNo; ins = false; }
-                else if (++pe.changes >= 3) { pe.dyn = true; g_vbPDyn++; all = false; break; }
+                if (pe.gen != gen)
+                {
+                    pe.changes = (g_frameNo - pe.lastCh < 30) ? (uint8_t)std::min(pe.changes + 1, 200) : (uint8_t)1;
+                    pe.lastCh = g_frameNo; pe.gen = gen;
+                    if (pe.changes >= 3) { if (!pe.dyn) g_vbPDyn++; pe.dyn = true; }
+                }
+                else if (pe.dyn && g_frameNo - pe.lastCh > 120) { pe.dyn = false; pe.changes = 0; pe.off = ~0u; }
+                if (pe.dyn) { all = false; why = 3; break; }
+                if (pe.off != ~0u && pe.genCopied == gen)
+                {
+                    if (VbSamp(a, n) != pe.samp) { g_vbPSamp++; pe.changes = (g_frameNo - pe.lastCh < 30) ? (uint8_t)std::min(pe.changes + 1, 200) : (uint8_t)1; pe.lastCh = g_frameNo; }   // cambio sin bloqueo visto por la muestra: se copia otra vez
+                    else
+                    {
+                        ins = false;
+                        if (((++pe.uses) & 15) == 0)
+                        {   // red de seguridad: huella completa
+                            g_vbPChk++;
+                            if (VbHash(a, n) != pe.hash)
+                            {
+                                if (++g_vbPBad <= 10) std::fprintf(stderr, "[vbxf] AVISO fotograma %u: vb %08X (%u dwords) cambio sin bloqueo y la muestra no lo vio (%ld; tras %ld comprobaciones buenas): se deja fuera de la zona\n", g_frameNo, a, n, g_vbPBad, g_vbPChk);
+                                if (g_vbPBad > 50) { std::fprintf(stderr, "[vbxf] demasiados fallos: la zona de vertices entre fotogramas se apaga\n"); g_vbPOff = true; }
+                                pe.dyn = true; pe.lastCh = g_frameNo; all = false; why = 3; break;
+                            }
+                        }
+                    }
+                }
             }
-            if (ins) { need += (n + 63) & ~63u; needRaw += n; }
-            ps[np++] = {key, a, n, en, vh, lo, (int)sl.k, ins};
+            if (ins && GpuShadowOverlaps(a, n * 4)) { all = false; why = 4; break; }   // con una copia de bloqueo encima: el dibujo ve otros bytes
+            if (ins) need += (n + 63) & ~63u;
+            ps[np++] = {key, a, n, en, gen, lo, (int)sl.k, ins};
         }
         if (all && need)
         {
-            const bool fits = g_vbArenaOff + need <= g_vbArenaCap && g_vbRawOff + needRaw <= g_vbRaw.size();
-            if (!fits)
+            if (g_vbArenaOff + need > g_vbArenaCap)
             {
-                all = false;
+                all = false; why = 5;
                 if (g_frameNo >= g_vbPNoNewUntil && need <= g_vbArenaCap / 8)
                 {
                     if (g_vbPLastReset != 0xFFFFFFFFu && g_frameNo - g_vbPLastReset < 60) { g_vbPNoNewUntil = g_frameNo + 600; g_vbPFull++; }
-                    else { glFinish(); g_vbPers.clear(); g_vbArenaOff = 0; g_vbRawOff = 0; g_vbPReset++; g_vbPLastReset = g_frameNo; }
+                    else { glFinish(); g_vbPers.clear(); g_vbArenaOff = 0; g_vbPReset++; g_vbPLastReset = g_frameNo; }
                 }
             }
-            else if (g_frameNo < g_vbPNoNewUntil) all = false;
+            else if (g_frameNo < g_vbPNoNewUntil) { all = false; why = 5; }
         }
         if (all)
         {
+            g_vbaOk++;
             for (int i = 0; i < np; i++)
             {
                 PS& q = ps[i];
+                VbPE& pe = g_vbPers[q.key];
                 if (q.ins)
                 {
                     VbCopy(g_vbArenaMap + g_vbArenaOff * 4, g_base + q.a, q.n, q.en);
-                    std::memcpy(g_vbRaw.data() + g_vbRawOff, g_base + q.a, (size_t)q.n * 4);
-                    VbPE& pe = g_vbPers[q.key];
-                    pe.off = (uint32_t)g_vbArenaOff; pe.n = q.n; pe.rawOff = (uint32_t)g_vbRawOff; pe.hash = q.vh; pe.frameVal = g_frameNo; pe.dyn = false;
-                    g_vbArenaOff += (q.n + 63) & ~63u; g_vbRawOff += q.n; g_vbPNew++;
+                    if (pe.n == 0) { pe.gen = q.gen; pe.lastCh = g_frameNo - 1000; }
+                    pe.off = (uint32_t)g_vbArenaOff; pe.n = q.n; pe.genCopied = q.gen; pe.hash = VbHash(q.a, q.n); pe.samp = VbSamp(q.a, q.n);
+                    g_vbArenaOff += (q.n + 63) & ~63u; g_vbPNew++;
                 }
                 else g_vbPHit++;
-                const VbPE& pe = g_vbPers[q.key];
                 d.sl[4 * q.k] = (int32_t)((int64_t)pe.off - q.lo); d.sl[4 * q.k + 1] = 0;
             }
-            g_vbUseArena = true;
+            g_vbUseArena = true; pvLap(1);
             if ((g_vbPHit + g_vbPNew) % 50000 == 1)
-                std::fprintf(stderr, "[gl] vertices entre fotogramas: %ld reutilizados, %ld guardados, %zu entradas, %zu de %zu MB; cambiantes %ld, vaciados %ld, llena %ld\n",
-                             g_vbPHit, g_vbPNew, g_vbPers.size(), (g_vbArenaOff * 4) >> 20, (g_vbArenaCap * 4) >> 20, g_vbPDyn, g_vbPReset, g_vbPFull);
+                std::fprintf(stderr, "[gl] vertices entre fotogramas: %ld reutilizados, %ld guardados, %zu entradas, %zu de %zu MB; cambiantes %ld, vaciados %ld, llena %ld, comprobados %ld\n",
+                             g_vbPHit, g_vbPNew, g_vbPers.size(), (g_vbArenaOff * 4) >> 20, (g_vbArenaCap * 4) >> 20, g_vbPDyn, g_vbPReset, g_vbPFull, g_vbPChk);
             return true;
+        }
+        else
+        {   g_vbaNo[why]++; pvLap(1);
+            // dibujo que no va entero a la zona: anota la generacion de los que si la tienen (para contar los cambios)
+            for (int i = 0; i < np; i++) { auto it = g_vbPers.find(ps[i].key); if (it == g_vbPers.end()) { VbPE& pe = g_vbPers[ps[i].key]; pe.gen = ps[i].gen; pe.lastCh = g_frameNo - 1000; pe.off = ~0u; } }
         }
     }
     for (const VSlot& sl : V.slots)
@@ -2766,6 +2823,27 @@ retry:
                 continue;
             }
             g_vbMiss++;
+            {   // 29IK (medida, OBLIVION_VBXF=1): de lo que se copia, ¿cuanto estaba igual que en un fotograma anterior y sin ningun bloqueo
+                // en medio (se podria reutilizar)? "peligro" = misma generacion de bloqueos pero contenido distinto (reutilizar seria un error).
+                static const bool kXf = [] { const char* e = std::getenv("OBLIVION_VBXF"); return e && std::atoi(e) == 1; }();
+                if (kXf)
+                {
+                    struct Xf { uint32_t gen; uint64_t fh; uint32_t f; };
+                    static std::unordered_map<uint64_t, Xf> xf; static uint64_t bTot = 0, bReu = 0, bNew = 0, bGenCh = 0, nDang = 0, nTot = 0, nReu = 0; static uint32_t lr = 0;
+                    static std::vector<uint8_t> tmpX; const uint8_t* q = GpuSrc(a, n * 4, tmpX);
+                    uint64_t fh = 1469598103934665603ull; for (uint32_t i = 0; i < n * 4; i += 8) { uint64_t w = 0; std::memcpy(&w, q + i, std::min<uint32_t>(8, n * 4 - i)); fh = (fh ^ w) * 1099511628211ull; }
+                    auto ix = xf.find(key); bTot += n * 4ull; nTot++;
+                    if (ix == xf.end()) bNew += n * 4ull;
+                    else if (ix->second.gen != vbGen) bGenCh += n * 4ull;
+                    else { bReu += n * 4ull; nReu++; if (ix->second.fh != fh) { if (nDang++ < 20) std::fprintf(stderr, "[vbxf] PELIGRO fotograma %u: vb %08X (%u dwords) cambio sin bloqueo desde el fotograma %u\n", g_frameNo, a, n, ix->second.f); } }
+                    xf[key] = {vbGen, fh, g_frameNo};
+                    if (g_frameNo - lr >= 300)
+                    {   lr = g_frameNo;
+                        std::fprintf(stderr, "[vbxf] copiado %llu MB en %llu copias: reutilizable %llu MB (%llu copias, %.0f %%), con bloqueo en medio %llu MB, nuevo %llu MB; peligros %llu; %zu entradas\n",
+                                     (unsigned long long)(bTot >> 20), (unsigned long long)nTot, (unsigned long long)(bReu >> 20), (unsigned long long)nReu, bTot ? 100.0 * bReu / bTot : 0.0, (unsigned long long)(bGenCh >> 20), (unsigned long long)(bNew >> 20), (unsigned long long)nDang, xf.size());
+                        bTot = bReu = bNew = bGenCh = nTot = nReu = 0; }
+                }
+            }
         }
         size_t st = g_vbTotal;
         if (kVbCache && !vbDiag && !g_hashVb) g_vbPend.push_back({key, (uint32_t)st, vh, vbGen, vbFull});
@@ -2877,7 +2955,7 @@ static void BindVS(const VcbData& d, const VsObj* V = nullptr)
     g_vbOff += (g_vbTotal + 63) & ~(size_t)63;
     {   // 29FS: textura de los vertices: la zona fija si todo el dibujo esta alli, si no la del anillo
         const GLuint tex = g_vbUseArena ? g_vbArenaTex : g_vbTexR[g_vbCur];
-        if (!kGlCache || g_gc.tbo != tex) { glActiveTexture(GL_TEXTURE0 + 16); glBindTexture(GL_TEXTURE_BUFFER, tex); g_gc.tbo = tex; }
+        if (!kGlCache || g_gc.tbo != tex) { glActiveTexture(GL_TEXTURE0 + 16); glBindTexture(GL_TEXTURE_BUFFER, tex); g_gc.tbo = tex; g_vbaTbo++; }
     }
     if (kGlCache && g_gc.vsAttr) return;   // 29CS: el VAO ya tiene la disposicion de los dibujos con vertices en la GPU
     glBindVertexArray(g_vao);
@@ -2980,7 +3058,9 @@ static void CheckVS(const uint32_t* regs, const std::vector<uint32_t>& vs, VsObj
 static void HudGeoCheck(const uint32_t* regs, const VsObj& V, const std::vector<uint32_t>& ps, const std::vector<uint32_t>& el, const IdxSrc* isrc,
                         uint32_t minIdx, uint32_t maxIdx, const VcbData& d)
 {
-    static const bool on = [] { const char* e = std::getenv("OBLIVION_HUDGEO"); return !(e && std::atoi(e) == 0); }();
+    // 29IM: apagado de serie (era el diagnostico del parpadeo del HUD, ya arreglado en la 29II, y costaba ~1,4 ms por fotograma en el
+    // PC en la mazmorra de la .131: el 44 % de "geometria->bufer"). OBLIVION_HUDGEO=1 lo enciende.
+    static const bool on = [] { const char* e = std::getenv("OBLIVION_HUDGEO"); return e && std::atoi(e) == 1; }();
     {   static const int dbgF = [] { const char* e = std::getenv("OBLIVION_HUDGEO_DBG"); return e ? std::atoi(e) : 0; }();
         if (dbgF && g_frameNo == (uint32_t)dbgF) std::fprintf(stderr, "[hudgeo-dbg] vs %08X ps %08X prof %08X idx %u..%u slots %zu tex %08X el %zu isrc %d\n", V.hash, HashV(ps), regs[0x2200], minIdx, maxIdx, V.slots.size(), regs[0x4801] & 0xFFFFF000u, el.size(), isrc ? 1 : 0); }
     // (los del HUD tienen la prueba de profundidad puesta: se reconocen por ser cuadrados sueltos: 4 vertices, hasta 12 indices)
@@ -3109,7 +3189,7 @@ bool DrawVS(const uint32_t* regs, const std::vector<uint32_t>& vs, const std::ve
     auto lap = [&]() { auto n = std::chrono::steady_clock::now(); double dd = std::chrono::duration<double, std::milli>(n - t0).count(); t0 = n; return dd; };
     static VcbData d;
     if (!PrepVS(regs, V, minIdx, maxIdx, clip, d)) { if (!g_failWhy || std::strncmp(g_failWhy, "PrepVS", 6)) g_failWhy = "DrawVS#4"; return false; }
-    HudGeoCheck(regs, V, ps, el, isrc, minIdx, maxIdx, d);   // 29IF
+    { auto h0 = std::chrono::steady_clock::now(); HudGeoCheck(regs, V, ps, el, isrc, minIdx, maxIdx, d); g_pvT[3] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - h0).count(); }   // 29IF
     d.p1[2] = halfOff;   // desplazamiento de medio pixel (D3D9) en pixeles
     d.p1[3] = IsShadowTarget(regs) && g_shFbo ? (float)kShH : 720.0f;   // alto del destino (23AV)
     g_msGeom += lap();
