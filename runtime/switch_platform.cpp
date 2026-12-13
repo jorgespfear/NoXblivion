@@ -7,6 +7,7 @@
 //  - Fallos: __libnx_exception_handler escribe registros y la direccion relativa al ejecutable (para addr2line).
 //  - dlopen/dlsym: EGL y SDL2 van enlazados de forma estatica; dlsym los busca en una tabla.
 #ifdef __SWITCH__
+#include "switch_update.h"
 #include <switch.h>
 #include <EGL/egl.h>
 #include <SDL2/SDL.h>
@@ -309,7 +310,7 @@ void SwitchInit()
     // consola (bsdsocket, 0100000000000012) se cayo con un accept() pendiente al cerrarse el juego. OBLIVION_RED=1 lo activa.
     const char* red = std::getenv("OBLIVION_RED");
     if (!(red && std::atoi(red) == 1)) std::fprintf(stderr, "[red] registro por red desactivado (OBLIVION_RED=1 en config.txt para activarlo)\n");
-    else if (R_SUCCEEDED(socketInitializeDefault()))
+    else if (NetOpen())
     {
         g_netOn = true;
         std::thread(LogServer).detach();
@@ -367,6 +368,9 @@ void SwitchInit()
     std::fflush(stderr); std::fflush(stdout);
     LogFlush(false);
     if (g_logFd >= 0) fsync(g_logFd);   // 29IA: sin esto el final del registro se perdia (la SD no apuntaba el tamano nuevo del fichero)
+    // 1.0.9: avisar al sistema (ISelfController::Exit) antes de terminar: si el proceso de una aplicacion desaparece sin mas, la consola
+    // ensena "Se ha cerrado el programa a causa de un error". El sistema cierra el proceso enseguida; si no, se cierra aqui.
+    if (R_SUCCEEDED(serviceDispatch(appletGetServiceSession_SelfController(), 0))) svcSleepThread(3000000000ll);
     svcExitProcess();
     __builtin_unreachable();
 }

@@ -5,6 +5,7 @@
 #
 #   --sd FOLDER     where to put the SD card files (default: ./SD_NoXblivion)
 #   --with-data     also copy the game data, data and Data2 (about 6 GB)
+#   --only-nro      only build the .nro (used by the updater); no SD card folder
 #   --yes           answer yes to every question
 #   --work FOLDER   build folder (default: ~/noxblivion)
 set -euo pipefail
@@ -13,14 +14,15 @@ AQUI=$(cd "$(dirname "$0")" && pwd)
 mal() { echo; echo "ERROR: $1" >&2; exit 1; }
 SHA=634dd8a253da30242b8770c658c3bd4374d052e8660eaaa6a1cb3f83e94e1469     # GOTY disc 1
 SHA_USA=7564b78a3e67e16202687304ec3f6c358f97a46b82d7a5fcbcb1a2c861259dbc # GOTY (USA) disc 1: same game code, different header
-XEX=""; SD=""; DATOS=0; SI=0; BASE=${NOX_TRABAJO:-$HOME/noxblivion}
+XEX=""; SD=""; DATOS=0; SI=0; SOLO=0; BASE=${NOX_TRABAJO:-$HOME/noxblivion}
 while [ $# -gt 0 ]; do
   case "$1" in
     --sd) SD=${2:-}; shift; [ -n "$SD" ] || mal "--sd needs a folder";;
     --work|--trabajo) BASE=${2:-}; shift; [ -n "$BASE" ] || mal "--work needs a folder";;
     --with-data|--con-datos) DATOS=1;;
+    --only-nro) SOLO=1;;
     --yes|-y|--si) SI=1;;
-    -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
+    -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
     -*) mal "unknown option: $1";;
     *) XEX=$1;;
   esac; shift
@@ -28,9 +30,9 @@ done
 pregunta() { [ "$SI" = 1 ] && return 0; local r; read -r -p "$1 [y/N] " r || return 1; case "$r" in y|Y|yes|YES|s|S) return 0;; *) return 1;; esac; }
 
 [ "$(id -u)" != 0 ] || mal "do not run it as root"
-echo "== NoXblivion 1.0.8 =="
+echo "== NoXblivion $(sed -n 's/^version=//p' "$AQUI/latest.txt") =="
 # ---- 1. tu copia del juego
-[ -n "$XEX" ] || { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+[ -n "$XEX" ] || { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 [ -d "$XEX" ] && XEX="$XEX/default.xex"
 [ -f "$XEX" ] || mal "cannot find $XEX"
 XEX=$(readlink -f "$XEX"); DISCO=$(dirname "$XEX")
@@ -114,11 +116,15 @@ if [ ! -f "$W/switch/libuam.a" ] || [ "$(cat "$W/uam_hecho" 2>/dev/null)" != "$U
 fi
 # el perfil (contadores de una partida, sin codigo del juego) solo vale con la misma version de GCC con la que se midio
 PGO=no
-if [ "$("$DEVKITPRO/devkitA64/bin/aarch64-none-elf-gcc" -dumpfullversion)" = 16.1.0 ]; then PGO=use; [ -f "$W/switch/pgo/listo" ] || tar xJf "$SRC/config/pgo.tar.xz" -C "$W/switch"
+if [ "$("$DEVKITPRO/devkitA64/bin/aarch64-none-elf-gcc" -dumpfullversion)" = 16.1.0 ]; then PGO=use
+  PGOID=$(sha256sum "$SRC/config/pgo.tar.xz" | cut -d' ' -f1)   # cada version puede traer un perfil nuevo
+  [ "$(cat "$W/pgo_hecho" 2>/dev/null)" = "$PGOID" ] || { tar xJf "$SRC/config/pgo.tar.xz" -C "$W/switch"; echo "$PGOID" > "$W/pgo_hecho"; }
 else echo "     (devkitA64 is not GCC 16.1.0: building without the profile; slightly slower)"; fi
 rm -f "$W/switch/oblivion.nro"
 paso env PGO=$PGO bash "$SRC/tools/build_switch.sh" "$W"
 [ -f "$W/switch/oblivion.nro" ] || mal "the .nro was not created (log: $LOG)"
+cmp -s "$XEX" "$BASE/default.xex" || cp "$XEX" "$BASE/default.xex"   # para que el actualizador no lo vuelva a pedir
+if [ "$SOLO" = 1 ]; then echo "     built: $W/switch/oblivion.nro"; exit 0; fi
 
 # ---- 5. carpeta para la SD
 [ -n "$SD" ] || SD="$AQUI/SD_NoXblivion"

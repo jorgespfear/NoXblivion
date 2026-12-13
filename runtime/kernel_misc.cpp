@@ -33,6 +33,33 @@ GUEST_IMPORT(KeQueryPerformanceFrequency)
     ctx.r3.u64 = 50000000ull;
 }
 
+#ifndef __SWITCH__
+#include <execinfo.h>
+#include <cstdlib>
+#include <vector>
+#include <map>
+#include <mutex>
+#include <sys/syscall.h>
+#include <unistd.h>
+extern std::atomic<int> g_hiloJuego;
+static void SleepDiag(int64_t interval)
+{
+    static std::mutex mu; static std::map<std::vector<void*>, std::pair<long, int64_t>> m; static auto t0 = std::chrono::steady_clock::now();
+    void* bt[8]; int n = backtrace(bt, 8);
+    std::lock_guard<std::mutex> g(mu);
+    auto& e = m[std::vector<void*>(bt + 2, bt + n)]; e.first++; e.second = interval;
+    if (std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10)) return;
+    t0 = std::chrono::steady_clock::now();
+    for (auto& [k, v] : m)
+    {
+        std::fprintf(stderr, "[sleepdiag] %ld llamadas intervalo=%lld:", v.first, (long long)v.second);
+        char** sy = backtrace_symbols(k.data(), (int)k.size());
+        for (size_t i = 0; i < k.size(); i++) { const char* q = std::strchr(sy[i], '('); std::fprintf(stderr, " %.60s", q ? q + 1 : sy[i]); }
+        std::fprintf(stderr, "\n"); std::free(sy);
+    }
+    m.clear();
+}
+#endif
 // NTSTATUS KeDelayExecutionThread(KPROCESSOR_MODE mode, BOOLEAN alertable, LARGE_INTEGER* interval)
 // interval < 0: relativo, en unidades de 100 ns.
 GUEST_IMPORT(KeDelayExecutionThread)
@@ -58,6 +85,11 @@ GUEST_IMPORT(KeDelayExecutionThread)
             std::fprintf(stderr, "\n");
         }
     }
+#ifndef __SWITCH__
+    // 30AH (diagnostico, PC): OBLIVION_SLEEPDIAG=1 cuenta los Sleep del hilo del juego por pila del anfitrion (cada 10 s)
+    static const bool sdiag = std::getenv("OBLIVION_SLEEPDIAG") != nullptr;
+    if (sdiag && (int)syscall(SYS_gettid) == g_hiloJuego.load(std::memory_order_relaxed)) SleepDiag(interval);
+#endif
     if (interval < 0)
         std::this_thread::sleep_for(std::chrono::nanoseconds((-interval) * 100));
     else

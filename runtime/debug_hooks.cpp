@@ -10,6 +10,15 @@
 extern "C" PPC_FUNC(__imp__sub_82110650);
 extern "C" PPC_FUNC(__imp__sub_8255CE38);
 extern "C" PPC_FUNC(__imp__sub_82789040);
+// 30AA (medida): tiempo del hilo del juego dentro de las esperas a la GPU (dan vueltas: en el PC cuentan como CPU). [cpujuego] lo resta.
+thread_local bool t_isGameThread = false; std::atomic<long long> g_gameWaitNs{0};
+static thread_local int t_gwDepth = 0;
+struct GameWaitScope
+{
+    std::chrono::steady_clock::time_point t0; bool on;
+    GameWaitScope() : on(t_isGameThread && t_gwDepth++ == 0) { if (on) t0 = std::chrono::steady_clock::now(); else if (t_isGameThread) {} }
+    ~GameWaitScope() { if (t_isGameThread) { if (on) g_gameWaitNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(); t_gwDepth--; } }
+};
 extern "C" PPC_FUNC(__imp__sub_827890A0);
 extern "C" PPC_FUNC(__imp__sub_82789018);
 void GpuDumpState();
@@ -406,7 +415,7 @@ PPC_FUNC(sub_8255CE38)
     auto t0 = std::chrono::steady_clock::now();
     g_bofN++; { extern thread_local bool t_lkArm; if (t_lkArm) g_bofArmadas++; }
     t_bofT0 = t0; t_inBof = true;
-    __imp__sub_8255CE38(ctx, base);
+    { GameWaitScope gw; __imp__sub_8255CE38(ctx, base); }
     t_inBof = false;
     const long wus = (long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
     g_fenceWaitUs += wus;
@@ -627,6 +636,7 @@ void CarasReport()
 }
 PPC_FUNC(sub_82789040)
 {
+    GameWaitScope gw;   // 30AA
     if (t_caraSkip) { g_caraSalta++; ctx.r3.u64 = 1; return; }
     static const bool prof = std::getenv("OBLIVION_PROFILE") != nullptr, force = std::getenv("OBLIVION_WAIT640") != nullptr;
     const uint32_t obj = ctx.r3.u32;
@@ -1306,12 +1316,40 @@ bool GpuShadowAdd2(uint32_t cpuAddr, uint32_t n, uint32_t fence, uint32_t donePt
 static thread_local int t_otraEspera = 0;
 static std::atomic<long> g_otraArmada{0}, g_otraN{0};
 extern "C" PPC_FUNC(__imp__sub_8255C070); extern "C" PPC_FUNC(__imp__sub_8255BFC0); extern "C" PPC_FUNC(__imp__sub_8256E200);
-PPC_FUNC(sub_8255C070) { g_otraN++; t_otraEspera++; __imp__sub_8255C070(ctx, base); t_otraEspera--; }
-PPC_FUNC(sub_8255BFC0) { g_otraN++; t_otraEspera++; __imp__sub_8255BFC0(ctx, base); t_otraEspera--; }
-PPC_FUNC(sub_8256E200) { g_otraN++; t_otraEspera++; __imp__sub_8256E200(ctx, base); t_otraEspera--; }
+PPC_FUNC(sub_8255C070) { GameWaitScope gw; g_otraN++; t_otraEspera++; __imp__sub_8255C070(ctx, base); t_otraEspera--; }
+PPC_FUNC(sub_8255BFC0) { GameWaitScope gw; g_otraN++; t_otraEspera++; __imp__sub_8255BFC0(ctx, base); t_otraEspera--; }
+PPC_FUNC(sub_8256E200) { GameWaitScope gw; g_otraN++; t_otraEspera++; __imp__sub_8256E200(ctx, base); t_otraEspera--; }
 void OtraEsperaReport()
 {
     std::fprintf(stderr, "[copias] 10 s: otras esperas de la GPU (anillo lleno...) %ld llamadas; %ld vueltas durante un bloqueo armado (antes: falso hecho)\n", g_otraN.exchange(0), g_otraArmada.exchange(0));
+}
+// ---- 30AF: parametros del bufer de ordenes de Direct3D (sub_8255D7A8 = SetRingBufferParameters(dispositivo, parametros)) ----------
+// parametros: +0 Flags, +4 PrimarySize (0 = 32 KB), +8 pPrimary, +12 SecondarySize (0 = 2 MB), +16 pSecondary, +20 SegmentCount (0 = 32).
+// El juego pide 64 KB / 2 MB / 32 trozos (registro del PC). OJO: la espera de tipo 15 (sub_8255D210, ~5 % del hilo del juego en la
+// .135) NO es falta de sitio en este anillo: sale una vez por fotograma desde Present (sub_8255F5E0) y espera la valla del fotograma
+// de hace dos (+14040/+14044 alternando): es el limite de Direct3D de 2 fotogramas en cola. Agrandar el anillo no la cambia.
+// OBLIVION_ANILLO_MB=n pone el secundario a n MB si el juego no da su propia memoria (prueba; 0 = como lo pida el juego).
+extern "C" PPC_FUNC(__imp__sub_8255D7A8);
+PPC_FUNC(sub_8255D7A8)
+{
+    const uint32_t p = ctx.r4.u32;
+    static const uint32_t kMb = [] { const char* e = std::getenv("OBLIVION_ANILLO_MB"); return e ? (uint32_t)std::atoi(e) : 0u; }();
+    if (p)
+    {
+        std::fprintf(stderr, "[anillo] SetRingBufferParameters: flags=%08X primario=%u (%08X) secundario=%u (%08X) trozos=%u\n",
+                     GLoad32(p), GLoad32(p + 4), GLoad32(p + 8), GLoad32(p + 12), GLoad32(p + 16), GLoad32(p + 20));
+        if (kMb && GLoad32(p + 16) == 0)
+        {
+            const uint32_t viejo = GLoad32(p + 12) ? GLoad32(p + 12) : 0x200000u, nuevo = kMb << 20;
+            if (nuevo > viejo)
+            {
+                const uint32_t tr = GLoad32(p + 20) ? GLoad32(p + 20) : 32u;
+                GStore32(p + 12, nuevo); GStore32(p + 20, tr * (nuevo / viejo));   // mismo tamano de trozo, mas trozos
+                std::fprintf(stderr, "[anillo] secundario %u -> %u bytes, trozos %u -> %u\n", viejo, nuevo, tr, GLoad32(p + 20));
+            }
+        }
+    }
+    __imp__sub_8255D7A8(ctx, base);
 }
 PPC_FUNC(sub_82569A20)
 {
@@ -1336,6 +1374,29 @@ PPC_FUNC(sub_82569A20)
         t_lkArm = false;
         ctx.r3.u64 = 0;   // "hecho": BlockOnFence sale del bucle
         return;
+    }
+    // 30AD: vigilante de Direct3D desarmado. Check apunta en blocker+4 el ultimo instante (KTHREAD+88 del hilo, ms) en que la valla
+    // avanzo; si pasan 2000 sin avanzar declara "The GPU appears to be hung", marca el dispositivo como colgado (+10433 |= 6) y desde
+    // entonces todas las esperas salen sin esperar: el juego se queda para siempre a 0 fps. En Eden pasaba en la carga de la ciudad (la GPU
+    // tarda >2 s con dibujos por software lentos) segun como cayeran los tiempos del hilo del juego; en la consola podria pasar con una
+    // compilacion de shaders larga. Ahora se renueva ese instante en cada vuelta (la espera sigue hasta que la valla llega) y se avisa con
+    // [vigia]. OBLIVION_VIGIA=1 lo deja como en la consola original.
+    {
+        static const bool kVigia = [] { const char* e = std::getenv("OBLIVION_VIGIA"); return e && std::atoi(e) == 1; }();
+        const uint32_t blk = ctx.r3.u32;
+        if (!kVigia && blk)
+        {
+            const uint32_t now = GLoad32(GLoad32(ctx.r13.u32 + 256) + 88), dev = GLoad32(blk);
+            const uint32_t dp = dev ? GLoad32(dev + 10384) : 0, valla = dp ? GLoad32(dp) : 0;
+            static thread_local uint32_t t_vBlk = 0, t_vValla = 0, t_vT = 0; static thread_local bool t_vAvisado = false;
+            if (blk != t_vBlk || valla != t_vValla) { t_vBlk = blk; t_vValla = valla; t_vT = now; t_vAvisado = false; }
+            else if (now - t_vT >= 2000 && !t_vAvisado)
+            {
+                t_vAvisado = true; static std::atomic<int> nv{0};
+                if (nv++ < 20) std::fprintf(stderr, "[vigia] la GPU lleva %u ms sin avanzar la valla: Direct3D la habria dado por colgada (se sigue esperando)\n", now - t_vT);
+            }
+            GStore32(blk + 4, now);
+        }
     }
     __imp__sub_82569A20(ctx, base);
 }
@@ -1757,4 +1818,59 @@ PPC_FUNC(sub_828E2948)
         std::fprintf(stderr, "\n"); m.clear();
     }
 #endif
+}
+// 30AH (diagnostico): OBLIVION_FGLIST=1 mide la lista que recorre sub_822B8440 (BSFaceGenManager, 1,1 % propio del hilo del
+// juego en la .135): nodos por llamada y cuantos piden trabajo. Cada 10 s.
+extern "C" PPC_FUNC(__imp__sub_822B8440);
+PPC_FUNC(sub_822B8440)
+{
+    static const bool diag = std::getenv("OBLIVION_FGLIST") != nullptr;
+    if (diag)
+    {
+        static std::atomic<long> llamadas{0}, nodos{0}, trabajo{0}; static auto t0 = std::chrono::steady_clock::now();
+        long n = 0, w = 0;
+        for (uint32_t p = GLoad32(0x82A8B824u + 4); p && n < 100000; p = GLoad32(p), n++)
+        {
+            const uint32_t e = GLoad32(p + 8), o = GLoad32(e);
+            if (o && GLoad32(o + 60) && GLoad8(e + 9) == 1 && !GLoad8(e + 10) && !GLoad8(e + 11)) w++;
+        }
+        llamadas++; nodos += n; trabajo += w;
+        if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(10))
+        {
+            t0 = std::chrono::steady_clock::now(); const long c = llamadas.exchange(0);
+            std::fprintf(stderr, "[fglist] 10 s: %ld llamadas, %.1f nodos por llamada, %ld con trabajo\n", c, c ? (double)nodos.exchange(0) / c : 0.0, trabajo.exchange(0));
+        }
+    }
+    __imp__sub_822B8440(ctx, base);
+}
+// 30AJ (diagnostico, PC): OBLIVION_IDLEDIAG=1 cuenta quien llama a sub_8255D6D8 (esperar a que la GPU acabe todo; tipo 14, 2,5 % del
+// hilo del juego en la .135) por pila del anfitrion, cada 10 s.
+#ifndef __SWITCH__
+#include <execinfo.h>
+#endif
+extern "C" PPC_FUNC(__imp__sub_8255D6D8);
+PPC_FUNC(sub_8255D6D8)
+{
+#ifndef __SWITCH__
+    static const bool diag = std::getenv("OBLIVION_IDLEDIAG") != nullptr;
+    if (diag)
+    {
+        static std::mutex mu; static std::map<std::vector<void*>, long> m; static auto t0 = std::chrono::steady_clock::now();
+        void* bt[7]; int n = backtrace(bt, 7);
+        std::lock_guard<std::mutex> g(mu); m[std::vector<void*>(bt + 1, bt + n)]++;
+        if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(10))
+        {
+            t0 = std::chrono::steady_clock::now();
+            for (auto& [k, v] : m)
+            {
+                std::fprintf(stderr, "[idlediag] %ld llamadas:", v);
+                char** sy = backtrace_symbols(k.data(), (int)k.size());
+                for (size_t i = 0; i < k.size(); i++) { const char* q = std::strchr(sy[i], '('); std::fprintf(stderr, " %.40s", q ? q + 1 : sy[i]); }
+                std::fprintf(stderr, "\n"); std::free(sy);
+            }
+            m.clear();
+        }
+    }
+#endif
+    __imp__sub_8255D6D8(ctx, base);
 }

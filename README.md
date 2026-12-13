@@ -1,6 +1,6 @@
 <p align="center"><img src="switch/icono/icono_1024.png" width="256" alt="NoXblivion"></p>
 
-# NoXblivion 1.0.8
+# NoXblivion 1.0.9
 
 **[English](#english) · [Castellano](#castellano)**
 
@@ -108,6 +108,18 @@ wsl --install -d Ubuntu
 - Your saves, `config.txt` and settings on the SD card are not overwritten when updating.
 - Tested on Ubuntu 26.04 under WSL with the tools already installed; automatic installation of the tools on a clean system is untested.
 
+## Updating
+
+A ready-made `.nro` cannot be downloaded from here (it would contain game code), so updates are built on your PC from your own game and sent to the console over Wi-Fi.
+
+1. On the console, the settings window tells you when there is a newer version (it only reads [`latest.txt`](latest.txt) from this repository; turn it off with "New version notice"). Press **−** to open the **Update** screen: it shows the console's IP address and a code.
+2. On the PC, open **`NoXblivion-Updater.bat`** (Linux: `./update.sh`). It downloads the new version, builds it and sends it. It asks for the IP address and the code the first time.
+3. When the console says it is done, close NoXblivion and open it again. The previous version is kept next to it as `oblivion.nro.anterior`.
+
+- PC and console must be on the same network. The console only accepts a file from someone who knows the code, and only while that screen is open.
+- If you come from 1.0.8 or older, install 1.0.9 the usual way once (installer and SD card); the Wi-Fi update works from 1.0.9 on.
+- Saves, `config.txt` and settings are not touched.
+
 ## Building by hand
 
 Linux or WSL with `git`, `cmake`, `ninja`, `clang` (15+), `python3` and devkitPro (`switch-dev switch-mesa switch-sdl2 switch-ffmpeg deko3d`):
@@ -152,6 +164,7 @@ The result is `work/switch/oblivion.nro`. `build_uam_switch.sh` also needs `meso
 | [`config/`](config) | Addresses and jump tables XenonRecomp needs, and the profile (execution counters, no game code) |
 | [`patches/`](patches) | XenonRecomp and uam patches |
 | [`install.sh`](install.sh), [`NoXblivion-Installer.bat`](NoXblivion-Installer.bat) | Installer |
+| [`update.sh`](update.sh), [`NoXblivion-Updater.bat`](NoXblivion-Updater.bat), [`latest.txt`](latest.txt) | Wi-Fi updater and the version it looks for |
 | [`sd/`](sd) | Sample `config.txt` |
 | [`switch/icono/`](switch/icono) | Original project icon |
 | [`docs/`](docs) | deko3d engine notes (Spanish) |
@@ -280,6 +293,18 @@ wsl --install -d Ubuntu
 - Al actualizar no se pisan tus partidas, `config.txt` ni tus ajustes de la SD.
 - Probado en Ubuntu 26.04 con WSL y los programas ya instalados; la instalación automática de los programas en un sistema limpio está sin probar.
 
+## Actualizar
+
+Aquí no se puede descargar un `.nro` ya hecho (llevaría código del juego), así que las actualizaciones se generan en tu PC con tu propio juego y se envían a la consola por wifi.
+
+1. En la consola, la ventana de configuración avisa cuando hay una versión más nueva (solo lee [`latest.txt`](latest.txt) de este repositorio; se quita con «Avisar de versiones nuevas»). Pulsa **−** para abrir la pantalla **Actualizar**: enseña la dirección IP de la consola y un código.
+2. En el PC, abre **`NoXblivion-Updater.bat`** (en Linux, `./update.sh`). Descarga la versión nueva, la genera y la envía. La primera vez pide la dirección IP y el código.
+3. Cuando la consola diga que está listo, cierra NoXblivion y vuelve a abrirlo. La versión anterior queda al lado como `oblivion.nro.anterior`.
+
+- El PC y la consola tienen que estar en la misma red. La consola solo acepta un fichero de quien sepa el código, y solo con esa pantalla abierta.
+- Si vienes de la 1.0.8 o anterior, instala la 1.0.9 una vez de la forma normal (instalador y tarjeta SD); la actualización por wifi funciona a partir de la 1.0.9.
+- No se tocan tus partidas, `config.txt` ni tus ajustes.
+
 ## Generarlo a mano
 
 En Linux o WSL (Ubuntu). Hace falta `git`, `cmake`, `ninja`, `clang` (15 o más), `python3` y [devkitPro](https://devkitpro.org/wiki/Getting_Started) con estos paquetes:
@@ -334,6 +359,7 @@ bash tools/build_switch.sh work
 | [`config/`](config) | Direcciones y tablas de saltos que necesita XenonRecomp, y el perfil (contadores de ejecución, sin código del juego) |
 | [`patches/`](patches) | Parches de XenonRecomp y de uam |
 | [`install.sh`](install.sh), [`NoXblivion-Installer.bat`](NoXblivion-Installer.bat) | Instalador |
+| [`update.sh`](update.sh), [`NoXblivion-Updater.bat`](NoXblivion-Updater.bat), [`latest.txt`](latest.txt) | Actualizador por wifi y la versión que consulta |
 | [`sd/`](sd) | `config.txt` de ejemplo |
 | [`switch/icono/`](switch/icono) | Icono original del proyecto |
 | [`docs/`](docs) | Notas del motor deko3d |

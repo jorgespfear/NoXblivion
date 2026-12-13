@@ -5,6 +5,8 @@
 // El nucleo (opciones, dibujo) no depende de la consola: tools/pruebas/menu_test.cpp lo prueba en el PC.
 #include "config_menu.h"
 #include "config_font.h"
+#include "update_core.h"
+#include "version.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -17,7 +19,7 @@ constexpr int W = 1280, H = 720;
 struct Str { const char* t[2]; };                                       // español, inglés
 struct Choice { const char* id; Str label; const char* ini; };          // ini: "nombre=valor;..." del motor (vacio = como la Xbox)
 struct Opt { const char* key; Str title, help1, help2; int n, rec, xbox, fast; Choice c[9]; };
-enum { O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_VSYNC, O_FPS, O_CONT, O_CPU, O_GPU, O_MEM, O_SHPRE, O_EXPC, O_ML, O_GL, O_VER, O_N };   // (desde O_VSYNC no cambian con el perfil)
+enum { O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_VSYNC, O_FPS, O_CONT, O_CPU, O_GPU, O_MEM, O_SHPRE, O_EXPC, O_ML, O_GL, O_VER, O_ACT, O_N };   // (desde O_VSYNC no cambian con el perfil)
 constexpr Opt kOpt[O_N] = {
     {"distancia", {"Distancia de dibujado", "Draw distance"}, {"Hasta dónde se ven los objetos, los personajes y la hierba en el exterior.", "How far objects, characters and grass are drawn outdoors."},
      {"Más lejos = más bonito, pero menos fotogramas.", "Farther looks better but lowers the frame rate."}, 3, 0, 0, 0,
@@ -80,16 +82,21 @@ constexpr Opt kOpt[O_N] = {
      {{"disco", {"El del disco", "Disc language"}, ""}}},
     {"ventana", {"Mostrar esta ventana", "Show this window"}, {"Siempre al abrir el juego, o sólo si mantienes pulsado L mientras se abre.", "Every time the game starts, or only while holding L as it starts."}, {"", ""}, 2, 0, 0, 0,
      {{"siempre", {"Siempre", "Always"}, ""}, {"l", {"Sólo manteniendo L", "Only holding L"}, ""}}},
+    // 1.0.9: mirar en GitHub (latest.txt) si hay una version mas nueva. Solo mira y avisa; no descarga ni envia nada mas
+    {"buscar_versiones", {"Avisar de versiones nuevas", "New version notice"}, {"Al abrir esta ventana mira en GitHub si hay un NoXblivion más nuevo.", "When this window opens, checks GitHub for a newer NoXblivion."},
+     {"Sólo avisa. Para actualizar pulsa - (hace falta el PC).", "It only tells you. Press - to update (a PC is needed)."}, 2, 0, 0, 0,
+     {{"si", {"Activado", "On"}, ""}, {"no", {"Desactivado", "Off"}, ""}}},
 };
 constexpr Str kPerf[4] = {{"Recomendado", "Recommended"}, {"Xbox 360 original", "Original Xbox 360"}, {"Más fotogramas", "More frames"}, {"Personalizado", "Custom"}};
 // estado (datos simples, sin constructores)
+UpdInfo g_new; bool g_hayNew, g_updAsk;   // version nueva encontrada; pulsado "Actualizar"
 int g_v[O_N]; int g_sel; bool g_dirty; const Str* g_msg; bool g_iniD;
 char g_pk[7][40]; int g_nPk;   // idiomas del juego encontrados en la tarjeta (nombre de la carpeta)
 constexpr Str kMsgRec = {"Valores recomendados puestos. Pulsa Y para guardarlos.", "Recommended values set. Press Y to save them."},
               kMsgOk = {"Guardado: se usará cada vez que abras el juego.", "Saved: it will be used every time you start the game."},
               kMsgErr = {"No se ha podido guardar en la tarjeta SD.", "Could not save to the SD card."};
 // filas en pantalla: primero los idiomas (29GV: el de la ventana, en ingles por defecto), luego el perfil (-1) y el resto
-constexpr int kRow[] = {O_ML, O_GL, -1, O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_VSYNC, O_FPS, O_CPU, O_GPU, O_MEM, O_CONT, O_SHPRE, O_EXPC, O_VER};
+constexpr int kRow[] = {O_ML, O_GL, -1, O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_VSYNC, O_FPS, O_CPU, O_GPU, O_MEM, O_CONT, O_SHPRE, O_EXPC, O_VER, O_ACT};
 constexpr int kRows = O_N + 1; static_assert(sizeof kRow / sizeof *kRow == kRows);
 const char* L(const Str& s) { return s.t[g_v[O_ML] ? 1 : 0]; }
 int OptN(int o) { return o == O_GL ? 1 + g_nPk : kOpt[o].n; }
@@ -138,10 +145,10 @@ void Text(int fi, int x, int y, const char* s, uint32_t col)
         x += g->adv;
     }
 }
-constexpr int kX = 110, kRW = 1060, kY0 = 90, kRH = 26, kVX = 640, kVW = 510;
+constexpr int kX = 110, kRW = 1060, kY0 = 88, kRH = 25, kVX = 640, kVW = 510;
 struct Btn { int x, w, key; const char* letter; Str label; };
-constexpr int kBY = 656, kBH = 48;
-constexpr Btn kBtns[3] = {{110, 330, CFG_RESTABLECER, "X", {"Restablecer", "Reset"}}, {475, 330, CFG_GUARDAR, "Y", {"Guardar", "Save"}}, {840, 330, CFG_JUGAR, "+", {"Jugar", "Play"}}};
+constexpr int kBY = 662, kBH = 46;
+constexpr Btn kBtns[4] = {{110, 250, CFG_RESTABLECER, "X", {"Restablecer", "Reset"}}, {380, 250, CFG_ACTUALIZAR, "-", {"Actualizar", "Update"}}, {650, 250, CFG_GUARDAR, "Y", {"Guardar", "Save"}}, {920, 250, CFG_JUGAR, "+", {"Jugar", "Play"}}};
 }  // namespace
 
 bool CfgLoad(const char* path)
@@ -198,8 +205,9 @@ bool CfgKey(int key, const char* path)
     if (key & CFG_ABAJO) g_sel = (g_sel + 1) % kRows;
     if (key & CFG_IZQ) Change(g_sel, -1);
     if (key & CFG_DER) Change(g_sel, 1);
-    if (key & CFG_RESTABLECER) { for (int o = 0; o < O_N; o++) if (o != O_ML && o != O_GL) g_v[o] = kOpt[o].rec; g_dirty = true; g_msg = &kMsgRec; }
+    if (key & CFG_RESTABLECER) { for (int o = 0; o < O_N; o++) if (o != O_ML && o != O_GL && o != O_ACT) g_v[o] = kOpt[o].rec; g_dirty = true; g_msg = &kMsgRec; }
     if (key & CFG_GUARDAR) { if (CfgSave(path)) { g_dirty = false; g_msg = &kMsgOk; } else g_msg = &kMsgErr; }
+    if (key & CFG_ACTUALIZAR) g_updAsk = true;
     return (key & CFG_JUGAR) != 0;
 }
 bool CfgTouch(int x, int y, const char* path)
@@ -213,24 +221,26 @@ void CfgDraw(uint32_t* px, int stride)
     Init(); P = px; S = stride;
     for (int y = 0; y < H; y++) { const uint32_t c = Mix(RGB(30, 23, 14), RGB(12, 9, 6), y * 255 / H); for (int x = 0; x < W; x++) P[y * S + x] = c; }
     Text(2, kX, 20, L({"Configuración", "Settings"}), kGold);
-    const char* st = g_dirty ? L({"Cambios sin guardar", "Unsaved changes"}) : "";
-    Text(0, kX + kRW - TextW(0, st), 40, st, kGold);
-    Rect(kX, 84, kRW, 2, kLine);
+    char st[64]; std::snprintf(st, sizeof st, "NoXblivion %s", NOX_VERSION); uint32_t sc = kDim;
+    if (g_hayNew) { std::snprintf(st, sizeof st, L({"Versión nueva: %s (pulsa -)", "New version: %s (press -)"}), g_new.ver); sc = kGold; }
+    Text(g_hayNew ? 1 : 0, kX + kRW - TextW(g_hayNew ? 1 : 0, st), 40, st, sc);
+    if (g_dirty) Text(0, kX + TextW(2, L({"Configuración", "Settings"})) + 40, 40, L({"Cambios sin guardar", "Unsaved changes"}), kGold);
+    Rect(kX, 82, kRW, 2, kLine);
     for (int r = 0; r < kRows; r++)
     {
         const int y = kY0 + r * kRH; const bool sel = r == g_sel; const int o = kRow[r];
-        if (sel) { Rect(kX, y, kRW, kRH - 3, kSelBg); Frame(kX, y, kRW, kRH - 3, kGold); }
+        if (sel) { Rect(kX, y + 1, kRW, kRH + 1, kSelBg); Frame(kX, y + 1, kRW, kRH + 1, kGold); }
         Text(sel ? 1 : 0, kX + 22, y, o >= 0 ? L(kOpt[o].title) : L({"Perfil", "Profile"}), sel ? kGold : kText);
         const char* v = o >= 0 ? ChLabel(o, g_v[o]) : L(kPerf[GetPerf()]);
         Text(1, kVX + (kVW - TextW(1, v)) / 2, y, v, sel ? kGold : kText);
-        Tri(kVX + 22, y + (kRH - 3) / 2, 14, -1, sel ? kGold : kLine); Tri(kVX + kVW - 22, y + (kRH - 3) / 2, 14, 1, sel ? kGold : kLine);
+        Tri(kVX + 22, y + kRH / 2 + 1, 14, -1, sel ? kGold : kLine); Tri(kVX + kVW - 22, y + kRH / 2 + 1, 14, 1, sel ? kGold : kLine);
     }
-    const int hy = kY0 + kRows * kRH + 6;
+    const int hy = kY0 + kRows * kRH + 7;
     const int so = kRow[g_sel];
     const char* h1 = so >= 0 ? L(kOpt[so].help1) : L({"Recomendado para la Switch, como la Xbox 360, o lo que da más fotogramas.", "Recommended for Switch, like the Xbox 360, or whatever gives more frames."});
     const char* h2 = g_msg ? L(*g_msg) : so >= 0 ? L(kOpt[so].help2) : L({"Si cambias cualquier opción suelta, pasa a Personalizado.", "Changing any single option switches to Custom."});
     Rect(kX, hy - 4, kRW, 2, kLine);
-    Text(0, kX, hy + 6, h1, kDim); Text(g_msg ? 1 : 0, kX, hy + 36, h2, g_msg ? kGold : kDim);
+    Text(0, kX, hy + 2, h1, kDim); Text(g_msg ? 1 : 0, kX, hy + 30, h2, g_msg ? kGold : kDim);
     for (const Btn& b : kBtns)
     {
         const bool main = b.key == CFG_JUGAR;
@@ -240,11 +250,91 @@ void CfgDraw(uint32_t* px, int stride)
     }
 }
 
+bool CfgWantCheck() { Init(); return g_v[O_ACT] == 0; }
+bool CfgUpdateAsked() { const bool r = g_updAsk; g_updAsk = false; return r; }
+void CfgSetNew(const UpdInfo* i) { g_hayNew = i != nullptr; if (i) g_new = *i; }
+// Texto en varias lineas de ancho w; devuelve la y siguiente
+static int Wrap(int fi, int x, int y, int w, const char* s, uint32_t col)
+{
+    char l[256]; int n = 0, cut = 0; l[0] = 0;
+    for (const char* p = s;; p++)
+    {
+        if (*p == ' ' || !*p)
+        {
+            l[n] = 0;
+            if (cut && TextW(fi, l) > w) { l[cut] = 0; Text(fi, x, y, l, col); y += 30; n = (int)std::strlen(l + cut + 1); std::memmove(l, l + cut + 1, n + 1); }
+            cut = n;
+        }
+        if (!*p) break;
+        if (n < (int)sizeof l - 2) l[n++] = *p;
+    }
+    l[n] = 0; Text(fi, x, y, l, col); return y + 30;
+}
+void CfgDrawUpdate(uint32_t* px, int stride, const char* ip, const char* code, int state, int pct, const char* ver)
+{
+    Init(); P = px; S = stride;
+    for (int y = 0; y < H; y++) { const uint32_t c = Mix(RGB(30, 23, 14), RGB(12, 9, 6), y * 255 / H); for (int x = 0; x < W; x++) P[y * S + x] = c; }
+    Text(2, kX, 20, L({"Actualizar", "Update"}), kGold); Rect(kX, 82, kRW, 2, kLine);
+    char b[128]; int y = 98;
+    std::snprintf(b, sizeof b, L({"Tienes NoXblivion %s.", "You have NoXblivion %s."}), NOX_VERSION); Text(0, kX, y, b, kText);
+    if (g_hayNew)
+    {
+        std::snprintf(b, sizeof b, L({"Hay una versión nueva: %s", "There is a new version: %s"}), g_new.ver); Text(1, kX, y + 30, b, kGold);
+        Wrap(0, kX, y + 60, kRW, g_new.txt[g_v[O_ML] ? 1 : 0], kDim);
+    }
+    y = 236;
+    const Str pas[3] = {{"1. En el PC, abre NoXblivion-Updater.bat (Linux: update.sh).", "1. On the PC, open NoXblivion-Updater.bat (Linux: update.sh)."},
+                        {"2. Cuando lo pida, escribe allí estos datos (el código sólo la primera vez):", "2. When asked, type this there (the code only the first time):"},
+                        {"3. El PC prepara la versión nueva con tu juego y la envía aquí. Puede tardar varios minutos.", "3. The PC builds the new version from your game and sends it here. It can take several minutes."}};
+    Text(0, kX, y, L(pas[0]), kText); Text(0, kX, y + 34, L(pas[1]), kText);
+    Rect(kX, y + 72, kRW, 76, kBtn); Frame(kX, y + 72, kRW, 76, kLine);
+    const bool red = state != UP_SINRED && ip && *ip;
+    if (red)
+    {
+        char cd[12]; std::snprintf(cd, sizeof cd, "%.4s-%s", code, code + 4);
+        Text(0, kX + 30, y + 96, L({"Dirección IP", "IP address"}), kDim); Text(2, kX + 170, y + 80, ip, kGold);
+        Text(0, kX + 640, y + 96, L({"Código", "Code"}), kDim); Text(2, kX + 740, y + 80, cd, kGold);
+    }
+    else Text(1, kX + 30, y + 96, L({"La consola no está conectada a la red.", "The console is not connected to the network."}), kGold);
+    Text(0, kX, y + 162, L(pas[2]), kText);
+    Text(0, kX, y + 194, L({"Tus partidas y ajustes no se tocan. La versión de ahora queda guardada como oblivion.nro.anterior.", "Your saves and settings are not touched. The current version is kept as oblivion.nro.anterior."}), kDim);
+    static constexpr Str e[] = {{"Esperando al PC...", "Waiting for the PC..."}, {"PC conectado.", "PC connected."}, {"El PC está descargando la versión nueva...", "The PC is downloading the new version..."},
+        {"El PC está preparando la versión nueva...", "The PC is building the new version..."}, {"Recibiendo NoXblivion %s...", "Receiving NoXblivion %s..."}, {"¡Listo! Ya tienes NoXblivion %s. Cierra y vuelve a abrirlo.", "Done! You now have NoXblivion %s. Close it and open it again."},
+        {"Ya tienes la versión más nueva.", "You already have the newest version."}, {"El PC no ha podido preparar la versión nueva. Mira el mensaje en el PC.", "The PC could not build the new version. See the message on the PC."},
+        {"El código escrito en el PC no es el de esta pantalla.", "The code typed on the PC does not match this screen."}, {"Se ha cortado la conexión. No ha cambiado nada; esperando al PC...", "The connection was lost. Nothing has changed; waiting for the PC..."},
+        {"No se ha podido guardar en la tarjeta SD (¿está llena?). No ha cambiado nada.", "Could not save to the SD card (is it full?). Nothing has changed."}, {"El fichero ha llegado mal. No ha cambiado nada; esperando al PC...", "The file arrived damaged. Nothing has changed; waiting for the PC..."},
+        {"Conecta la consola a la red y vuelve a entrar aquí.", "Connect the console to the network and come back here."}};
+    char t[160]; std::snprintf(t, sizeof t, L(e[state >= 0 && state <= UP_SINRED ? state : 0]), ver);
+    y = 478; Rect(kX, y, kRW, 2, kLine); Text(1, kX, y + 16, t, state == UP_LISTO ? kGold : kText);
+    if (pct >= 0 && (state == UP_GENERA || state == UP_DESCARGA || state == UP_RECIBE))
+    {
+        Rect(kX, y + 56, kRW, 22, kBtn); Rect(kX, y + 56, kRW * std::min(pct, 100) / 100, 22, kGold); Frame(kX, y + 56, kRW, 22, kLine);
+        std::snprintf(b, sizeof b, "%d %%", pct); Text(0, kX, y + 84, b, kDim);
+    }
+    const Btn back = {920, 250, 0, "B", state == UP_LISTO ? Str{"Cerrar", "Close"} : Str{"Volver", "Back"}};
+    Rect(back.x, kBY, back.w, kBH, kSelBg); Frame(back.x, kBY, back.w, kBH, kGold);
+    const int w = TextW(1, back.letter) + 14 + TextW(0, L(back.label)), x = back.x + (back.w - w) / 2;
+    Text(1, x, kBY + 11, back.letter, kGold); Text(0, x + TextW(1, back.letter) + 14, kBY + 11, L(back.label), kText);
+}
+
 #ifdef __SWITCH__
 #include <switch.h>
+#include "switch_update.h"
 #include <dirent.h>
 #include <string>
 namespace { constexpr const char* kPath = "sdmc:/oblivion/ajustes.txt"; constexpr const char* kOrd = "sdmc:/oblivion/orden.txt"; }
+// ordenes desde el PC (pruebas): lee y vacia sdmc:/oblivion/orden.txt
+void CfgOrder(char* o, int cap)
+{
+    o[0] = 0; if (FILE* f = fopen(kOrd, "r")) { if (!fgets(o, cap, f)) o[0] = 0; fclose(f); }
+    o[strcspn(o, "\r\n ")] = 0;
+    if (o[0]) if (FILE* f = fopen(kOrd, "w")) fclose(f);
+}
+void CfgPhoto(const u32* px, int stride)
+{
+    if (FILE* f = fopen("sdmc:/oblivion/captura_menu.ppm", "wb"))
+        { fprintf(f, "P6\n1280 720\n255\n"); static u8 row[3840]; for (int y = 0; y < 720; y++) { for (int x = 0; x < 1280; x++) { const u32 q = px[y * (stride) + x]; row[3 * x] = q; row[3 * x + 1] = q >> 8; row[3 * x + 2] = q >> 16; } fwrite(row, 1, 3840, f); } fclose(f); }
+}
 // Devuelve lineas para el registro (aun no esta abierto).
 std::string SwitchConfigMenu()
 {
@@ -269,6 +359,7 @@ std::string SwitchConfigMenu()
     framebufferMakeLinear(&fb);
     hidInitializeTouchScreen();
     { if (FILE* f = fopen(kOrd, "w")) fclose(f); }
+    bool updated = false; std::string updLog;
     bool play = false, touched = true; int rep = 0, lastDir = 0, fr = 0; u64 prevK = ~0ull;
     while (!play && appletMainLoop())
     {
@@ -284,33 +375,40 @@ std::string SwitchConfigMenu()
         if (dn & HidNpadButton_X) key |= CFG_RESTABLECER;
         if (dn & HidNpadButton_Y) key |= CFG_GUARDAR;
         if (dn & HidNpadButton_Plus) key |= CFG_JUGAR;
+        if (dn & HidNpadButton_Minus) key |= CFG_ACTUALIZAR;
+        if (CfgWantCheck()) UpdCheckStart();   // (solo una vez)
+        CfgSetNew(UpdCheckNew());
         play = CfgKey(key, kPath);
         HidTouchScreenState ts = {};
         if (hidGetTouchScreenStates(&ts, 1)) { if (ts.count && !touched) play |= CfgTouch(ts.touches[0].x, ts.touches[0].y, kPath); touched = ts.count > 0; }
         bool foto = false;
         if (++fr % 12 == 0)
         {   // ordenes desde el PC (pruebas): mismo fichero que en el juego
-            char o[32] = {0}; if (FILE* f = fopen(kOrd, "r")) { if (!fgets(o, sizeof o, f)) o[0] = 0; fclose(f); }
-            o[strcspn(o, "\r\n ")] = 0;
+            char o[32]; CfgOrder(o, sizeof o);
             if (o[0])
             {
-                if (FILE* f = fopen(kOrd, "w")) fclose(f);
-                static const struct { const char* n; int k; } m[] = {{"arriba", CFG_ARRIBA}, {"abajo", CFG_ABAJO}, {"izq", CFG_IZQ}, {"der", CFG_DER}, {"a", CFG_DER}, {"x", CFG_RESTABLECER}, {"y", CFG_GUARDAR}, {"start", CFG_JUGAR}};
+                static const struct { const char* n; int k; } m[] = {{"arriba", CFG_ARRIBA}, {"abajo", CFG_ABAJO}, {"izq", CFG_IZQ}, {"der", CFG_DER}, {"a", CFG_DER}, {"x", CFG_RESTABLECER}, {"y", CFG_GUARDAR}, {"start", CFG_JUGAR}, {"back", CFG_ACTUALIZAR}};
                 for (auto& e : m) if (!strcmp(o, e.n)) play |= CfgKey(e.k, kPath);
                 foto = !strcmp(o, "foto");
             }
         }
+        if (CfgUpdateAsked() && !play)
+        {
+            char m[160]; updated = UpdScreen(&fb, &pad, m, sizeof m); updLog += m; prevK = ~0ull; touched = true;
+            if (updated) break;
+            continue;
+        }
         u32 st = 0; u32* px = (u32*)framebufferBegin(&fb, &st);
         CfgDraw(px, st / 4);
-        if (foto) if (FILE* f = fopen("sdmc:/oblivion/captura_menu.ppm", "wb"))
-        { fprintf(f, "P6\n1280 720\n255\n"); static u8 row[3840]; for (int y = 0; y < 720; y++) { for (int x = 0; x < 1280; x++) { const u32 q = px[y * (st / 4) + x]; row[3 * x] = q; row[3 * x + 1] = q >> 8; row[3 * x + 2] = q >> 16; } fwrite(row, 1, 3840, f); } fclose(f); }
+        if (foto) CfgPhoto(px, st / 4);
         framebufferEnd(&fb);
     }
     // que el boton de jugar no llegue al juego
     for (int i = 0; i < 120; i++) { padUpdate(&pad); if (!padGetButtons(&pad)) break; svcSleepThread(16000000ull); }
     framebufferClose(&fb);
+    if (updated) { [[noreturn]] void SwitchExitNow(const char*); SwitchExitNow("version nueva puesta: hay que volver a abrir"); }
     if (!play) { [[noreturn]] void SwitchExitNow(const char*); SwitchExitNow("cerrado desde el menu HOME en la ventana de configuracion"); }   // 29HW
-    CfgApply(); CfgText(t, sizeof t); out = t;
+    CfgApply(); CfgText(t, sizeof t); out = t; out += updLog; out += UpdCheckMsg();
     return out;
 }
 #endif

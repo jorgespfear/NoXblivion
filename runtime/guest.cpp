@@ -59,6 +59,9 @@ static uint64_t g_pilaBase = 0; static bool g_pilaOk = false; static char g_pila
 // memoria virtual del juego (kVirtualBase..kVirtualEnd) y fuera de la TLS y la pila fijas. kernel_mem.cpp los marca ocupados
 // (SwitchPilaHoles) y el juego usa el resto. Se elige la base con menos agujeros.
 static std::vector<uint32_t> g_pilaHoles;
+// 1.0.9: eran 16 (64 MB). A veces el cargador pone el propio programa (72 MB seguidos) dentro de la region de pila y hacian falta ~20:
+// el juego no arrancaba. El juego usa unos 300 MB de los 1008 de esta zona: 48 (192 MB) sobra.
+static constexpr size_t kMaxHoles = 48;
 const std::vector<uint32_t>& SwitchPilaHoles() { return g_pilaHoles; }
 void SwitchReservePila()
 {
@@ -86,7 +89,7 @@ void SwitchReservePila()
         if (hit(b + kW2Lo, b + kW2Hi)) continue;
         holes.clear(); bool ok = true;
         for (uint64_t g = kW1Lo; g < kW1Hi && ok; g += kPilaGran)
-            if (hit(b + g, b + g + kPilaGran)) { if (holeOk(g) && holes.size() < 16) holes.push_back((uint32_t)g); else ok = false; }
+            if (hit(b + g, b + g + kPilaGran)) { if (holeOk(g) && holes.size() < kMaxHoles) holes.push_back((uint32_t)g); else ok = false; }
         if (ok && holes.size() < best) { best = holes.size(); g_pilaBase = b; g_pilaHoles = holes; }
     }
     if (!g_pilaBase)

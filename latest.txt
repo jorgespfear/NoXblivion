@@ -1,0 +1,3 @@
+version=1.0.9
+es=Juego más fluido (menos trabajo para el procesador), aviso de versiones nuevas y actualización por wifi.
+en=Smoother game (less work for the CPU), new version notice and updates over Wi-Fi.

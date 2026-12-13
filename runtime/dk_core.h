@@ -33,6 +33,7 @@ ImgMem AllocImg(uint32_t size, uint32_t align);
 void FreeLater(ImgMem& m);                                   // la deja vacia
 // pantalla
 int AcquireFb(dk::Image*& img);                              // imagen de la pantalla del fotograma actual (la pide una vez)
+void PassMark(uint32_t w, uint32_t h, bool color, bool depth);   // 30AK: marca de tiempo de la GPU al cambiar de destino (OBLIVION_DKPASADAS)
 void SubmitBeforeAcquire();                                  // 29GW: envia lo dibujado y luego pide la imagen de la pantalla
 void Present();                                              // envia y presenta lo dibujado en ella
 constexpr uint32_t kFbW = 1280, kFbH = 720;

@@ -9,6 +9,7 @@
 #include <string>
 #include <deque>
 #include <algorithm>
+#include <map>
 #include <utility>
 #include <vector>
 #include <vector>
@@ -58,6 +59,11 @@ uint64_t g_frSub[8], g_frN = 0;   // 29GW: ultimo envio con los dibujos de cada 
 uint32_t g_tsN = 0;
 DkGpuAddr TsAddr(uint64_t f, int end) { return g_tsMem.getGpuAddr() + (f % kTsFrames) * 64 + end * 16; }
 const volatile uint64_t* TsCpu(uint64_t f, int end) { return (const volatile uint64_t*)((uint8_t*)g_tsMem.getCpuAddr() + (f % kTsFrames) * 64 + end * 16); }
+// 30AK: OBLIVION_DKPASADAS=1 -> tiempo de la GPU por pasada (cada cambio de destino de dibujo pone una marca de tiempo). Cada 120
+// fotogramas: "[pasadas]" con los destinos que mas GPU gastan (ancho x alto, c = color, p = profundidad) en ms por fotograma.
+constexpr uint32_t kPm = 96;
+dk::MemBlock g_pmMem; uint32_t g_pmN[kTsFrames]; uint32_t g_pmKey[kTsFrames][kPm]; uint32_t g_pmFrames = 0;
+std::map<uint32_t, std::pair<double, long>> g_pmAcc;
 
 // ---- pantalla ----
 constexpr int kFbN = 4;   // 29GW: 4 imagenes (1 en pantalla, 2 en cola y 1 dibujandose)
@@ -88,6 +94,31 @@ void TsReap()
             {
                 const uint64_t ae = TsCpu(g_tsRead, 2)[1], bs = TsCpu(g_tsRead, 3)[1];
                 if (ae >= b && bs >= ae && e >= bs) wait = ms_(bs - ae);
+            }
+            if (g_pmMem)
+            {
+                const uint32_t f = g_tsRead % kTsFrames, n = std::min(g_pmN[f], kPm); uint64_t prev = b; uint32_t pk = 0;   // 0 = antes del primer destino
+                const volatile uint64_t* pm = (const volatile uint64_t*)g_pmMem.getCpuAddr();
+                for (uint32_t i = 0; i <= n; i++)
+                {
+                    const uint64_t t = i < n ? pm[(f * kPm + i) * 2 + 1] : e;
+                    if (t >= prev && t <= e) { auto& a = g_pmAcc[pk]; a.first += ms_(t - prev); a.second++; prev = t; }
+                    if (i < n) pk = g_pmKey[f][i];
+                }
+                if (++g_pmFrames >= 120)
+                {
+                    std::vector<std::pair<uint32_t, std::pair<double, long>>> v(g_pmAcc.begin(), g_pmAcc.end());
+                    std::sort(v.begin(), v.end(), [](auto& x, auto& y) { return x.second.first > y.second.first; });
+                    char line[1000]; int k = std::snprintf(line, sizeof line, "[pasadas] GPU por fotograma (%u):", g_pmFrames);
+                    for (size_t i = 0; i < v.size() && i < 10 && k < (int)sizeof line - 80; i++)
+                    {
+                        const uint32_t key = v[i].first;
+                        if (!key) k += std::snprintf(line + k, sizeof line - k, " inicio %.2f ms;", v[i].second.first / g_pmFrames);
+                        else k += std::snprintf(line + k, sizeof line - k, " %ux%u%s%s %.2f ms (x%.1f);", key >> 17, (key >> 2) & 0x7FFF, key & 1 ? " c" : "", key & 2 ? " p" : "",
+                                                v[i].second.first / g_pmFrames, (double)v[i].second.second / g_pmFrames);
+                    }
+                    std::fprintf(stderr, "%s\n", line); g_pmAcc.clear(); g_pmFrames = 0;
+                }
             }
             const double ms = ms_(e - b) - wait;
             g_tsSum += ms; g_tsMax = std::max(g_tsMax, ms); g_tsWait += wait; g_tsN++;
@@ -298,6 +329,15 @@ namespace dkc {
 // 29GW: antes de pedir la imagen de pantalla se envia lo dibujado. deko3d hace que la GPU espere a que la pantalla suelte la imagen
 // ANTES de lo que se envie despues; con todo el fotograma en un solo envio, la GPU se quedaba parada hasta el refresco y solo entonces
 // empezaba a dibujar. Ahora solo espera la copia final.
+void PassMark(uint32_t w, uint32_t h, bool color, bool depth)
+{
+    if (!g_pmMem) return;
+    const uint32_t f = g_tsFrame % kTsFrames; uint32_t& n = g_pmN[f];
+    if (n >= kPm) return;
+    g_pmKey[f][n] = ((w & 0x7FFF) << 17) | ((h & 0x7FFF) << 2) | (depth ? 2u : 0u) | (color ? 1u : 0u);
+    g_cmd.reportCounter(DkCounter_Timestamp, g_pmMem.getGpuAddr() + (uint64_t)(f * kPm + n) * 16);
+    n++;
+}
 void SubmitBeforeAcquire()
 {
     if (g_acq >= 0) return;
@@ -365,7 +405,7 @@ void Present()
     }
     if (g_tsMem)
     {   // (si la GPU va mas de kTsFrames fotogramas por detras, se descartan las medidas viejas)
-        g_tsFrame++; g_tsSplit[g_tsFrame % kTsFrames] = false;
+        g_tsFrame++; g_tsSplit[g_tsFrame % kTsFrames] = false; g_pmN[g_tsFrame % kTsFrames] = 0;
         if (g_tsFrame - g_tsRead >= kTsFrames) g_tsRead = g_tsFrame - kTsFrames + 1;
         g_cmd.reportCounter(DkCounter_Timestamp, TsAddr(g_tsFrame, 0));
     }
@@ -394,6 +434,11 @@ bool Init()
     g_cmd = dk::CmdBufMaker{g_dev}.setCbAddMem(CmdMemCallback).create();
     g_tsMem = MakeBlock(4096, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     if (g_tsMem) { std::memset(g_tsMem.getCpuAddr(), 0, 4096); g_cmd.reportCounter(DkCounter_Timestamp, TsAddr(0, 0)); }
+    if (g_tsMem && [] { const char* e = std::getenv("OBLIVION_DKPASADAS"); return e && std::atoi(e) != 0; }())
+    {
+        g_pmMem = MakeBlock(kTsFrames * kPm * 16, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+        std::fprintf(stderr, "[pasadas] tiempo de la GPU por destino de dibujo: %s\n", g_pmMem ? "activo" : "sin memoria");
+    }
     // pantalla: dos imagenes de 1280x720 en el swapchain de la ventana de la Switch
     dk::ImageLayout fbl;
     dk::ImageLayoutMaker{g_dev}.setFlags(DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_Usage2DEngine | DkImageFlags_HwCompression)

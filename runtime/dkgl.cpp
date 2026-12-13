@@ -476,19 +476,21 @@ bool ApplyFb()
     if (!g_barLazy || g_drawnSinceBarrier || g_needBarrier) Barrier(2);
     uint32_t w = 0, h = 0;
     dk::Image* col = FboColor(g_drawFbo, w, h);
-    dk::Image* dep = nullptr;
-    if (g_drawFbo) { auto it = g_fbo.find(g_drawFbo); if (it != g_fbo.end()) { auto t = g_tex.find(it->second.depth); if (t != g_tex.end() && t->second.has) dep = &t->second.img; } }
+    dk::Image* dep = nullptr; uint32_t dw = 0, dh = 0;
+    if (g_drawFbo) { auto it = g_fbo.find(g_drawFbo); if (it != g_fbo.end()) { auto t = g_tex.find(it->second.depth); if (t != g_tex.end() && t->second.has) { dep = &t->second.img; dw = t->second.w; dh = t->second.h; } } }
     if (col)
     {
         dk::ImageView cv{*col}; const DkImageView* cvs[1] = {&cv};
         if (dep) { dk::ImageView dv{*dep}; cmd.bindRenderTargets({1u, cvs}, &dv); }
         else cmd.bindRenderTargets({1u, cvs});
         g_fbW = w; g_fbH = h; g_fbHasColor = true;
+        dkc::PassMark(w, h, true, dep != nullptr);
     }
     else if (dep)
     {   // solo profundidad (sombras)
         dk::ImageView dv{*dep}; cmd.bindRenderTargets({0u, (const DkImageView* const*)nullptr}, &dv);
         g_fbHasColor = false;
+        dkc::PassMark(dw, dh, false, true);
     }
     else return false;   // sin destino valido (textura borrada): no se dibuja (el enlace anterior podria ser memoria liberada)
     g_fbDirty = false; g_vpDirty = true;

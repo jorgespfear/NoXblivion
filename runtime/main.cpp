@@ -4,6 +4,7 @@
 // Todo lo que el juego pida al "sistema Xbox" cae en un stub que avisa (imports_stub.cpp).
 //
 // Uso:  oblivion_port default.xex
+#include "version.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -12,6 +13,7 @@
 #include <vector>
 #include <thread>
 #include <chrono>
+#include <atomic>
 
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -149,7 +151,11 @@ static void CrashHandler(int sig, siginfo_t* info, void* uctx)
         n = snprintf(msg, sizeof msg,
             "[FALLO] registros del juego en este hilo: ctr=%08X lr=%08X r1=%08X r3=%08X r4=%08X r5=%08X r10=%08X r11=%08X r12=%08X\n"
             "[FALLO] registros (64 bits): r0=%016llX r28=%016llX r29=%016llX r30=%016llX r31=%016llX\n",
-            c.ctr.u32, (unsigned)c.lr, c.r1.u32, c.r3.u32, c.r4.u32, c.r5.u32, c.r10.u32, c.r11.u32, c.r12.u32,
+#ifdef PPC_CONFIG_CTR_AS_LOCAL
+            0u, (unsigned)c.lr,   // 30AA: codigo de la Switch compilado en el PC (ctr es variable local)
+#else
+            c.ctr.u32, (unsigned)c.lr,
+#endif c.r1.u32, c.r3.u32, c.r4.u32, c.r5.u32, c.r10.u32, c.r11.u32, c.r12.u32,
             (unsigned long long)c.r0.u64, (unsigned long long)c.r28.u64, (unsigned long long)c.r29.u64,
             (unsigned long long)c.r30.u64, (unsigned long long)c.r31.u64);
         write(2, msg, n);
@@ -249,7 +255,7 @@ void WatchdogStart();
 int g_fpModo = [] { const char* e = std::getenv("OBLIVION_FPMODO"); return e ? std::atoi(e) : 1; }();
 int main(int argc, char** argv)
 {
-#define OBLIVION_VERSION "2026-12-10IX (NoXblivion 1.0.8)"
+#define OBLIVION_VERSION "2026-12-13JC (NoXblivion " NOX_VERSION ")"
     std::fprintf(stderr, "[version] runtime " OBLIVION_VERSION ", compilado %s %s\n", __DATE__, __TIME__);
 #ifdef __SWITCH__
     void SwitchInit(); SwitchInit();   // registro en la SD y por red, variables por defecto, sockets
@@ -439,6 +445,28 @@ int main(int argc, char** argv)
         { void SwitchPinThread(int, const char*); SwitchPinThread(0, "juego"); } svcSetThreadPriority(CUR_THREAD_HANDLE, 59);   // 29DD/29FJ: ver kernel_obj.cpp
         { s32 pr = 0; svcGetThreadPriority(&pr, CUR_THREAD_HANDLE); std::fprintf(stderr, "[arranque] hilo principal del juego: prioridad %d, nucleo %u\n", pr, svcGetCurrentProcessorNumber()); }
         { void SwitchProfRegister(const char*); SwitchProfRegister("juego"); }
+#endif
+#ifndef __SWITCH__
+        {   // 30AA (medida, PC): tiempo de procesador del hilo del juego por fotograma, cada 10 s ([cpujuego])
+            extern thread_local bool t_isGameThread; t_isGameThread = true;
+            clockid_t cid; if (pthread_getcpuclockid(pthread_self(), &cid) == 0)
+                std::thread([cid] {
+                    extern std::atomic<long long> g_gameWaitNs;
+                    uint32_t GpuSwapCount();
+                    auto cpu = [cid] { timespec t{}; clock_gettime(cid, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; };
+                    double c0 = cpu(); uint32_t f0 = GpuSwapCount(); auto w0 = std::chrono::steady_clock::now(); long long g0 = g_gameWaitNs.load();
+                    for (;;)
+                    {
+                        std::this_thread::sleep_for(std::chrono::seconds(10));
+                        const double c1 = cpu(); const uint32_t f1 = GpuSwapCount(); const auto w1 = std::chrono::steady_clock::now();
+                        const double wall = std::chrono::duration<double, std::milli>(w1 - w0).count(); const uint32_t nf = f1 - f0;
+                        const long long g1 = g_gameWaitNs.load(); const double wms = (g1 - g0) / 1e6;
+                        std::fprintf(stderr, "[cpujuego] hilo del juego: %.2f ms de CPU por fotograma, %.2f sin las esperas a la GPU (%u fotogramas, %.1f fps, ocupado %.0f %%, esperas %.0f %%)\n",
+                                     nf ? (c1 - c0) / nf : 0.0, nf ? (c1 - c0 - wms) / nf : 0.0, nf, nf * 1000.0 / wall, 100.0 * (c1 - c0) / wall, 100.0 * wms / wall);
+                        c0 = c1; f0 = f1; w0 = w1; g0 = g1;
+                    }
+                }).detach();
+        }
 #endif
         auto* b = static_cast<Boot*>(p); g_threadCtx = b->ctx; b->entry(*b->ctx, g_base); return nullptr; };
     if (pthread_create(&th, &attr, run, &boot) != 0)
