@@ -236,6 +236,7 @@ typedef struct __GLsync* GLsync;
     X(void, glClearStencil, (GLint)) \
     X(void, glCopyTexSubImage2D, (GLenum, GLint, GLint, GLint, GLint, GLint, GLsizei, GLsizei)) \
     X(void, glFrontFace, (GLenum)) \
+    X(void, glCullFace, (GLenum)) \
     X(void, glColorMask, (GLboolean, GLboolean, GLboolean, GLboolean)) \
     X(void, glBlendFuncSeparate, (GLenum, GLenum, GLenum, GLenum)) \
     X(void, glBlendEquationSeparate, (GLenum, GLenum)) \

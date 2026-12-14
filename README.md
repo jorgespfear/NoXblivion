@@ -1,6 +1,6 @@
 <p align="center"><img src="switch/icono/icono_1024.png" width="256" alt="NoXblivion"></p>
 
-# NoXblivion 1.0.9
+# NoXblivion 1.1
 
 **[English](#english) · [Castellano](#castellano)**
 
@@ -39,7 +39,7 @@ Compared with what their authors document (December 2026):
 
 Highlights (some, such as adaptive resolution, exist in other ports in their own way):
 - **A different game build:** works with the GOTY `default.xex`, which NXOblivion does not accept (and vice versa).
-- **Settings window at start-up**, English and Spanish: draw distances, objects, shadows, water reflections, resolution, sharpness, vsync, 20–60 fps limit, fps counter, shader preloading, CPU speed (stock 1020 MHz up to 1785 MHz) handheld GPU speed (307, 384 or 460 MHz) and handheld memory speed (1600 MHz by default; never lowered if the console already runs faster), presets and an experimental option (a vertex-copy helper thread on the third core, off by default).
+- **Settings window at start-up**, English and Spanish: draw distances, objects, shadows, water reflections, screen resolution (720p, 1080p or automatic: 720p in handheld and 1080p when docked), 3D resolution, sharpness, vsync, 20–60 fps limit, fps counter, shader preloading, CPU speed (stock 1020 MHz up to 1785 MHz), handheld GPU speed (307, 384 or 460 MHz) and handheld memory speed (1600 MHz by default) (any of the three is left alone if the console already has it overclocked), presets and an experimental option (a vertex-copy helper thread on the third core, off by default).
 - **Native compressed textures:** the game's DXT textures and mipmaps go to the GPU as they are (BC1–5), 4–5 times less texture memory than decompressing them.
 - **Dynamic resolution driven by the real GPU load** (50–100 %) with FSR 1.0-style upscaling; menus and text are always full resolution.
 - **Selectable game language** without touching the original files (`oblivion/idiomas/<name>`).
@@ -151,8 +151,8 @@ The result is `work/switch/oblivion.nro`. `build_uam_switch.sh` also needs `meso
 ## Status
 
 - Playable in everything tested so far (the whole game has not been completed): character creation, interiors, cities, exteriors, combat, saving and loading.
-- **Performance** measured on a Switch with the GPU at 460 MHz (handheld), vsync on: in the Imperial City about 22–36 fps with the dynamic resolution at 60–80 % (1.0.2 stayed at 50 %); interiors about 33–55 fps. It depends a lot on the place; the game's main CPU thread is usually the limit. With the "CPU speed" option at 1785 MHz a busy dungeon went from about 23 to about 35 fps (more heat, fan noise and battery use; the default stays at stock).
-- **Known issues:** the end of some short sounds can be lost, lip movement is not always right, there are hitches when entering new areas.
+- **Performance** measured on a Switch with the GPU at 460 MHz (handheld), vsync on: in the Imperial City about 27–41 fps, usually at full resolution (1.0.9 needed 50–55 % at the same spot); interiors about 33–55 fps. Docked at 1080p with dynamic resolution, a crowded street (about 15 people) runs at about 30 fps with the stock CPU speed and about 35 at 1224 MHz (on a console with overclocked memory). It depends a lot on the place; the game's main CPU thread is usually the limit. With the "CPU speed" option at 1785 MHz a busy dungeon went from about 23 to about 35 fps (more heat, fan noise and battery use; the default stays at stock).
+- **Known issues:** the end of some short sounds can be lost, lip movement is not always right, there is a short pause (0.1–0.5 s) when entering new areas.
 - If it crashes, attach `SD:/oblivion/log.txt` to your report.
 
 ## Contents
@@ -208,7 +208,7 @@ Comparado con lo que sus autores documentan (diciembre de 2026):
 
 Características destacadas (algunas, como la resolución adaptable, también existen en otros ports a su manera):
 - **Otra versión del juego:** funciona con el `default.xex` de la GOTY, que NXOblivion no admite (y al revés).
-- **Ventana de configuración al abrir**, en inglés y español, sin editar ficheros: distancias, objetos, sombras, reflejos del agua, resolución, nitidez, sincronización vertical, límite de 20 a 60 fps, contador de fps, precarga de shaders, velocidad del procesador (normal 1020 MHz hasta 1785 MHz) de la gráfica en portátil (307, 384 o 460 MHz) y de la memoria en portátil (1600 MHz de serie; nunca la baja si la consola ya va más rápida), perfiles (Recomendado, Xbox 360 original, Más fotogramas) y una opción experimental (un hilo ayudante de copias de vértices en el tercer núcleo, desactivado de serie).
+- **Ventana de configuración al abrir**, en inglés y español, sin editar ficheros: distancias, objetos, sombras, reflejos del agua, resolución de pantalla (720p, 1080p o automática: 720p en portátil y 1080p en la base), resolución 3D, nitidez, sincronización vertical, límite de 20 a 60 fps, contador de fps, precarga de shaders, velocidad del procesador (normal 1020 MHz hasta 1785 MHz), de la gráfica en portátil (307, 384 o 460 MHz) y de la memoria en portátil (1600 MHz de serie) (si la consola ya tiene overclock en alguna de las tres, esa no se toca), perfiles (Recomendado, Xbox 360 original, Más fotogramas) y una opción experimental (un hilo ayudante de copias de vértices en el tercer núcleo, desactivado de serie).
 - **Texturas comprimidas nativas:** las texturas DXT del juego y sus mipmaps van a la gráfica tal cual (BC1–5): de 4 a 5 veces menos memoria de texturas que descomprimiéndolas.
 - **Resolución dinámica que mira el trabajo real de la gráfica** (50–100 %), con reescalado propio al estilo de FSR 1.0. Los menús y los textos van siempre a resolución completa.
 - **Idioma del juego a elegir** sin tocar los ficheros originales (`oblivion/idiomas/<nombre>`).
@@ -346,8 +346,8 @@ bash tools/build_switch.sh work
 ## Estado
 
 - Jugable en todo lo probado (no se ha completado el juego entero): creación de personaje, interiores, ciudades, exteriores, combate, guardar y cargar.
-- **Rendimiento** medido en una Switch con la gráfica a 460 MHz (portátil) y sincronización vertical: en la Ciudad Imperial unos 22–36 fps con la resolución dinámica al 60–80 % (la 1.0.2 se quedaba en el 50 %); interiores unos 33–55 fps. Depende mucho del sitio; casi siempre limita el hilo principal del juego en el procesador. Con la opción «Procesador» a 1785 MHz, una mazmorra cargada pasó de unos 23 a unos 35 fps (más calor, ruido del ventilador y gasto de batería; de serie sigue en la velocidad normal).
-- **Fallos conocidos:** se puede perder el final de algunos sonidos cortos, los labios no siempre van bien, hay parones al entrar en zonas nuevas.
+- **Rendimiento** medido en una Switch con la gráfica a 460 MHz (portátil) y sincronización vertical: en la Ciudad Imperial unos 27–41 fps, normalmente a resolución completa (la 1.0.9 necesitaba bajar al 50–55 % en el mismo punto); interiores unos 33–55 fps. En la base a 1080p con resolución dinámica, una calle llena (unas 15 personas) va a unos 30 fps con el procesador a su velocidad normal y a unos 35 a 1224 MHz (en una consola con la memoria acelerada). Depende mucho del sitio; casi siempre limita el hilo principal del juego en el procesador. Con la opción «Procesador» a 1785 MHz, una mazmorra cargada pasó de unos 23 a unos 35 fps (más calor, ruido del ventilador y gasto de batería; de serie sigue en la velocidad normal).
+- **Fallos conocidos:** se puede perder el final de algunos sonidos cortos, los labios no siempre van bien, hay una pausa corta (0,1–0,5 s) al entrar en zonas nuevas.
 - Si se cierra, adjunta `SD:/oblivion/log.txt` al informar.
 
 ## Contenido del repositorio

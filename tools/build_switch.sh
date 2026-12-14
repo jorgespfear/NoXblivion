@@ -18,6 +18,10 @@ PORTLIBS=$DEVKITPRO/portlibs/switch
 SRCGEN="$WORK/game/ppc_out"; GEN="$WORK/game/ppc_out_sw"
 if [ "${SWITCH_GEN:-opt}" != pc ] && [ -d "$WORK/game_sw/ppc_out_opt" ]; then SRCGEN="$WORK/game_sw/ppc_out_opt"; GEN="$WORK/game_sw/ppc_out_sw"; fi
 
+# 30AS: registros de argumento que nadie mas mira, como variables locales (tools/switch_muertos.py). MUERTOS=no lo quita.
+if [ "$SRCGEN" = "$WORK/game_sw/ppc_out_opt" ] && [ "${MUERTOS:-si}" != no ]; then
+    python3 "$HERE/tools/switch_muertos.py" "$SRCGEN" "$HERE/runtime" "$WORK/game_sw/ppc_out_mue" | tail -3; SRCGEN="$WORK/game_sw/ppc_out_mue"
+fi
 R="$WORK/XenonRecomp"
 OUT="$WORK/switch"
 # 29GK: compilacion guiada por perfil del codigo del juego. PGO=gen: con contadores (oblivion_pgo.nro, lenta, solo para medir; deja
@@ -37,7 +41,10 @@ DEFS="-D__SWITCH__ -D_GNU_SOURCE"
 INC="-I$HERE/runtime/switch_inc -I$HERE/runtime -I$GEN -I$R/XenonUtils -I$R/thirdparty/simde -isystem $DEVKITPRO/libnx/include -isystem $PORTLIBS/include"
 # 29FQ: -fno-strict-aliasing: el codigo del juego lee y escribe la misma memoria con tamanos distintos (stw y luego ld, escalares
 # y vectores); sin volatile (29FP), GCC los reordenaba por la regla de alias estricto y el juego fallaba al arrancar (E06D7363)
-OPT=${OPT:--O2 -fno-strict-aliasing}
+# 30AR: cada funcion en su seccion, para colocar juntas en memoria las que mas se usan (switch/orden_codigo.ld, hecho con
+# tools/switch_orden.py). ORDEN=no las deja como salen.
+OPT=${OPT:--O2 -fno-strict-aliasing -ffunction-sections}
+ORDENF="$HERE/switch/orden_codigo.ld"; ORDENL=""; if [ "${ORDEN:-si}" != no ] && [ -f "$ORDENF" ] && [[ "$("$DEVKITPRO/devkitA64/bin/aarch64-none-elf-ld" --help 2>/dev/null)" == *section-ordering-file* ]]; then ORDENL="-Wl,--section-ordering-file=$ORDENF"; fi   # (binutils antiguos no lo tienen)
 [ "${SWITCH_VOLATILE:-0}" = 1 ] && DEFS="$DEFS -DPPC_ACCESS_VOLATILE"   # 29FP: accesos a la memoria del juego con volatile (como antes)
 NOFOLD="-DPPC_NOFOLD"; [ "${SWITCH_FOLD:-0}" = 1 ] && NOFOLD=""   # 29GT: codigo del juego sin plegar direcciones (switch_compat.h)
 CXXF="$ARCH $DEFS -std=gnu++20 -w -include $HERE/runtime/switch_compat.h $INC"
@@ -60,7 +67,7 @@ xargs -P"$JOBS" -I@ sh -c "$CXX $CXXF $NOFOLD $OPT $PGOF -c '$GEN/@' -o '$OBJ/@.
 
 echo "== 2/3  runtime y XenonUtils (29GM: gpu_soft.cpp, el hilo de la GPU, tambien guiado por perfil)"
 [ -f "$OUT/libuam.a" ] || echo "   (sin libuam.a: ejecuta tools/build_uam_switch.sh para compilar shaders de deko3d en la consola)"
-ls "$HERE"/runtime/*.cpp | xargs -P"$JOBS" -I@ sh -c "case @ in *gpu_soft.cpp) O='-O3 $PGOF';; *) O=-O2;; esac;    $CXX $CXXF $PGOD \$O -c @ -o '$OBJ/rt_'\$(basename @).o"
+ls "$HERE"/runtime/*.cpp | xargs -P"$JOBS" -I@ sh -c "case @ in *gpu_soft.cpp) O='-O3 $PGOF';; *) O=-O2;; esac;    $CXX -ffunction-sections $CXXF $PGOD \$O -c @ -o '$OBJ/rt_'\$(basename @).o"
 # copia de XenonUtils con un arreglo para GCC: XXOVERLAPPED tiene miembros be<> (con constructor) en una union anonima,
 # que clang acepta y GCC no; ni el runtime ni el cargador usan esa estructura
 rm -rf "$OUT/xu" && cp -r "$R/XenonUtils" "$OUT/xu"
@@ -81,7 +88,7 @@ else
     echo "   (sin switch-ffmpeg: el juego no tendra musica ni efectos; sudo dkp-pacman -S switch-ffmpeg)"
 fi
 echo "== 3/3  enlace y .nro (deko3d: lib${DEKO3D_LIB:-deko3d}; DEKO3D_LIB=deko3dd para la de depuracion, con comprobaciones)"
-$CXX -specs=$DEVKITPRO/libnx/switch.specs $ARCH -Wl,-Map,"$OUT/$NAME.map" -Wl,--wrap=svcSendSyncRequest,--wrap=svcArbitrateLock,--wrap=mutexLock,--wrap=svcWaitProcessWideKeyAtomic,--wrap=nvMapCreate,--wrap=nvMapClose,--wrap=nvAddressSpaceMap,--wrap=nvAddressSpaceUnmap,--wrap=nvGpuChannelKickoff,--wrap=nvGpuChannelGetErrorNotification,--wrap=nvGpuChannelGetErrorInfo -o "$OUT/$NAME.elf" "$OBJ"/*.o \
+$CXX -specs=$DEVKITPRO/libnx/switch.specs $ARCH -Wl,-Map,"$OUT/$NAME.map" $ORDENL -Wl,--wrap=svcSendSyncRequest,--wrap=svcArbitrateLock,--wrap=mutexLock,--wrap=svcWaitProcessWideKeyAtomic,--wrap=nvMapCreate,--wrap=nvMapClose,--wrap=nvAddressSpaceMap,--wrap=nvAddressSpaceUnmap,--wrap=nvGpuChannelKickoff,--wrap=nvGpuChannelGetErrorNotification,--wrap=nvGpuChannelGetErrorInfo -o "$OUT/$NAME.elf" "$OBJ"/*.o \
     $( [ -f "$OUT/libuam.a" ] && echo "$OUT/libuam.a" ) \
     -L$PORTLIBS/lib -L$DEVKITPRO/libnx/lib $FFLIBS -l${DEKO3D_LIB:-deko3d} -lSDL2 -lEGL -lglapi -ldrm_nouveau -lnx -lm $PGOL
 # version que ensena el menu de homebrew: NOX_VERSION de runtime/version.h

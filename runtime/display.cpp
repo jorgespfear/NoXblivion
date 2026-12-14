@@ -23,6 +23,8 @@ std::atomic<int> g_padAxis[4] = {};          // LX, LY, RX, RY (-32767..32767)
 std::atomic<int> g_padTrig[2] = {};          // LT, RT (0..255)
 std::atomic<uint32_t> g_padPacket{0};
 
+#include <mutex>
+std::mutex g_xTurno;   // 30BK (PC): turno para conectarse a la pantalla (ventana SDL y EGL)
 namespace
 {
 std::mutex g_mu;
@@ -76,9 +78,10 @@ void* DisplayThread(void*)
     SYM(int, SDL_GetWindowWMInfo, (void*, void*))
     SYM(void, SDL_GetVersion, (void*))
 #undef SYM
-    if (SDL_Init(0x20) != 0) { std::fprintf(stderr, "[display] SDL_Init fallo: %s\n", SDL_GetError()); return nullptr; }
+    g_xTurno.lock();   // 30BK: libXau (XauFileName) no admite dos conexiones a la pantalla a la vez
+    if (SDL_Init(0x20) != 0) { std::fprintf(stderr, "[display] SDL_Init fallo: %s\n", SDL_GetError()); g_xTurno.unlock(); return nullptr; }
     void* win = SDL_CreateWindow("Oblivion (port) - depuracion", 0x1FFF0000, 0x1FFF0000, 1280, 720, 4);
-    if (!win) { std::fprintf(stderr, "[display] no se pudo crear la ventana: %s\n", SDL_GetError()); return nullptr; }
+    if (!win) { std::fprintf(stderr, "[display] no se pudo crear la ventana: %s\n", SDL_GetError()); g_xTurno.unlock(); return nullptr; }
     {   // 23AX: identificador X11 de la ventana para que el hilo de la GPU presente directamente (solo con OBLIVION_DIRECT=1: en WSLg no gana nada, ver README 23AX)
         const char* de = std::getenv("OBLIVION_DIRECT");
         bool want = (de && std::atoi(de) == 1) && std::getenv("OBLIVION_RENDER") && !std::strcmp(std::getenv("OBLIVION_RENDER"), "gl");
@@ -102,7 +105,8 @@ void* DisplayThread(void*)
         tex = SDL_CreateTexture(rd, 0x16362004 /*ARGB8888*/, 1 /*streaming*/, 1280, 720);
         if (!tex) { std::fprintf(stderr, "[display] no se pudo crear la textura: %s\n", SDL_GetError()); return false; }
         return true; };
-    if (g_direct.load() < 0 && !makeRenderer()) return nullptr;
+    const bool rdOk = g_direct.load() >= 0 || makeRenderer(); g_xTurno.unlock();
+    if (!rdOk) return nullptr;
     std::fprintf(stderr, "[display] ventana abierta\n");
 
     alignas(16) uint8_t ev[128];

@@ -3,11 +3,12 @@
 //   shader_cache <data/Shaders/shaderpackage.sdp> <carpeta de salida>
 //
 // Lee los shaders de pixeles (.pso) del paquete del disco, los traduce con el mismo traductor que el juego (runtime/xenos_ps_gen.h),
-// en sus dos variantes (con y sin descarte por alfa), los adapta a uam como la consola (runtime/dk_adapt.h) y guarda cada uno como
+// en sus cuatro variantes (con y sin descarte por alfa, con y sin los modos de lectura de textura), los adapta a uam como la consola (runtime/dk_adapt.h) y guarda cada uno como
 // <clave>.frag, donde <clave> es el nombre de su fichero en la cache de la consola (sdmc:/oblivion/cache/dksh/<clave>.dksh):
 // FNV-1a de 64 bits del GLSL adaptado, XOR 0x5053. Despues el instalador compila cada uno con uam (-s frag -o <clave>.dksh).
 // No guarda nada del juego fuera de esa carpeta y no hace falta la consola.
 #include <algorithm>
+#include "../runtime/texto_rapido.h"
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -40,10 +41,10 @@ int main(int argc, char** argv)
     const auto ps = glr::ParseShaderPackagePS(d);
     if (ps.empty()) { std::fprintf(stderr, "%s no tiene shaders de pixeles\n", argv[1]); return 1; }
     std::set<uint64_t> seen; int written = 0;
-    for (int pass = 0; pass < 2; pass++)
+    for (int pass = 0; pass < 4; pass++)
         for (const auto& w : ps)
         {
-            const std::string src = DkAdaptGlsl(glr::GenFS(w, pass == 1), false);
+            const std::string src = DkAdaptGlsl(glr::GenFS(w, pass & 1, pass < 2), false);
             uint64_t h = 1469598103934665603ull; for (unsigned char c : src) { h ^= c; h *= 1099511628211ull; }
             h ^= 0x5053ull;
             if (!seen.insert(h).second) continue;

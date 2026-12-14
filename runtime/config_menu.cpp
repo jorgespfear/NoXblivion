@@ -19,7 +19,7 @@ constexpr int W = 1280, H = 720;
 struct Str { const char* t[2]; };                                       // español, inglés
 struct Choice { const char* id; Str label; const char* ini; };          // ini: "nombre=valor;..." del motor (vacio = como la Xbox)
 struct Opt { const char* key; Str title, help1, help2; int n, rec, xbox, fast; Choice c[9]; };
-enum { O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_VSYNC, O_FPS, O_CONT, O_CPU, O_GPU, O_MEM, O_SHPRE, O_EXPC, O_ML, O_GL, O_VER, O_ACT, O_N };   // (desde O_VSYNC no cambian con el perfil)
+enum { O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_VSYNC, O_OUT, O_FPS, O_CONT, O_CPU, O_GPU, O_MEM, O_SHPRE, O_EXPC, O_ML, O_GL, O_VER, O_ACT, O_N };   // (desde O_VSYNC no cambian con el perfil)
 constexpr Opt kOpt[O_N] = {
     {"distancia", {"Distancia de dibujado", "Draw distance"}, {"Hasta dónde se ven los objetos, los personajes y la hierba en el exterior.", "How far objects, characters and grass are drawn outdoors."},
      {"Más lejos = más bonito, pero menos fotogramas.", "Farther looks better but lowers the frame rate."}, 3, 0, 0, 0,
@@ -45,6 +45,11 @@ constexpr Opt kOpt[O_N] = {
     {"vsync", {"Sincronización vertical", "Vertical sync"}, {"Activada: cada imagen espera a la pantalla (movimiento más regular).", "On: every image waits for the screen (smoother pacing)."},
      {"Desactivada: sale la última imagen terminada, con algo menos de retardo.", "Off: always shows the newest finished image, slightly less delay."}, 2, 0, 0, 0,
      {{"si", {"Activada", "On"}, ""}, {"no", {"Desactivada", "Off"}, ""}}},
+    // 30AW: resolucion de salida (OBLIVION_SALIDA). Fuera de los perfiles.
+    {"salida", {"Resolución de pantalla", "Screen resolution"},
+     {"720p es la de la Xbox 360. 1080p se ve más nítido en la tele, pero da menos fotogramas.", "720p is the Xbox 360 one. 1080p looks sharper on the TV but lowers the frame rate."},
+     {"Automática: 720p en portátil y 1080p en la base; cambia sola mientras juegas.", "Automatic: 720p in handheld and 1080p when docked; it switches while you play."}, 3, 0, 0, 0,
+     {{"720", {"720p (Xbox 360)", "720p (Xbox 360)"}, ""}, {"1080", {"1080p", "1080p"}, ""}, {"auto", {"Automática (720p / 1080p)", "Automatic (720p / 1080p)"}, ""}}},
     {"fps", {"Límite de fotogramas", "Frame rate limit"}, {"Fotogramas por segundo como máximo. La pantalla de la consola es de 60 Hz.", "Maximum frames per second. The console screen runs at 60 Hz."},
      {"30 y 20 van exactos con la pantalla; los demás pueden dar algún tironcito.", "30 and 20 match the screen exactly; the others may show slight judder."}, 9, 0, 0, 0,
      {{"60", {"60 (máximo)", "60 (maximum)"}, ""}, {"55", {"55", "55"}, ""}, {"50", {"50", "50"}, ""}, {"45", {"45", "45"}, ""}, {"40", {"40", "40"}, ""}, {"35", {"35", "35"}, ""}, {"30", {"30 (Xbox 360)", "30 (Xbox 360)"}, ""}, {"25", {"25", "25"}, ""}, {"20", {"20", "20"}, ""}}},
@@ -52,18 +57,18 @@ constexpr Opt kOpt[O_N] = {
      {{"no", {"Oculto", "Hidden"}, ""}, {"si", {"Visible", "Shown"}, ""}}},
     // 29IT: velocidad del procesador y de la grafica (switch_platform.cpp, ClockTick: OBLIVION_CPU_MHZ / OBLIVION_GPU_MHZ)
     {"procesador", {"Procesador", "CPU speed"},
-     {"Velocidad del procesador mientras juegas. El juego va limitado sobre todo por el procesador.", "CPU speed while playing. The game is mostly limited by the CPU."},
+     {"Velocidad del procesador mientras juegas. No se aplica si la consola ya tiene overclock.", "CPU speed while playing: the main limit. Not applied if the console is already overclocked."},
      {"Más rápido = más fotogramas, pero más calor, ruido y gasto de batería. Recomendado: Normal.", "Faster = more frames, but more heat, fan noise and battery use. Recommended: Stock."}, 5, 0, 0, 0,
      {{"normal", {"Normal (1020 MHz)", "Stock (1020 MHz)"}, ""}, {"1224", {"1224 MHz", "1224 MHz"}, ""}, {"1428", {"1428 MHz", "1428 MHz"}, ""},
       {"1581", {"1581 MHz", "1581 MHz"}, ""}, {"1785", {"1785 MHz (máximo)", "1785 MHz (maximum)"}, ""}}},
     {"grafica", {"Gráfica en modo portátil", "GPU in handheld mode"},
-     {"Velocidad de la gráfica sin la base. Las tres son modos oficiales de la consola.", "GPU speed when not docked. All three are official console modes."},
+     {"Velocidad oficial de la gráfica sin la base. No se aplica si la consola ya tiene overclock.", "Official GPU speed when not docked. Not applied if the console is already overclocked."},
      {"En la base no cambia nada (ya va a 768 MHz). Más MHz = más fluidez pero más batería.", "Docked nothing changes (already 768 MHz). More MHz = smoother but more battery use."}, 3, 2, 2, 2,
      {{"307", {"307 MHz", "307 MHz"}, ""}, {"384", {"384 MHz", "384 MHz"}, ""}, {"460", {"460 MHz", "460 MHz"}, ""}}},
     // 29IW: memoria en portatil (OBLIVION_MEM_MHZ)
     {"memoria", {"Memoria en modo portátil", "Memory in handheld mode"},
      {"Velocidad de la memoria sin la base. 1600 MHz es la que usa la consola en la base.", "Memory speed when not docked. 1600 MHz is what the console uses docked."},
-     {"Nunca la baja si la consola ya va más rápida (base u overclock). 1600 MHz gasta algo más de batería.", "Never lowered if the console already runs faster (docked or overclock). 1600 MHz uses a bit more battery."}, 2, 1, 1, 1,
+     {"No se aplica si la consola ya va más rápida (base u overclock). 1600 MHz gasta algo más de batería.", "Not applied if the console already runs faster (docked or overclock). 1600 MHz uses a bit more battery."}, 2, 1, 1, 1,
      {{"1331", {"1331 MHz (normal)", "1331 MHz (stock)"}, ""}, {"1600", {"1600 MHz", "1600 MHz"}, ""}}},
     // 29IB: precompilar en segundo plano los shaders de pixeles del paquete del juego (29HZ, OBLIVION_SHPRE)
     {"precarga_shaders", {"Precargar shaders", "Preload shaders"},
@@ -96,7 +101,7 @@ constexpr Str kMsgRec = {"Valores recomendados puestos. Pulsa Y para guardarlos.
               kMsgOk = {"Guardado: se usará cada vez que abras el juego.", "Saved: it will be used every time you start the game."},
               kMsgErr = {"No se ha podido guardar en la tarjeta SD.", "Could not save to the SD card."};
 // filas en pantalla: primero los idiomas (29GV: el de la ventana, en ingles por defecto), luego el perfil (-1) y el resto
-constexpr int kRow[] = {O_ML, O_GL, -1, O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_VSYNC, O_FPS, O_CPU, O_GPU, O_MEM, O_CONT, O_SHPRE, O_EXPC, O_VER, O_ACT};
+constexpr int kRow[] = {O_ML, O_GL, -1, O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_OUT, O_RES, O_FSR, O_VSYNC, O_FPS, O_CPU, O_GPU, O_MEM, O_CONT, O_SHPRE, O_EXPC, O_VER, O_ACT};
 constexpr int kRows = O_N + 1; static_assert(sizeof kRow / sizeof *kRow == kRows);
 const char* L(const Str& s) { return s.t[g_v[O_ML] ? 1 : 0]; }
 int OptN(int o) { return o == O_GL ? 1 + g_nPk : kOpt[o].n; }
@@ -145,7 +150,7 @@ void Text(int fi, int x, int y, const char* s, uint32_t col)
         x += g->adv;
     }
 }
-constexpr int kX = 110, kRW = 1060, kY0 = 88, kRH = 25, kVX = 640, kVW = 510;
+constexpr int kX = 110, kRW = 1060, kY0 = 88, kRH = 24, kVX = 640, kVW = 510;
 struct Btn { int x, w, key; const char* letter; Str label; };
 constexpr int kBY = 662, kBH = 46;
 constexpr Btn kBtns[4] = {{110, 250, CFG_RESTABLECER, "X", {"Restablecer", "Reset"}}, {380, 250, CFG_ACTUALIZAR, "-", {"Actualizar", "Update"}}, {650, 250, CFG_GUARDAR, "Y", {"Guardar", "Save"}}, {920, 250, CFG_JUGAR, "+", {"Jugar", "Play"}}};
@@ -183,6 +188,7 @@ void CfgApply()
     setenv("OBLIVION_INI_MENU", ini, 1);
     const char* r = kOpt[O_RES].c[g_v[O_RES]].id;
     if (!std::strncmp(r, "din", 3)) { setenv("OBLIVION_ESCALA", "din", 1); setenv("OBLIVION_ESCALA_MIN", r + 3, 1); } else setenv("OBLIVION_ESCALA", r, 1);
+    setenv("OBLIVION_SALIDA", kOpt[O_OUT].c[g_v[O_OUT]].id, 1);   // 30AW
     setenv("OBLIVION_DKVSYNC", g_v[O_VSYNC] ? "0" : "1", 1); setenv("OBLIVION_CONTADOR", g_v[O_CONT] ? "1" : "0", 1); setenv("OBLIVION_FPS", kOpt[O_FPS].c[g_v[O_FPS]].id, 1);
     char d[96]; std::snprintf(d, sizeof d, "sdmc:/oblivion/idiomas/%s", g_v[O_GL] ? g_pk[g_v[O_GL] - 1] : ""); setenv("OBLIVION_IDIOMA_DIR", g_v[O_GL] ? d : "", 1);
     static const char* const nit[4] = {"0.2", "0.8", "0.2", "0"};

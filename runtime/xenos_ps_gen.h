@@ -49,9 +49,12 @@ vec4 fsw(int sw, vec4 o) {
 
 // ---- Traductor: microcodigo Xenos -> GLSL especifico de cada shader --------------------------------------
 struct VSlot { uint32_t k = 0, stride = 0; int32_t lo = 0x7FFFFFFF, hi = -0x7FFFFFFF; };   // uso de una "fetch constant" de vertices
+// 30AO: lectura de vertices que hace la propia GPU (atributo): k = fetch constant, off/stride en dwords, fmt = formato de Xenos
+struct VAttr { uint32_t k, stride; int32_t off; uint32_t fmt; bool sgn, integer; };
 struct Gen
 {
     std::string body;
+    bool wantAttr = false; std::vector<VAttr> attrs;   // 30AO
     std::set<int> regs;
     std::map<int, uint32_t> wm;   // 23BO: componentes escritos de cada registro (en orden de emision)
     bool usesGrad = false;
@@ -356,6 +359,16 @@ void EmitVFetch(Gen& g, uint32_t w0, uint32_t w1, uint32_t w2)
     static const bool kSrcComp = [] { const char* e = std::getenv("OBLIVION_VFETCHCOMP"); return !(e && std::atoi(e) == 0); }();
     const std::string comp = std::string(".") + kC[kSrcComp ? (w0 >> 30) & 3 : 0];
     std::string ie = kFix ? (idxRound ? "int(floor(" + g.R(src) + comp + " + 0.5))" : "int(floor(" + g.R(src) + comp + "))") : "int(roundEven(" + g.R(src) + comp + "))";
+    // 30AO: si el indice es el del vertice tal cual (r0.x sin tocar), la lectura la hace la unidad de vertices de la GPU, que ademas
+    // convierte el formato (medios flotantes, bytes normalizados...): sin texelFetch palabra a palabra ni conversiones en el shader
+    const bool attr = g.wantAttr && src == 0 && comp == ".x" && !(g.wm[0] & 1) && stride && stride < 512 && off >= 0 && off * 4 < 16000 && g.attrs.size() < 15;
+    if (attr)
+    {
+        g.attrs.push_back({k, stride, off, fmt, sgn, integer});
+        g.body += "  {\n    vec4 t = aV" + std::to_string(g.attrs.size()) + ";\n";
+    }
+    else
+    {
     g.body += "  {\n    int vb = vS[" + K + "].x + " + ie + " * " + std::to_string(stride) + " + (" + std::to_string(off) + ");\n";
     g.body += "    uint en = uint(vS[" + K + "].y);\n    vec4 t = vec4(0.0, 0.0, 0.0, 1.0);\n";
     auto W = [&](int i) { return "vbw(vb + " + std::to_string(i) + ", en)"; };
@@ -387,6 +400,7 @@ void EmitVFetch(Gen& g, uint32_t w0, uint32_t w1, uint32_t w2)
             for (int i = 0; i < (fmt == 31 ? 2 : 4); i++)
                 g.body += std::string("    t.") + kC[i] + " = h2f((" + W(i / 2) + " >> " + std::to_string(16 * (i & 1)) + "u) & 65535u);\n";
             break;
+    }
     }
     if (expAdj) { char eb[96]; std::snprintf(eb, sizeof eb, "    t *= %.9g;\n", std::ldexp(1.0, expAdj)); g.body += eb; }
     for (int q = 0; q < 4; q++)
@@ -562,12 +576,49 @@ void GenFlow(Gen& g, const uint32_t* w, size_t n)
 }
 
 uint32_t g_curPsHash = 0;
-std::string GenFS(const std::vector<uint32_t>& ps, bool noAlphaTest = false)
+// 30AN: lecturas con gradientes explicitos (lentas en Maxwell) que estan dentro de "if (pred)" pero cuya condicion sale solo de una
+// constante del dibujo (igual para todos los pixeles): ahi las derivadas implicitas de texture() son validas y dan lo mismo. Se sigue el
+// cuerpo linea a linea: pila de condiciones abiertas y si el ultimo valor de "pred" se calculo solo con constantes y en una zona comun a
+// todos los pixeles. Ante la duda (bucles, saltos, direccionamiento relativo) se deja textureGrad. OBLIVION_GRADUNIF=0 lo quita.
+void UniformGrad(std::string& body)
+{
+    std::vector<bool> st; bool predU = true, cU = false; std::string out; out.reserve(body.size());   // (pred empieza en false: igual para todos)
+    for (size_t p = 0; p < body.size(); )
+    {
+        size_t e = body.find('\n', p); if (e == std::string::npos) e = body.size();
+        std::string l = body.substr(p, e - p); p = e + 1;
+        const bool here = std::find(st.begin(), st.end(), false) == st.end();
+        if (l.find("vec4 c = ") != std::string::npos) cU = tr::SoloConstante(l);   // 30BI: sin std::regex (texto_rapido.h, incluido antes de este fichero)
+        if (l.find("x = ") != std::string::npos && l.find("float x = c.w") == std::string::npos && l.find("sb = ") != std::string::npos) cU = false;
+        if (here && l.find("textureGrad(") != std::string::npos) l = tr::Grad(l, "textureGrad(");
+        const bool setsPred = l.find("pred = ") != std::string::npos;
+        int bal = 0; bool first = true;
+        for (size_t k = 0; k < l.size(); k++)
+        {
+            if (l[k] == '{') { bal++; const size_t a = l.find_first_not_of(" }"); const bool plain = first && a == k, onPred = first && (l.compare(a, 9, "if (pred)") == 0 || l.compare(a, 10, "if (!pred)") == 0); st.push_back(plain || (onPred && predU)); first = false; }
+            else if (l[k] == '}') { if (!st.empty()) st.pop_back(); }
+        }
+        if (setsPred) predU = here && cU && l.find("a.w") == std::string::npos;   // (las PRED_..._PUSH vectoriales usan a y b: no)
+        out += l; out += '\n';
+    }
+    body.swap(out);
+}
+// noSwz (30AN): variante para dibujos cuyas texturas no llevan modos de lectura (signo, desplazado, gamma): el orden de los canales lo
+// pone la GPU al leer (descriptor de la textura en deko3d) y el shader no lleva fsw, que aunque no se ejecutara ocupaba hasta el 90 %
+// del codigo y, cuando se ejecutaba, costaba mas que el resto del shader.
+std::string GenFS(const std::vector<uint32_t>& ps, bool noAlphaTest = false, bool noSwz = false)
 {
     Gen g;
     { uint32_t h = 2166136261u; for (uint32_t x : ps) { h ^= x; h *= 16777619u; } g_curPsHash = h; }
     GenFlow(g, ps.data(), ps.size());
     std::string s = kGenHead;
+    if (noSwz)
+    {
+        for (size_t p = 0; (p = g.body.find("    if (uSwz[", p)) != std::string::npos; ) g.body.erase(p, g.body.find('\n', p) + 1 - p);
+        const size_t a = s.find("float xeGam(float c)"), b = s.find("vec4 fsw(int sw, vec4 o)"), e = b == std::string::npos ? b : s.find("return r; }\n", b);
+        if (a != std::string::npos && e != std::string::npos) s.erase(a, e + 12 - a);
+        const std::string u = "uniform int uSwz[16];"; const size_t k = s.find(u); if (k != std::string::npos) s.replace(k, u.size(), "// swz en la GPU");
+    }
     {   // 23AW: OBLIVION_MULX = 1 exacta (0*x = 0 siempre, como la Xbox), 2 (por defecto) multiplicacion normal salvo NaN -> 0
         // (0*inf), 0 multiplicacion normal. Las comparaciones extra de la exacta pesan mucho en la GPU integrada.
         static const int mode = [] { const char* e = std::getenv("OBLIVION_MULX"); return e ? std::atoi(e) : 3; }();   // 29HB: 3 por defecto (antes 2)
@@ -602,10 +653,11 @@ std::string GenFS(const std::vector<uint32_t>& ps, bool noAlphaTest = false)
         const bool flow = g.body.find("pc = ") != std::string::npos;
         if (!flow && !gradAll)
         {
-            static const std::regex txg(R"(TXG\((uT\d+), (vI\[\d+\]\.\w+), gX\[\d+\]\.\w+, gY\[\d+\]\.\w+\))");
-            g.body = std::regex_replace(g.body, txg, "texture($1, $2)");
+            g.body = tr::Grad(g.body, "TXG(");
         }
         size_t q = 0; while ((q = g.body.find("TXG(", q)) != std::string::npos) { g.body.replace(q, 4, "textureGrad("); q += 12; }
+        static const bool gradU = [] { const char* e = std::getenv("OBLIVION_GRADUNIF"); return !(e && std::atoi(e) == 0); }();
+        if (!flow && !gradAll && gradU && g.body.find("textureGrad(") != std::string::npos) UniformGrad(g.body);
         if (g.usesGrad && g.body.find("textureGrad(") != std::string::npos) s += "  vec4 gX[15]; vec4 gY[15]; for (int k = 0; k < 15; k++) { gX[k] = dFdx(vI[k]); gY[k] = dFdy(vI[k]); }\n";
     }
     s += g.body;

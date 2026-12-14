@@ -64,6 +64,37 @@ const volatile uint64_t* TsCpu(uint64_t f, int end) { return (const volatile uin
 constexpr uint32_t kPm = 96;
 dk::MemBlock g_pmMem; uint32_t g_pmN[kTsFrames]; uint32_t g_pmKey[kTsFrames][kPm]; uint32_t g_pmFrames = 0;
 std::map<uint32_t, std::pair<double, long>> g_pmAcc;
+// 30AM: OBLIVION_DKPASADAS=2 -> una marca tras CADA dibujo, copia y borrado. El tiempo entre dos marcas seguidas se apunta a la segunda
+// y se agrupa por pareja de shaders (vertices/pixeles) y por pasada (numero de orden en el fotograma). Cada 60 fotogramas: "[dibujos]"
+// y "[orden]". Se vacia al cambiar la escala, para comparar resoluciones.
+constexpr uint32_t kDm = 2048;
+struct DmE { uint32_t kind, vs, ps, count, pass; };
+dk::MemBlock g_dmMem; uint32_t g_dmN[kTsFrames]; std::vector<DmE> g_dmE; uint32_t g_dmFrames = 0, g_dmPass = 0; int g_dmLast = -1, g_dmEscF[kTsFrames];
+struct DmA { double ms = 0; long n = 0, idx = 0; };
+std::map<uint64_t, DmA> g_dmAcc, g_dmKind; std::map<uint32_t, DmA> g_dmPAcc; uint32_t g_dmPDim[256];
+static void DmReap(uint32_t f, uint64_t b, uint64_t e)
+{
+    auto ms_ = [](uint64_t d) { return (double)d * 625.0 / 384.0 / 1e6; };
+    if (g_dmEscF[f] != g_dmLast) { g_dmLast = g_dmEscF[f]; g_dmAcc.clear(); g_dmKind.clear(); g_dmPAcc.clear(); g_dmFrames = 0; }
+    const volatile uint64_t* t = (const volatile uint64_t*)g_dmMem.getCpuAddr(); uint64_t prev = b;
+    for (uint32_t i = 0; i < std::min(g_dmN[f], kDm); i++)
+    {
+        const uint64_t x = t[(f * kDm + i) * 2 + 1]; if (x < prev || x > e) continue;
+        const DmE& d = g_dmE[f * kDm + i]; const double m = ms_(x - prev); prev = x;
+        auto add = [&](DmA& a) { a.ms += m; a.n++; a.idx += d.count; };
+        add(g_dmKind[d.kind]); add(g_dmPAcc[d.pass]); if (d.kind == 0) add(g_dmAcc[((uint64_t)d.vs << 32) | d.ps]);
+    }
+    if (++g_dmFrames < 60) return;
+    const double F = g_dmFrames; std::string s; char l[128];
+    std::snprintf(l, sizeof l, "[dibujos] escala %d %%:", g_dmLast); s = l;
+    for (auto& k : g_dmKind) { std::snprintf(l, sizeof l, " %s %.2f ms (x%.0f)", k.first == 0 ? "dibujos" : k.first == 1 ? "copias" : "borrados", k.second.ms / F, k.second.n / F); s += l; }
+    std::vector<std::pair<uint64_t, DmA>> v(g_dmAcc.begin(), g_dmAcc.end()); std::sort(v.begin(), v.end(), [](auto& x, auto& y) { return x.second.ms > y.second.ms; });
+    for (size_t i = 0; i < v.size() && i < 24; i++)
+    {   std::snprintf(l, sizeof l, "\n[dibujos]   vs %08X ps %08X: %.2f ms, %.1f dibujos, %.1f mil triangulos", (uint32_t)(v[i].first >> 32), (uint32_t)v[i].first, v[i].second.ms / F, v[i].second.n / F, v[i].second.idx / 3000.0 / F); s += l; }
+    s += "\n[orden]"; for (auto& p : g_dmPAcc) { std::snprintf(l, sizeof l, " %u:%ux%u %.2f ms/%.0f;", p.first, g_dmPDim[p.first & 255] >> 16, g_dmPDim[p.first & 255] & 0xFFFF, p.second.ms / F, p.second.n / F); s += l; }
+    s += "\n"; std::fputs(s.c_str(), stderr);
+    g_dmAcc.clear(); g_dmKind.clear(); g_dmPAcc.clear(); g_dmFrames = 0;
+}
 
 // ---- pantalla ----
 constexpr int kFbN = 4;   // 29GW: 4 imagenes (1 en pantalla, 2 en cola y 1 dibujandose)
@@ -95,6 +126,7 @@ void TsReap()
                 const uint64_t ae = TsCpu(g_tsRead, 2)[1], bs = TsCpu(g_tsRead, 3)[1];
                 if (ae >= b && bs >= ae && e >= bs) wait = ms_(bs - ae);
             }
+            if (g_dmMem) DmReap(g_tsRead % kTsFrames, b, e);
             if (g_pmMem)
             {
                 const uint32_t f = g_tsRead % kTsFrames, n = std::min(g_pmN[f], kPm); uint64_t prev = b; uint32_t pk = 0;   // 0 = antes del primer destino
@@ -329,8 +361,16 @@ namespace dkc {
 // 29GW: antes de pedir la imagen de pantalla se envia lo dibujado. deko3d hace que la GPU espere a que la pantalla suelte la imagen
 // ANTES de lo que se envie despues; con todo el fotograma en un solo envio, la GPU se quedaba parada hasta el refresco y solo entonces
 // empezaba a dibujar. Ahora solo espera la copia final.
+bool g_dmOn = false; int g_dmEscala = 100; uint32_t g_dmVs = 0, g_dmPs = 0;
+void DrawMark(uint32_t kind, uint32_t count)
+{
+    const uint32_t f = g_tsFrame % kTsFrames; uint32_t& n = g_dmN[f]; if (!g_dmMem || n >= kDm) return;
+    g_dmE[f * kDm + n] = {kind, g_dmVs, g_dmPs, count, g_dmPass};
+    g_cmd.reportCounter(DkCounter_Timestamp, g_dmMem.getGpuAddr() + (uint64_t)(f * kDm + n) * 16); n++;
+}
 void PassMark(uint32_t w, uint32_t h, bool color, bool depth)
 {
+    if (g_dmMem) { g_dmPass++; g_dmPDim[g_dmPass & 255] = (w << 16) | (h & 0xFFFF); }
     if (!g_pmMem) return;
     const uint32_t f = g_tsFrame % kTsFrames; uint32_t& n = g_pmN[f];
     if (n >= kPm) return;
@@ -354,6 +394,7 @@ int AcquireFb(dk::Image*& img)
     img = &g_fb[g_acq];
     return g_acq;
 }
+uint32_t g_outW = 1280, g_outH = 720;   // 30AW
 // 29GV: contador de fps (ventana de configuracion, OBLIVION_CONTADOR=1): media del ultimo medio segundo, arriba a la izquierda
 static void FpsOverlay()
 {
@@ -366,7 +407,8 @@ static void FpsOverlay()
     g_cmd.barrier(DkBarrier_Full, DkInvalidateFlags_Image);
     dk::ImageView v{g_fb[g_acq]}; g_cmd.bindRenderTargets(&v);
     // la pantalla va como en OpenGL (fila 0 abajo)
-    auto rect = [&](int x, int y, int w, int h, float r, float g, float b) { g_cmd.setScissors(0, {DkScissor{(uint32_t)x, (uint32_t)((int)kFbH - y - h), (uint32_t)w, (uint32_t)h}}); g_cmd.clearColor(0, DkColorMask_RGBA, r, g, b, 1.0f); };
+    const int q = (int)g_outH;   // 30AW: medidas pensadas para 720 lineas
+    auto rect = [&](int x, int y, int w, int h, float r, float g, float b) { w = (x + w) * q / 720 - x * q / 720; h = (y + h) * q / 720 - y * q / 720; x = x * q / 720; y = y * q / 720; g_cmd.setScissors(0, {DkScissor{(uint32_t)x, (uint32_t)((int)g_outH - y - h), (uint32_t)w, (uint32_t)h}}); g_cmd.clearColor(0, DkColorMask_RGBA, r, g, b, 1.0f); };
     rect(kFpsX, kFpsY, FpsBoxW(shown), FpsBoxH(), 0.03f, 0.03f, 0.03f);
     FpsDigits(shown, [&](int x, int y, int w, int h) { rect(x, y, w, h, 1.0f, 0.85f, 0.35f); });
     dkgl::MarkFbDirty();   // destino y recorte cambiados
@@ -406,6 +448,7 @@ void Present()
     if (g_tsMem)
     {   // (si la GPU va mas de kTsFrames fotogramas por detras, se descartan las medidas viejas)
         g_tsFrame++; g_tsSplit[g_tsFrame % kTsFrames] = false; g_pmN[g_tsFrame % kTsFrames] = 0;
+        g_dmN[g_tsFrame % kTsFrames] = 0; g_dmEscF[g_tsFrame % kTsFrames] = g_dmEscala; g_dmPass = 0;
         if (g_tsFrame - g_tsRead >= kTsFrames) g_tsRead = g_tsFrame - kTsFrames + 1;
         g_cmd.reportCounter(DkCounter_Timestamp, TsAddr(g_tsFrame, 0));
     }
@@ -418,6 +461,51 @@ static void DebugCb(void*, const char* ctx, DkResult res, const char* msg)
     char b[600]; std::snprintf(b, sizeof b, "[deko3d] %s %s (%s): %s\n", res == DkResult_Success ? "aviso" : "ERROR", ctx ? ctx : "?", res == DkResult_Success ? "-" : std::to_string((int)res).c_str(), msg ? msg : "");
     ::LogSync(b);
     std::fputs(b, stderr);
+}
+// Imagenes de la pantalla (swapchain de la ventana de la Switch) de g_outW x g_outH
+static bool MakeScreen()
+{
+    dk::ImageLayout fbl;
+    dk::ImageLayoutMaker{g_dev}.setFlags(DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_Usage2DEngine | DkImageFlags_HwCompression)
+        .setFormat(DkImageFormat_RGBA8_Unorm).setDimensions(g_outW, g_outH).initialize(fbl);
+    DkImage const* fbs[kFbN];
+    for (int i = 0; i < g_fbCount; i++)
+    {
+        g_fbMem[i] = MakeBlock((uint32_t)fbl.getSize() + fbl.getAlignment(), DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+        if (!g_fbMem[i]) { std::fprintf(stderr, "[deko3d] sin memoria para la pantalla\n"); return false; }
+        g_fb[i].initialize(fbl, g_fbMem[i], 0); fbs[i] = &g_fb[i];
+    }
+    g_swap = dk::SwapchainMaker{g_dev, nwindowGetDefault(), fbs, (uint32_t)g_fbCount}.create();
+    if (!g_swap) { std::fprintf(stderr, "[deko3d] no se pudo crear el swapchain\n"); return false; }
+    {   // 29GU: sincronia vertical y limite de fps (ventana de configuracion). OBLIVION_DKVSYNC=0: intervalo 0 (sale siempre la ultima
+        // imagen terminada). Con vsync y limite 30 o 20: una imagen nueva cada 2 o 3 refrescos exactos.
+        const char* v = std::getenv("OBLIVION_DKVSYNC"); const char* f = std::getenv("OBLIVION_FPS");
+        const int fps = f ? std::atoi(f) : 60, iv = v && !std::atoi(v) ? 0 : fps == 30 ? 2 : fps == 20 ? 3 : 1;
+        g_swap.setSwapInterval((uint32_t)iv);
+        std::fprintf(stderr, "[deko3d] sincronia vertical %s (intervalo %d), limite %d fps\n", iv ? "activada" : "desactivada", iv, fps);
+    }
+    return true;
+}
+bool Docked() { return appletGetOperationMode() == AppletOperationMode_Console; }
+bool SetOutput(uint32_t w, uint32_t h)
+{
+    if (!g_ok || g_acq >= 0) return false;   // (imagen ya pedida: se intenta en el fotograma siguiente)
+    if (w == g_outW && h == g_outH) return true;
+    static uint32_t noCabe = 0; if (w == noCabe) return false;   // ya fallo una vez: no se reintenta en cada fotograma
+    const uint32_t ow = g_outW, oh = g_outH;
+    Submit(); g_queue.waitIdle();
+    g_swap.destroy();
+    for (int i = 0; i < g_fbCount; i++) if (g_fbMem[i]) { g_fbMem[i].destroy(); g_fbMem[i] = nullptr; }
+    g_outW = w; g_outH = h;
+    const bool ok = MakeScreen();
+    if (!ok)
+    {   // sin memoria: se vuelve al tamano de antes
+        std::fprintf(stderr, "[deko3d] no se puede poner la pantalla a %ux%u: sigue a %ux%u\n", w, h, ow, oh);
+        for (int i = 0; i < g_fbCount; i++) if (g_fbMem[i]) { g_fbMem[i].destroy(); g_fbMem[i] = nullptr; }
+        noCabe = w; g_outW = ow; g_outH = oh; MakeScreen();
+    }
+    dkgl::MarkFbDirty();
+    return ok;
 }
 bool Init()
 {
@@ -438,32 +526,19 @@ bool Init()
     {
         g_pmMem = MakeBlock(kTsFrames * kPm * 16, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
         std::fprintf(stderr, "[pasadas] tiempo de la GPU por destino de dibujo: %s\n", g_pmMem ? "activo" : "sin memoria");
+        if (std::atoi(std::getenv("OBLIVION_DKPASADAS")) == 2)
+        {
+            g_dmMem = MakeBlock(kTsFrames * kDm * 16, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached); g_dmE.resize(kTsFrames * kDm); g_dmOn = (bool)g_dmMem;
+            std::fprintf(stderr, "[dibujos] tiempo de la GPU por dibujo: %s\n", g_dmOn ? "activo" : "sin memoria");
+        }
     }
-    // pantalla: dos imagenes de 1280x720 en el swapchain de la ventana de la Switch
-    dk::ImageLayout fbl;
-    dk::ImageLayoutMaker{g_dev}.setFlags(DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_Usage2DEngine | DkImageFlags_HwCompression)
-        .setFormat(DkImageFormat_RGBA8_Unorm).setDimensions(kFbW, kFbH).initialize(fbl);
-    DkImage const* fbs[kFbN];
+    if (const char* e = std::getenv("OBLIVION_SALIDA")) if (!std::strcmp(e, "1080") || (!std::strcmp(e, "auto") && Docked())) { g_outW = 1920; g_outH = 1080; }   // 30AW
     if (const char* c = std::getenv("OBLIVION_DKIMAGENES")) { int k = std::atoi(c); if (k >= 2 && k <= kFbN) g_fbCount = k; }   // (prueba) 3 = como antes
-    for (int i = 0; i < g_fbCount; i++)
-    {
-        g_fbMem[i] = MakeBlock((uint32_t)fbl.getSize() + fbl.getAlignment(), DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
-        if (!g_fbMem[i]) { std::fprintf(stderr, "[deko3d] sin memoria para la pantalla\n"); return false; }
-        g_fb[i].initialize(fbl, g_fbMem[i], 0); fbs[i] = &g_fb[i];
-    }
-    g_swap = dk::SwapchainMaker{g_dev, nwindowGetDefault(), fbs, (uint32_t)g_fbCount}.create();
-    if (!g_swap) { std::fprintf(stderr, "[deko3d] no se pudo crear el swapchain\n"); return false; }
-    {   // 29GU: sincronia vertical y limite de fps (ventana de configuracion). OBLIVION_DKVSYNC=0: intervalo 0 (sale siempre la ultima
-        // imagen terminada). Con vsync y limite 30 o 20: una imagen nueva cada 2 o 3 refrescos exactos.
-        const char* v = std::getenv("OBLIVION_DKVSYNC"); const char* f = std::getenv("OBLIVION_FPS");
-        const int fps = f ? std::atoi(f) : 60, iv = v && !std::atoi(v) ? 0 : fps == 30 ? 2 : fps == 20 ? 3 : 1;
-        g_swap.setSwapInterval((uint32_t)iv);
-        std::fprintf(stderr, "[deko3d] sincronia vertical %s (intervalo %d), limite %d fps\n", iv ? "activada" : "desactivada", iv, fps);
-    }
+    if (!MakeScreen()) return false;
     // OBLIVION_DKXFORM=n cambia el giro de la pantalla (0 nada, 1 espejo horizontal, 2 vertical, 3 = 180 grados). deko3d pone 2.
     if (const char* x = std::getenv("OBLIVION_DKXFORM")) { nwindowSetTransform(nwindowGetDefault(), (u32)std::atoi(x)); std::fprintf(stderr, "[deko3d] giro de pantalla %s\n", x); }
     g_ok = true;
-    std::fprintf(stderr, "[deko3d] listo en %.0f ms: pantalla %ux%u\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), kFbW, kFbH);
+    std::fprintf(stderr, "[deko3d] listo en %.0f ms: pantalla %ux%u\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), g_outW, g_outH);
     return true;
 }
 
@@ -499,7 +574,7 @@ bool ShowPixels(const uint32_t* argb, uint32_t w, uint32_t h)
     // con el origen abajo a la izquierda la pantalla va como en OpenGL (fila 0 abajo; la Switch la voltea al mostrarla):
     // la fila 0 del fotograma (arriba) va a la ultima fila de la imagen
     g_cmd.barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
-    g_cmd.blitImage(src, {0, 0, 0, w, h, 1}, dst, {0, 0, 0, kFbW, kFbH, 1}, DkBlitFlag_FilterLinear | DkBlitFlag_FlipY, 0);
+    g_cmd.blitImage(src, {0, 0, 0, w, h, 1}, dst, {0, 0, 0, g_outW, g_outH, 1}, DkBlitFlag_FilterLinear | DkBlitFlag_FlipY, 0);
     Present();
     static int n = 0; if (n++ == 0) std::fprintf(stderr, "[deko3d] primer fotograma mostrado con deko3d\n");
     return true;

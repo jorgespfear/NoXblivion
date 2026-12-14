@@ -33,10 +33,14 @@ ImgMem AllocImg(uint32_t size, uint32_t align);
 void FreeLater(ImgMem& m);                                   // la deja vacia
 // pantalla
 int AcquireFb(dk::Image*& img);                              // imagen de la pantalla del fotograma actual (la pide una vez)
+extern bool g_dmOn; extern int g_dmEscala; extern uint32_t g_dmVs, g_dmPs;   // 30AM: OBLIVION_DKPASADAS=2: tiempo de la GPU por dibujo
+void DrawMark(uint32_t kind, uint32_t count);                // 30AM: tras un dibujo (0), copia (1) o borrado (2)
 void PassMark(uint32_t w, uint32_t h, bool color, bool depth);   // 30AK: marca de tiempo de la GPU al cambiar de destino (OBLIVION_DKPASADAS)
 void SubmitBeforeAcquire();                                  // 29GW: envia lo dibujado y luego pide la imagen de la pantalla
 void Present();                                              // envia y presenta lo dibujado en ella
-constexpr uint32_t kFbW = 1280, kFbH = 720;
+extern uint32_t g_outW, g_outH;                              // 30AW: tamano de las imagenes de la pantalla (OBLIVION_SALIDA)
+bool Docked();                                               // en la base
+bool SetOutput(uint32_t w, uint32_t h);                      // entre fotogramas: rehace las imagenes de la pantalla a otro tamano
 extern double g_msPres, g_msAcq, g_msFenceRing, g_msFenceOther, g_msRead;   // 29EG: esperas medidas (las suma dkgl)
 extern uint64_t g_nBarreras, g_nBarDibujo, g_nSubidas, g_nBarK[8];   // 29HB: barreras completas (todas / las de subir texturas) y subidas de textura
 }

@@ -382,6 +382,7 @@ extern "C" [[noreturn]] void __libnx_exit(int rc)
     char why[64]; std::snprintf(why, sizeof why, "salida con codigo %d (exit/_exit)", rc);
     SwitchExitNow(why);
 }
+#include "reloj_control.h"
 // ---- 29IT: velocidad del procesador y de la grafica (ventana de ajustes: OBLIVION_CPU_MHZ, OBLIVION_GPU_MHZ; 0 = la del sistema) ----
 // Cada medio segundo (hilo principal): si el sistema cambio la velocidad (base/portatil, vuelta del menu HOME) se toma la nueva como
 // "la del sistema" y se vuelve a poner la elegida. El procesador nunca baja de la del sistema; la grafica elegida solo se pone en
@@ -390,7 +391,7 @@ extern "C" [[noreturn]] void __libnx_exit(int rc)
 // (menu HOME) y al salir se devuelve la del sistema. Con 8.0.0 o mas se usa clkrst; antes, pcv.
 namespace
 {
-struct ClkMod { const char* name; PcvModuleId id; PcvModule old; u32 want, sys, set; bool open, failLogged; ClkrstSession s; };
+struct ClkMod { const char* name; PcvModuleId id; PcvModule old; u32 want, sys, set; bool open, failLogged, oc; ClkrstSession s; };
 ClkMod g_clk[3] = {{"procesador", PcvModuleId_CpuBus, PcvModule_CpuBus}, {"grafica", PcvModuleId_GPU, PcvModule_GPU}, {"memoria", PcvModuleId_EMC, PcvModule_EMC}};
 bool g_clkInit, g_clkOn, g_clkNew; int g_clkLogs;
 u32 ClkGet(ClkMod& m) { u32 hz = 0; const Result rc = g_clkNew ? clkrstGetClockRate(&m.s, &hz) : pcvGetClockRate(m.old, &hz); return R_SUCCEEDED(rc) ? hz : 0; }
@@ -454,11 +455,14 @@ static void ClockTick()
         if (!m.want) continue;
         const u32 cur = ClkGet(m); if (!cur) continue;
         if (cur != m.set) { if (m.set) ClkLog(m, "cambiada por el sistema", m.set, cur, 0); m.sys = cur; m.set = 0; }
-        const bool gpu = &m == &g_clk[1], hh = &m != &g_clk[0];   // grafica y memoria (29IW): solo en portatil
+        const int cual = (int)(&m - g_clk); const bool hh = cual != 0;   // grafica y memoria (29IW): solo en portatil
         if (!focus || (hh && !handheld)) { if (m.set) { const Result rc = ClkSet(m, m.sys); ClkLog(m, focus ? "devuelta (en la base)" : "devuelta (sin foco)", m.set, m.sys, rc); m.set = 0; } continue; }
-        // 29IV: la grafica, la elegida (puede bajar de 384 a 307). El procesador y la memoria nunca bajan de la del sistema (29IX: la
-        // .131 tiene la memoria a 2016 MHz por un overclock y la 29IW la bajaba a 1600, y el sistema la volvia a subir)
-        const u32 target = gpu ? m.want : std::max(m.want, m.sys);
+        // 1.1 (reloj_control.h): si la consola ya va mas rapida que lo oficial (overclock), ese no se toca. Si no, la grafica la elegida
+        // (puede bajar de 384 a 307) y el procesador y la memoria nunca por debajo de la del sistema.
+        const bool oc = ClkOverclock(cual, m.sys);
+        if (oc != m.oc) { m.oc = oc; if (g_clkLogs++ < 40) std::fprintf(stderr, oc ? "[relojes] %s: la consola ya va a %.1f MHz (overclock): no se toca\n" : "[relojes] %s: la consola vuelve a %.1f MHz: se usa la elegida\n", m.name, m.sys / 1e6); }
+        const u32 target = ClkObjetivo(cual, m.want, m.sys, handheld, focus);
+        if (!target) continue;
         if (target == cur || m.set) continue;
         const Result rc = ClkSet(m, target);
         if (R_SUCCEEDED(rc)) { m.set = ClkGet(m); ClkLog(m, "puesta", cur, m.set, rc); if (!m.set) m.set = target; }
@@ -569,6 +573,7 @@ void ProfLoop()
     u32 lastSwap = 0; u64 lastSwapT = armGetSystemTick(); int nHitch = 0;
     svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2A);
     const char* e = std::getenv("OBLIVION_PERFIL_S"); const int every = e ? std::atoi(e) : 10;
+    const char* et = std::getenv("OBLIVION_TIRON_MS"); const u64 tironMs = et && std::atoi(et) >= 40 ? std::atoi(et) : 350;   // 30BF: captura tambien los tirones cortos
     auto last = std::chrono::steady_clock::now();
     for (;;)
     {
@@ -620,7 +625,7 @@ void ProfLoop()
             if (sw != lastSwap)
             {
                 // 29GF: si el propio perfilador estuvo parado (escribiendo su fichero en la SD), el hueco no es un tiron de verdad
-                if (lastSwap > 30 && now - lastSwapT > 350 * 19200ull && iterGap < 150 * 19200ull && nHitch++ < 60) HitchDump(lastSwapT, now, sw);
+                if (lastSwap > 30 && now - lastSwapT > tironMs * 19200ull && iterGap < tironMs / 2 * 19200ull && nHitch++ < 60) HitchDump(lastSwapT, now, sw);
                 lastSwap = sw; lastSwapT = armGetSystemTick(); iterGap = 0;
             }
         }

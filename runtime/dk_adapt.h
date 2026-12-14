@@ -1,9 +1,10 @@
 // 29IJ: adaptacion del GLSL del motor a uam/deko3d (antes dentro de dkgl.cpp). Compartida con el PC: la cache de shaders de la Switch
 // (sdmc:/oblivion/cache/dksh/<FNV-1a 64 del GLSL adaptado ^ 0x5653 vertices | 0x5053 pixeles>.dksh) se puede preparar alli igual.
 #pragma once
-#include <regex>
+#include "texto_rapido.h"
 #include <string>
 
+inline bool DkVsSalidas() { static const bool on = [] { const char* e = std::getenv("OBLIVION_VSSAL"); return !(e && std::atoi(e) == 0); }(); return on; }
 inline std::string DkAdaptGlsl(const std::string& in, bool vertex)
 {
     std::string s = in;
@@ -15,6 +16,20 @@ inline std::string DkAdaptGlsl(const std::string& in, bool vertex)
     rep("uniform int uSwz[16];", "layout(std140, binding = 3) uniform SWZB { int uSwz[16]; };");
     rep("uniform int uN;", "const int uN = 0;");
     rep("uniform usamplerBuffer uVB;", "layout(binding = 16) uniform usamplerBuffer uVB;");
+    if (vertex && DkVsSalidas())
+    {   // 30AO: solo se sacan los interpolantes que el shader escribe (antes siempre los 15: 60 numeros por vertice que guardar, recortar y
+        // preparar por triangulo). Los que no escribe no los puede leer el shader de pixeles: en la Xbox tampoco existen.
+        bool w[16] = {}; tr::Salidas(s, w);
+        const std::string cp = "for (int k = 0; k < 15; k++) vI[k] = oI[k];";
+        if (s.find(cp) != std::string::npos && s.find("\nout vec4 vI[15];") != std::string::npos)
+        {
+            std::string d = "\ninvariant gl_Position;", c;
+            for (int k = 0; k < 15; k++) if (w[k]) { const std::string n = std::to_string(k); d += "\nlayout(location = " + n + ") out vec4 vI" + n + ";"; c += "vI" + n + " = oI[" + n + "]; "; }
+            rep("\nout vec4 vI[15];", d); rep(cp, c);
+        }
+        // el atributo ficticio solo hacia falta en OpenGL sobre d3d12
+        rep("layout(location=0) in vec4 aZ;", ""); rep("  if (aZ.x > 1e30) oP.w = 0.0;\n", "");
+    }
     if (vertex) rep("\nout vec4 vI[15];", "\nlayout(location = 0) out vec4 vI[15];\ninvariant gl_Position;");   // 29DW: misma profundidad exacta en todas las pasadas de luz (si no, triangulos sin luz)
     else rep("\nin vec4 vI[15];", "\nlayout(location = 0) in vec4 vI[15];");
     if (vertex)
@@ -27,7 +42,5 @@ inline std::string DkAdaptGlsl(const std::string& in, bool vertex)
             if (s.find("gl_ClipDistance[" + std::to_string(k) + "]") != std::string::npos && s.find("gl_ClipDistance[7]") == std::string::npos)
             { size_t q = s.rfind('}'); if (q != std::string::npos) s.insert(q, "  for (int k_ = " + std::to_string(k + 1) + "; k_ < 8; k_++) gl_ClipDistance[k_] = 1.0;\n"); break; }
     }
-    static const std::regex smp(R"(uniform sampler2D uT(\d+);)");
-    s = std::regex_replace(s, smp, "layout(binding = $1) uniform sampler2D uT$1;");
-    return s;
+    return tr::Muestras(s);
 }

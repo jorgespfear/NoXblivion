@@ -29,7 +29,7 @@
 #include <pthread.h>
 #include <thread>
 #include <map>
-#include <regex>
+#include <dirent.h>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -65,13 +65,13 @@ struct Tex
     dkc::ImgMem mem; dk::Image img; bool has = false;   // 29IE: mem (antes un bloque propio por textura)
     uint32_t w = 0, h = 0, levels = 1; DkImageFormat fmt = DkImageFormat_RGBA8_Unorm; GLenum ifmt = 0;
     DkImageSwizzle swz[4] = {DkImageSwizzle_Red, DkImageSwizzle_Green, DkImageSwizzle_Blue, DkImageSwizzle_Alpha};
-    int maxLevel = 1000; int desc = -1; bool descDirty = true;
+    int maxLevel = 1000; int desc = -1; bool descDirty = true; std::vector<std::pair<uint16_t, int>> alt;   // 30AN: descriptores con otro orden de canales
     bool isBuf = false; GLuint tboBuf = 0;
 };
 struct Smp { GLint minF = 0x2702 /*GL_NEAREST_MIPMAP_LINEAR*/, magF = GL_LINEAR, wrapS = GL_REPEAT, wrapT = GL_REPEAT; };
 struct Fbo { GLuint color = 0, depth = 0; };
-struct Shd { GLenum type = 0; std::string src, log; bool ok = false, pend = false, bad = false; dk::Shader sh{}; };   // 29HZ: pend = compilandose en segundo plano
-struct Prg { std::vector<GLuint> sh; GLuint vs = 0, fs = 0; bool ok = false; GLint swz[16] = {}; uint32_t swzVer = 1; };
+struct Shd { GLenum type = 0; std::string src, log; bool ok = false, pend = false, bad = false; dk::Shader sh{}; uint32_t io = 0; };   // 29HZ: pend = compilandose en segundo plano
+struct Prg { std::vector<GLuint> sh; GLuint vs = 0, fs = 0; bool ok = false; GLint swz[16] = {}; uint32_t swzVer = 1; bool hw = false, ioVisto = false; GLuint fs2 = 0; };   // fs2: variante del de pixeles para esta pareja (30AO)   // 30AN: hw = el shader no lleva fsw: el orden de canales va en los descriptores
 
 std::unordered_map<GLuint, Buf> g_buf; std::unordered_map<GLuint, Tex> g_tex; std::unordered_map<GLuint, Smp> g_smp;
 std::unordered_map<GLuint, Fbo> g_fbo; std::unordered_map<GLuint, Shd> g_shd; std::unordered_map<GLuint, Prg> g_prg;
@@ -87,6 +87,9 @@ int g_unit = 0; GLuint g_unitTex[32] = {}, g_unitSmp[32] = {};
 bool g_texDirty = true;
 GLuint g_drawFbo = 0, g_readFbo = 0; bool g_fbDirty = true;
 GLuint g_prog = 0; bool g_progDirty = true; uint32_t g_swzBound = 0; GLuint g_swzProg = 0;
+uint64_t g_vaSub = ~0ull;   // 30AO
+bool g_cull = false, g_frontCw = false; DkFace g_cullFace = DkFace_Back;   // 30AN: caras traseras
+uint16_t g_texSwz[16] = {0x688, 0x688, 0x688, 0x688, 0x688, 0x688, 0x688, 0x688, 0x688, 0x688, 0x688, 0x688, 0x688, 0x688, 0x688, 0x688};   // 30AN: orden de canales puesto en cada unidad
 struct Attr { bool on = false; GLuint buf = 0; uint32_t off = 0, stride = 0; } g_attr[16];
 bool g_attrDirty = true;
 bool g_depthTest = false, g_stencilTest = false, g_blend = false, g_scissor = false, g_depthClamp = false, g_rastDiscard = false;
@@ -150,11 +153,13 @@ int AllocImgDesc()
 void FreeImgDesc(int i) { if (i > 0) g_imgFreeLater.push_back({dkc::SubNo(), i}); }
 
 // descriptor de la vista actual de una textura (uno nuevo cada vez que cambia: el anterior puede estar aun en uso por la GPU)
-int TexDesc(Tex& t)
+int TexDesc(Tex& t, uint32_t sw = 0x688)
 {
     if (!t.has) return 0;
     if (t.descDirty || t.desc <= 0)
     {
+        for (auto& a : t.alt) FreeImgDesc(a.second);
+        t.alt.clear();
         FreeImgDesc(t.desc);
         t.desc = AllocImgDesc();
         dk::ImageView v{t.img};
@@ -169,6 +174,19 @@ int TexDesc(Tex& t)
         g_descNew = true;   // la GPU guarda descriptores en cache (por lineas): hay que invalidarla antes de dibujar
         t.descDirty = false;
         g_texDirty = true;
+    }
+    if (sw != 0x688 && !t.isBuf)
+    {   // 30AN: la misma textura con el orden de canales que pide la constante de textura de la Xbox (3 bits por canal: 0-3, 4 = 0, 5 = 1)
+        for (auto& a : t.alt) if (a.first == sw) return a.second;
+        DkImageSwizzle z[4];
+        for (int k = 0; k < 4; k++) { const uint32_t m = (sw >> (3 * k)) & 7; z[k] = m < 4 ? t.swz[m] : m == 4 ? DkImageSwizzle_Zero : DkImageSwizzle_One; }
+        const int i = AllocImgDesc(); if (i <= 0) return t.desc;
+        dk::ImageView v{t.img}; v.setSwizzle(z[0], z[1], z[2], z[3]);
+        v.setMipLevels(0, std::min<uint32_t>(t.levels, (uint32_t)std::max(0, t.maxLevel) + 1));
+        dk::ImageDescriptor d; d.initialize(v);
+        std::memcpy(g_descCpu + i * sizeof(DkImageDescriptor), &d, sizeof d);
+        g_descNew = true; t.alt.push_back({(uint16_t)sw, i});
+        return i;
     }
     return t.desc;
 }
@@ -311,6 +329,7 @@ Buf* BoundBuf(GLenum target)
 std::string Adapt(const std::string& in, GLenum type) { return DkAdaptGlsl(in, type == GL_VERTEX_SHADER); }   // 29IJ: en dk_adapt.h (el PC tambien la usa)
 uint64_t Fnv(const std::string& s) { uint64_t h = 1469598103934665603ull; for (unsigned char c : s) { h ^= c; h *= 1099511628211ull; } return h; }
 struct DkshHeader { uint32_t magic, header_sz, control_sz, code_sz, programs_off, num_programs; };
+uint32_t g_ioMask = 0;   // 30AO: del ultimo LoadDksh: interpolantes que saca (vertices) o lee (pixeles) de verdad el codigo, segun la cabecera SPH
 bool LoadDksh(const std::vector<unsigned char>& b, dk::Shader& out)
 {
     if (b.size() < sizeof(DkshHeader)) return false;
@@ -321,6 +340,10 @@ bool LoadDksh(const std::vector<unsigned char>& b, dk::Shader& out)
     std::memcpy((uint8_t*)g_codeMem.getCpuAddr() + off, b.data() + h.control_sz, h.code_sz);
     g_codeUsed = off + h.code_sz;
     dk::ShaderMaker{g_codeMem, off}.setControl(b.data()).setProgramId(0).initialize(out);
+    g_ioMask = 0;
+    if (h.code_sz >= 0x80)
+    {   const uint8_t* sp = b.data() + h.control_sz + 0x30; const int ty = sp[0] & 31;   // 1 = vertices, 2 = pixeles
+        for (int k = 0; k < 15; k++) if (ty == 2 ? sp[0x18 + k] != 0 : ((sp[0x36 + k / 2] >> (4 * (k & 1))) & 15) != 0) g_ioMask |= 1u << k; }
     return out.isValid();
 }
 long g_nCompiled = 0, g_nCached = 0; double g_msCompile = 0;
@@ -345,6 +368,95 @@ bool ReadFile(const char* fn, std::vector<unsigned char>& bin)
     if (n <= 0 || std::fread(bin.data(), 1, n, f) != (size_t)n) bin.clear();
     std::fclose(f); return !bin.empty();
 }
+// 30BI: todos los shaders ya compilados, en memoria (~13 MB). Leer cada uno de la SD costaba 8 ms en el hilo de la GPU, justo al aparecer algo
+// nuevo en pantalla (4-7 a la vez = un tiron). Un hilo los carga al arrancar: primero el paquete (dksh/todos.pack, una sola lectura) y luego
+// los ficheros sueltos que falten; si habia bastantes sueltos, rehace el paquete. Los .dksh siguen siendo la copia buena: el paquete se puede
+// borrar cuando se quiera. Mientras carga (o si falla) todo va como antes. OBLIVION_SHPACK=0 lo quita.
+const char* kDkshDir = "sdmc:/oblivion/cache/dksh/"; const char* kPack = "sdmc:/oblivion/cache/dksh/todos.pack";
+std::mutex g_memMu; std::unordered_map<uint64_t, std::vector<unsigned char>> g_memSh; std::atomic<bool> g_memLista{false};
+uint32_t Suma32(const unsigned char* p, size_t n) { uint32_t h = 2166136261u; for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 16777619u; return h; }
+bool ClaveFn(const char* fn, uint64_t& k)
+{   // .../<16 cifras hex>.dksh
+    const char* b = std::strrchr(fn, '/'); b = b ? b + 1 : fn; if (std::strlen(b) != 21 || std::strcmp(b + 16, ".dksh")) return false;
+    char t[17]; std::memcpy(t, b, 16); t[16] = 0; char* e = nullptr; k = std::strtoull(t, &e, 16); return e == t + 16;
+}
+bool MemTiene(const std::string& fn) { uint64_t k; if (!ClaveFn(fn.c_str(), k)) return false; std::lock_guard<std::mutex> l(g_memMu); return g_memSh.count(k) != 0; }
+void MemPon(const std::string& fn, const std::vector<unsigned char>& b) { uint64_t k; if (b.empty() || !ClaveFn(fn.c_str(), k)) return; std::lock_guard<std::mutex> l(g_memMu); g_memSh[k] = b; }
+bool LeeSh(const std::string& fn, std::vector<unsigned char>& bin)
+{
+    uint64_t k;
+    if (ClaveFn(fn.c_str(), k)) { std::lock_guard<std::mutex> l(g_memMu); auto it = g_memSh.find(k); if (it != g_memSh.end()) { bin = it->second; return true; } }
+    return ReadFile(fn.c_str(), bin);
+}
+struct PackCab { char m[4]; uint32_t n; }; struct PackE { uint64_t k; uint32_t tam, suma; };
+void* MemThread(void*)
+{
+    ::SwitchPinThread(2, "dksh"); svcSetThreadPriority(CUR_THREAD_HANDLE, 0x3E);
+    const auto t0 = std::chrono::steady_clock::now(); long nPack = 0, nSuel = 0, mal = 0; size_t tot = 0;
+    {
+        std::vector<unsigned char> b; PackCab c;
+        if (ReadFile(kPack, b) && b.size() >= sizeof c && (std::memcpy(&c, b.data(), sizeof c), !std::memcmp(c.m, "DKP1", 4)) && c.n < 100000)
+        {
+            size_t p = sizeof c;
+            for (uint32_t i = 0; i < c.n; i++)
+            {
+                PackE e; if (b.size() - p < sizeof e) { mal++; break; }
+                std::memcpy(&e, b.data() + p, sizeof e); p += sizeof e;
+                if (b.size() - p < e.tam) { mal++; break; }
+                if (e.tam && Suma32(b.data() + p, e.tam) == e.suma)
+                { std::vector<unsigned char> v(b.begin() + p, b.begin() + p + e.tam); tot += e.tam; nPack++; std::lock_guard<std::mutex> l(g_memMu); g_memSh.emplace(e.k, std::move(v)); }
+                else mal++;
+                p += e.tam;
+            }
+        }
+    }
+    const double msP = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    std::vector<std::string> fs;
+    if (DIR* d = opendir(kDkshDir)) { while (dirent* e = readdir(d)) { uint64_t k; if (ClaveFn(e->d_name, k)) fs.push_back(std::string(kDkshDir) + e->d_name); } closedir(d); }
+    for (auto& fn : fs)
+    {
+        if (MemTiene(fn)) continue;
+        std::vector<unsigned char> b; if (ReadFile(fn.c_str(), b)) { nSuel++; tot += b.size(); MemPon(fn, b); }
+        svcSleepThread(2000000);   // sin acaparar la SD mientras arranca el juego
+    }
+    g_memLista = true;
+    std::fprintf(stderr, "[shaders] en memoria: %ld del paquete (%.0f ms), %ld sueltos, %.1f MB, %ld estropeados; %.1f s en total\n", nPack, msP, nSuel, tot / 1e6, mal,
+                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    if (nSuel > 20 || mal)
+    {   // se escribe en un fichero aparte y se cambia el nombre al final: si se corta la luz, queda el de antes o ninguno
+        std::vector<unsigned char> o; PackCab c{{'D', 'K', 'P', '1'}, 0};
+        { std::lock_guard<std::mutex> l(g_memMu); c.n = (uint32_t)g_memSh.size(); o.reserve(tot + tot / 8 + c.n * sizeof(PackE) + 64);
+          o.insert(o.end(), (unsigned char*)&c, (unsigned char*)&c + sizeof c);
+          for (auto& [k, v] : g_memSh) { PackE e{k, (uint32_t)v.size(), Suma32(v.data(), v.size())}; o.insert(o.end(), (unsigned char*)&e, (unsigned char*)&e + sizeof e); o.insert(o.end(), v.begin(), v.end()); } }
+        const std::string tmp = std::string(kPack) + ".tmp"; bool ok = false;
+        if (FILE* f = std::fopen(tmp.c_str(), "wb"))
+        {
+            ok = true; for (size_t p = 0; ok && p < o.size(); p += 1u << 18) { const size_t n = std::min<size_t>(1u << 18, o.size() - p); ok = std::fwrite(o.data() + p, 1, n, f) == n; svcSleepThread(5000000); }
+            if (std::fclose(f)) ok = false;
+        }
+        if (ok) { std::remove(kPack); ok = std::rename(tmp.c_str(), kPack) == 0; } else std::remove(tmp.c_str());
+        std::fprintf(stderr, "[shaders] paquete %s: %u shaders, %.1f MB\n", ok ? "guardado" : "NO guardado", c.n, o.size() / 1e6);
+    }
+    return nullptr;
+}
+// (prueba) OBLIVION_SHPACKTEST=1: carga en primer plano y compara cada shader de la memoria con su fichero. No necesita deko3d (Eden).
+void MemPrueba()
+{
+    MemThread(nullptr); long n = 0, mal = 0, falta = 0;
+    if (DIR* d = opendir(kDkshDir))
+    {
+        while (dirent* e = readdir(d)) { uint64_t k; if (!ClaveFn(e->d_name, k)) continue; const std::string fn = std::string(kDkshDir) + e->d_name; std::vector<unsigned char> a, b;
+            n++; if (!MemTiene(fn)) falta++; if (!LeeSh(fn, a) || !ReadFile(fn.c_str(), b) || a != b) mal++; }
+        closedir(d);
+    }
+    std::fprintf(stderr, "[shaders] PRUEBA: %ld ficheros, %ld no estan en memoria, %ld distintos\n", n, falta, mal);
+}
+void MemStart()
+{
+    if (const char* e = std::getenv("OBLIVION_SHPACK"); e && std::atoi(e) == 0) return;
+    pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 256u << 10); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_t th; pthread_create(&th, &at, MemThread, nullptr);
+}
 void* ShThread(void*)
 {
     ::SwitchPinThread(2, "shaders");
@@ -360,14 +472,14 @@ void* ShThread(void*)
         }
         ShDone d; d.fn = j.fn; d.pre = j.pre; d.ms = 0;
         struct stat st;
-        if (j.pre && stat(j.fn.c_str(), &st) == 0) d.ok = true;   // ya estaba (lo pidio el juego entretanto)
-        else if (!j.pre && ReadFile(j.fn.c_str(), d.bin)) d.ok = true;
+        if (j.pre && (MemTiene(j.fn) || stat(j.fn.c_str(), &st) == 0)) d.ok = true;   // ya estaba (lo pidio el juego entretanto)
+        else if (!j.pre && LeeSh(j.fn, d.bin)) d.ok = true;
         else
         {
             auto t0 = std::chrono::steady_clock::now();
             { std::lock_guard<std::mutex> lu(g_uamMu); d.ok = UamCompile(j.stage, j.src.c_str(), d.bin); }
             d.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-            if (d.ok) { if (FILE* f = std::fopen(j.fn.c_str(), "wb")) { std::fwrite(d.bin.data(), 1, d.bin.size(), f); std::fclose(f); } }
+            if (d.ok) { MemPon(j.fn, d.bin); if (FILE* f = std::fopen(j.fn.c_str(), "wb")) { std::fwrite(d.bin.data(), 1, d.bin.size(), f); std::fclose(f); } }
             else if (!j.pre) { if (FILE* f = std::fopen(j.stage ? "sdmc:/oblivion/cache/fallo_ps.glsl" : "sdmc:/oblivion/cache/fallo_vs.glsl", "w")) { std::fputs(j.src.c_str(), f); std::fclose(f); } }
         }
         if (j.pre) { d.bin.clear(); g_sjPreLeft--; }
@@ -409,6 +521,7 @@ void ShPoll()
             auto s = g_shd.find(id); if (s == g_shd.end() || !s->second.pend) continue;
             s->second.pend = false; g_shPendN--;
             if (!d.ok || !LoadDksh(d.bin, s->second.sh)) { s->second.bad = true; g_shBadN++; std::fprintf(stderr, "[dkgl] FALLO compilando un shader de %s en segundo plano; sus dibujos no se haran\n", s->second.type == GL_VERTEX_SHADER ? "vertices" : "pixeles"); }
+            s->second.io = g_ioMask;
         }
         if (d.ms > 0 && (g_shAsync % 10) == 1) std::fprintf(stderr, "[shaders] %ld compilados en segundo plano (%.0f ms de media), %ld de la cache, %ld esperando, %ld dibujos saltados\n", g_shAsync, g_msAsync / g_shAsync, g_nCached, (long)g_shPendN, g_shSkip);
         g_sjWait.erase(it);
@@ -427,9 +540,9 @@ bool CompileShd(Shd& s, GLuint id = 0)
     std::vector<unsigned char> bin;
     {
         auto t0 = std::chrono::steady_clock::now();
-        const bool got = ReadFile(fn.c_str(), bin);
+        const bool got = LeeSh(fn, bin);
         g_msLoad += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        if (got && LoadDksh(bin, s.sh)) { g_nCached++; return true; }
+        if (got && LoadDksh(bin, s.sh)) { s.io = g_ioMask; g_nCached++; return true; }
     }
     if (id && ShAsync())
     {
@@ -453,9 +566,10 @@ bool CompileShd(Shd& s, GLuint id = 0)
     }
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     g_nCompiled++; g_msCompile += ms;
+    MemPon(fn, bin);
     if (FILE* f = std::fopen(fn.c_str(), "wb")) { std::fwrite(bin.data(), 1, bin.size(), f); std::fclose(f); }
     if ((g_nCompiled % 10) == 1) std::fprintf(stderr, "[dkgl] shaders: %ld compilados (%.0f ms de media), %ld de la cache\n", g_nCompiled, g_msCompile / g_nCompiled, g_nCached);
-    return LoadDksh(bin, s.sh);
+    const bool okl = LoadDksh(bin, s.sh); s.io = g_ioMask; return okl;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -463,7 +577,7 @@ bool CompileShd(Shd& s, GLuint id = 0)
 uint32_t g_fbW = 1280, g_fbH = 720;
 dk::Image* FboColor(GLuint fb, uint32_t& w, uint32_t& h)
 {
-    if (fb == 0) { dk::Image* img; dkc::AcquireFb(img); w = dkc::kFbW; h = dkc::kFbH; return img; }
+    if (fb == 0) { dk::Image* img; dkc::AcquireFb(img); w = dkc::g_outW; h = dkc::g_outH; return img; }
     auto it = g_fbo.find(fb); if (it == g_fbo.end()) return nullptr;
     auto t = g_tex.find(it->second.color); if (t == g_tex.end() || !t->second.has) return nullptr;
     w = t->second.w; h = t->second.h; return &t->second.img;
@@ -531,7 +645,7 @@ void ApplyState()
 {
     if (!g_stateDirty) return;
     dk::CmdBuf cmd = dkc::Cmd();
-    dk::RasterizerState rs; rs.setCullMode(DkFace_None).setDepthClampEnable(g_depthClamp).setRasterizerEnable(!g_rastDiscard).setFrontFace(DkFrontFace_CCW);
+    dk::RasterizerState rs; rs.setCullMode(g_cull ? g_cullFace : DkFace_None).setDepthClampEnable(g_depthClamp).setRasterizerEnable(!g_rastDiscard).setFrontFace(g_frontCw ? DkFrontFace_CW : DkFrontFace_CCW);
     cmd.bindRasterizerState(rs);
     dk::ColorState cs; cs.setBlendEnable(0, g_blend);
     cmd.bindColorState(cs);
@@ -565,8 +679,23 @@ void CheckAttrAddrs()
         if (ad != g_attrAddr[a] || sz != g_attrSize[a]) { g_attrDirty = true; return; }
     }
 }
+// 30AO: vertices de la Xbox leidos por la unidad de vertices de la GPU (dibujos de DrawVS; un solo uso: se pone antes de cada dibujo).
+// El formato se dice como en Xenos; los canales salen en el mismo orden que con las conversiones del shader (el dword ya viene en el
+// orden de bytes del host). Los que faltan valen 0, 0, 0, 1, como alli.
+DkVtxAttribState g_vaS[16]; DkVtxBufferState g_vaB[16]; DkGpuAddr g_vaAddr[16]; uint32_t g_vaSize[16]; int g_vaNb = 0; uint32_t g_vaKey = 0, g_vaBound = 0; bool g_vaPend = false;
+void ApplyVAttribs(dk::CmdBuf cmd)
+{
+    if (g_vaBound != g_vaKey || g_vaSub != dkc::SubNo())
+    {
+        cmd.bindVtxAttribState({16u, g_vaS}); cmd.bindVtxBufferState({(uint32_t)g_vaNb, g_vaB});
+        g_vaBound = g_vaKey; g_vaSub = dkc::SubNo();
+    }
+    for (int b = 0; b < g_vaNb; b++) cmd.bindVtxBuffer(b, g_vaAddr[b], g_vaSize[b]);
+    g_vaPend = false;
+}
 bool ApplyDraw()
 {
+    struct Fin { ~Fin() { g_vaPend = false; } } fin;   // (si el dibujo se salta, los atributos no deben pasar al siguiente)
     if (!InitTables()) return false;
     dk::CmdBuf cmd = dkc::Cmd();
     if (g_boundSetsSub != dkc::SubNo())
@@ -593,14 +722,31 @@ bool ApplyDraw()
     if (g_shBadN && (g_shd[P.vs].bad || g_shd[P.fs].bad)) return false;
     if (g_progDirty)
     {
+        if (!P.ioVisto)
+        {   // 30AO: ¿lee el de pixeles algo que el de vertices no saca? (no deberia pasar nunca; se apunta para saberlo)
+            P.ioVisto = true; const uint32_t vo = g_shd[P.vs].io, pi = g_shd[P.fs].io; static int n = 0, mal = 0; n++;
+            if (pi & ~vo)
+            {   // valian 0 (el de vertices sacaba siempre los 15). Son casi todos lecturas aparentes: registros que el shader de la Xbox
+                // solo usa dentro de una condicion. Variante del shader de pixeles para esta pareja con esos datos a 0 fijo: mismo
+                // resultado que antes y sin interpolarlos. Se compila en segundo plano; mientras, se usa el general.
+                mal++; std::string src = g_shd[P.fs].src;
+                for (int k = 0; k < 15; k++) if (((pi & ~vo) >> k) & 1) { const std::string v = "vI[" + std::to_string(k) + "]"; size_t q = 0; while ((q = src.find(v, q)) != std::string::npos) { src.replace(q, v.size(), "vec4(0.0)"); q += 9; } }
+                const uint64_t sk = Fnv(src); static std::unordered_map<uint64_t, GLuint> hechos; GLuint& id = hechos[sk];
+                if (!id) { id = NewId(); Shd& ns = g_shd[id]; ns.type = GL_FRAGMENT_SHADER; ns.src = std::move(src); ns.ok = CompileShd(ns, id); }
+                if (g_shd[id].ok) P.fs2 = id;
+            }
+            if (n % 50 == 0) std::fprintf(stderr, "[interpolantes] %d parejas revisadas, %d con variante propia del shader de pixeles\n", n, mal);
+        }
+        if (P.fs2) { const Shd& f2 = g_shd[P.fs2]; if (f2.bad) P.fs2 = 0; else if (!f2.pend) { P.fs = P.fs2; P.fs2 = 0; } }
         const DkShader* sh[2] = {&g_shd[P.vs].sh, &g_shd[P.fs].sh};
         cmd.bindShaders(DkStageFlag_GraphicsMask, {sh[0], sh[1]});
         g_progDirty = false;
     }
     if (g_swzProg != g_prog || g_swzBound != P.swzVer)
     {   // la tabla de swizzle de las texturas (uSwz[16]) va en el bloque uniforme 3, int con paso de 16 bytes (std140)
+        for (int i = 0; i < 16; i++) { const uint16_t w = P.hw ? (uint16_t)(P.swz[i] & 0xFFF) : 0x688; if (g_texSwz[i] != w) { g_texSwz[i] = w; g_texDirty = true; } }   // 30AN
         uint8_t* cpu; DkGpuAddr gpu;
-        if (dkc::Transient(256, DK_UNIFORM_BUF_ALIGNMENT, cpu, gpu))
+        if (!P.hw && dkc::Transient(256, DK_UNIFORM_BUF_ALIGNMENT, cpu, gpu))
         {
             std::memset(cpu, 0, 256);
             for (int i = 0; i < 16; i++) std::memcpy(cpu + 16 * i, &P.swz[i], 4);
@@ -630,7 +776,7 @@ bool ApplyDraw()
         for (int u = 0; u < 16; u++)
         {
             auto t = g_tex.find(g_unitTex[u]);
-            int img = t != g_tex.end() ? TexDesc(t->second) : 0;
+            int img = t != g_tex.end() ? TexDesc(t->second, g_texSwz[u]) : 0;
             auto s = g_smp.find(g_unitSmp[u]);
             int smp = SmpDesc(s != g_smp.end() ? s->second : Smp{});
             hs[u] = dkMakeTextureHandle(img, smp);
@@ -640,8 +786,10 @@ bool ApplyDraw()
         if (tb != g_tex.end()) { DkResHandle h = dkMakeTextureHandle(TexDesc(tb->second), SmpDesc(Smp{})); cmd.bindTextures(DkStage_Vertex, 16, {1, &h}); }
         g_texDirty = false;
     }
-    if (g_attrDirty)
+    if (g_vaPend) { ApplyVAttribs(cmd); g_attrDirty = true; }   // (el siguiente dibujo sin atributos propios vuelve a poner los suyos)
+    else if (g_attrDirty)
     {
+        g_vaBound = 0;
         DkVtxAttribState as[16]; DkVtxBufferState bs[16]; int nb = 0; GLuint bufs[16]; uint32_t strides[16];
         int nattr = 0;
         for (int a = 0; a < 16; a++)
@@ -702,6 +850,7 @@ void LinkProgram(GLuint p)
     Dbg("dkgl: LinkProgram");
     Prg& P = g_prg[p]; P.vs = P.fs = 0;
     for (GLuint s : P.sh) { auto it = g_shd.find(s); if (it == g_shd.end()) continue; if (it->second.type == GL_VERTEX_SHADER) P.vs = s; else P.fs = s; }
+    P.hw = P.fs && g_shd[P.fs].src.find("// swz en la GPU") != std::string::npos;
     P.ok = P.vs && P.fs && g_shd[P.vs].ok && g_shd[P.fs].ok;
 }
 void GetProgramiv(GLuint p, GLenum q, GLint* v) { Dbg("dkgl: GetProgramiv"); *v = q == GL_LINK_STATUS ? (g_prg[p].ok ? 1 : 0) : q == GL_INFO_LOG_LENGTH ? 1 : 0; }
@@ -845,6 +994,7 @@ void DrawElements(GLenum mode, GLsizei count, GLenum type, const void* off)
     dk::CmdBuf cmd = dkc::Cmd();
     cmd.bindIdxBuffer(type == GL_UNSIGNED_SHORT ? DkIdxFormat_Uint16 : DkIdxFormat_Uint32, ib + (uintptr_t)off);
     cmd.drawIndexed(DkPrimitive_Triangles, (uint32_t)count, 1, 0, 0, 0);
+    if (dkc::g_dmOn) dkc::DrawMark(0, (uint32_t)count);
     SerialAfterDraw();
 }
 void DrawArrays(GLenum mode, GLint first, GLsizei count)
@@ -854,6 +1004,7 @@ void DrawArrays(GLenum mode, GLint first, GLsizei count)
     CheckAttrAddrs();
     if (!ApplyDraw()) return;
     dkc::Cmd().draw(DkPrimitive_Triangles, (uint32_t)count, 1, (uint32_t)first, 0);
+    if (dkc::g_dmOn) dkc::DrawMark(0, (uint32_t)count);
     SerialAfterDraw();
 }
 // ---- texturas ----
@@ -865,7 +1016,7 @@ void DeleteTextures(GLsizei n, const GLuint* ids)
     {
         auto it = g_tex.find(ids[i]); if (it == g_tex.end()) continue;
         dkc::FreeLater(it->second.mem);
-        FreeImgDesc(it->second.desc);
+        FreeImgDesc(it->second.desc); for (auto& a : it->second.alt) FreeImgDesc(a.second);
         for (auto& u : g_unitTex) if (u == ids[i]) { u = 0; g_texDirty = true; }
         g_tex.erase(it);
         g_fbDirty = true;
@@ -1025,6 +1176,7 @@ void Clear(GLbitfield mask)
     if ((mask & GL_COLOR_BUFFER_BIT) && g_fbHasColor) cmd.clearColor(0, g_colorMask & 15, g_clearC[0], g_clearC[1], g_clearC[2], g_clearC[3]);
     if (mask & (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT))
         cmd.clearDepthStencil((mask & GL_DEPTH_BUFFER_BIT) && g_depthMask, (float)g_clearD, (mask & GL_STENCIL_BUFFER_BIT) ? (uint8_t)g_st[0].wmask : 0, (uint8_t)g_clearS);
+    if (dkc::g_dmOn) dkc::DrawMark(2, 0);
     g_drawnSinceBarrier = true;   // 29HC: un borrado escribe como un dibujo (lo necesitan las barreras perezosas)
 }
 // ---- estado ----
@@ -1039,7 +1191,8 @@ void SetCap(GLenum c, bool on)
         case GL_SCISSOR_TEST: g_scissor = on; g_vpDirty = true; return;
         case GL_DEPTH_CLAMP: g_depthClamp = on; break;
         case GL_RASTERIZER_DISCARD: g_rastDiscard = on; break;
-        default: return;   // (planos de recorte: deko3d los toma del shader; sin recorte de caras)
+        case GL_CULL_FACE: g_cull = on; break;   // 30AN
+        default: return;   // (planos de recorte: deko3d los toma del shader)
     }
     g_stateDirty = true;
 }
@@ -1065,7 +1218,8 @@ void StencilMaskSeparate(GLenum face, GLuint m)
     for (int i = 0; i < 2; i++) if (face == GL_FRONT_AND_BACK || (i == 0 && face == GL_FRONT) || (i == 1 && face == GL_BACK)) g_st[i].wmask = m;
     g_stateDirty = true;
 }
-void FrontFace(GLenum) { Dbg("dkgl: FrontFace");}
+void CullFace(GLenum f) { DkFace d = f == GL_FRONT ? DkFace_Front : f == GL_BACK ? DkFace_Back : DkFace_FrontAndBack; if (d != g_cullFace) { g_cullFace = d; g_stateDirty = true; } }
+void FrontFace(GLenum f) { const bool c = f == GL_CW; if (c != g_frontCw) { g_frontCw = c; g_stateDirty = true; } Dbg("dkgl: FrontFace");}
 void ColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) { Dbg("dkgl: ColorMask"); uint32_t m = (r ? 1 : 0) | (g ? 2 : 0) | (b ? 4 : 0) | (a ? 8 : 0); if (m != g_colorMask) { g_colorMask = m; g_stateDirty = true; } }
 void BlendFuncSeparate(GLenum s, GLenum d, GLenum sa, GLenum da) { Dbg("dkgl: BlendFuncSeparate"); g_bSrc = s; g_bDst = d; g_bSrcA = sa; g_bDstA = da; g_stateDirty = true; }
 void BlendEquationSeparate(GLenum e, GLenum ea) { Dbg("dkgl: BlendEquationSeparate"); g_bEq = e; g_bEqA = ea; g_stateDirty = true; }
@@ -1089,6 +1243,7 @@ void BlitFramebuffer(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLin
     Barrier(5);
     dk::ImageView sv{*src}, dv{*dst}; sv.setMipLevels(0, 1); dv.setMipLevels(0, 1);
     dkc::Cmd().blitImage(sv, sr, dv, dr, flags, 0);
+    if (dkc::g_dmOn) dkc::DrawMark(1, 0);
     if (g_barLazy) g_needBarrier = g_blitPending = true; else Barrier(5);
 }
 void CopyTexSubImage2D(GLenum, GLint level, GLint xo, GLint yo, GLint x, GLint y, GLsizei w, GLsizei h)
@@ -1099,6 +1254,7 @@ void CopyTexSubImage2D(GLenum, GLint level, GLint xo, GLint yo, GLint x, GLint y
     Barrier(6);
     dk::ImageView sv{*src}, dv{t->img}; sv.setMipLevels(0, 1); dv.setMipLevels(level, 1);
     dkc::Cmd().blitImage(sv, {(uint32_t)x, (uint32_t)y, 0, (uint32_t)w, (uint32_t)h, 1}, dv, {(uint32_t)xo, (uint32_t)yo, 0, (uint32_t)w, (uint32_t)h, 1}, DkBlitFlag_FilterNearest, 0);
+    if (dkc::g_dmOn) dkc::DrawMark(1, 0);
     if (g_barLazy) g_needBarrier = g_blitPending = true; else Barrier(6);
 }
 namespace
@@ -1230,7 +1386,7 @@ void* GetProc(const char* name)
     F(DeleteTextures) F(BindTexture) F(TexImage2D) F(CompressedTexImage2D) F(TexParameteri) F(GenerateMipmap) F(TexParameterfv) F(ActiveTexture) F(GenSamplers) F(BindSampler)
     F(SamplerParameteri) F(GenFramebuffers) F(BindFramebuffer) F(FramebufferTexture2D) F(CheckFramebufferStatus) F(Viewport) F(Clear) F(ClearColor)
     F(ClearDepth) F(Enable) F(Disable) F(DepthFunc) F(DepthMask) F(StencilFuncSeparate) F(StencilOpSeparate) F(StencilMaskSeparate) F(ClearStencil)
-    F(CopyTexSubImage2D) F(FrontFace) F(ColorMask) F(BlendFuncSeparate) F(BlendEquationSeparate) F(ReadPixels) F(Finish) F(PixelStorei) F(TexSubImage2D)
+    F(CopyTexSubImage2D) F(FrontFace) F(CullFace) F(ColorMask) F(BlendFuncSeparate) F(BlendEquationSeparate) F(ReadPixels) F(Finish) F(PixelStorei) F(TexSubImage2D)
     F(BlitFramebuffer) F(GetTexImage) F(GetIntegerv) F(ProgramParameteri) F(GetProgramBinary) F(ProgramBinary) F(MapBufferRange) F(UnmapBuffer)
     F(FenceSync) F(ClientWaitSync) F(DeleteSync) F(Flush) F(GenQueries) F(QueryCounter) F(GetQueryObjectui64v) F(TexBuffer) F(TransformFeedbackVaryings)
     F(BeginTransformFeedback) F(EndTransformFeedback) F(BeginQuery) F(EndQuery) F(GetQueryObjectuiv) F(Scissor) F(BufferStorage)
@@ -1245,9 +1401,42 @@ bool Precompile(GLenum type, const std::string& glsl)
 {
     if (!ShAsync() || !InitTables()) return false;
     const std::string src = Adapt(glsl, type), fn = ShFile(src, type);
-    struct stat st; if (stat(fn.c_str(), &st) == 0) { g_shPreHave++; return false; }
+    struct stat st; if (MemTiene(fn) || (!g_memLista.load() && stat(fn.c_str(), &st) == 0)) { g_shPreHave++; return false; }
     g_sjPreLeft++; ShEnqueue({src, fn, type == GL_VERTEX_SHADER ? 0 : 4, true});
     return true;
+}
+struct VAttrib { uint32_t k, stride, off, fmt; bool sgn, integer; int64_t base; };
+void SetVAttribs(const VAttrib* a, int n, GLuint buf, uint32_t maxIdx, uint32_t key)
+{
+    auto it = g_buf.find(buf); if (it == g_buf.end()) return;
+    uint32_t ks[16]; int nb = 0;
+    for (int i = 0; i < 16; i++) { g_vaS[i] = DkVtxAttribState{}; g_vaS[i].isFixed = 1; g_vaS[i].size = DkVtxAttribSize_4x32; g_vaS[i].type = DkVtxAttribType_Float; }
+    for (int i = 0; i < n && i < 15; i++)
+    {
+        const VAttrib& x = a[i];
+        int b = -1; for (int j = 0; j < nb; j++) if (ks[j] == x.k) b = j;
+        if (b < 0)
+        {
+            b = nb++; ks[b] = x.k; g_vaB[b] = DkVtxBufferState{x.stride, 0};
+            g_vaAddr[b] = it->second.gpu + x.base; g_vaSize[b] = (maxIdx + 2) * x.stride + 64;
+        }
+        DkVtxAttribState s{}; s.bufferId = (uint32_t)b; s.offset = x.off;
+        const DkVtxAttribType nt = x.integer ? (x.sgn ? DkVtxAttribType_Sscaled : DkVtxAttribType_Uscaled) : (x.sgn ? DkVtxAttribType_Snorm : DkVtxAttribType_Unorm);
+        switch (x.fmt)
+        {
+            case 38: s.size = DkVtxAttribSize_4x32; s.type = DkVtxAttribType_Float; break;
+            case 57: s.size = DkVtxAttribSize_3x32; s.type = DkVtxAttribType_Float; break;
+            case 37: s.size = DkVtxAttribSize_2x32; s.type = DkVtxAttribType_Float; break;
+            case 36: s.size = DkVtxAttribSize_1x32; s.type = DkVtxAttribType_Float; break;
+            case 31: s.size = DkVtxAttribSize_2x16; s.type = DkVtxAttribType_Float; break;
+            case 32: s.size = DkVtxAttribSize_4x16; s.type = DkVtxAttribType_Float; break;
+            case 6:  s.size = DkVtxAttribSize_4x8;  s.type = nt; break;
+            case 25: s.size = DkVtxAttribSize_2x16; s.type = nt; break;
+            default: s.size = DkVtxAttribSize_4x16; s.type = nt; break;   // 26
+        }
+        g_vaS[i + 1] = s;
+    }
+    g_vaNb = nb; g_vaKey = key ? key : 1; g_vaPend = true;
 }
 int PrecompileQueued() { return g_sjPreLeft.load(); }
 void PrecompileReport(int total, int fed)
@@ -1264,7 +1453,8 @@ unsigned SwapBuffers(void*, void*)
     const auto now = std::chrono::steady_clock::now(); frame++;
     const double ms = std::chrono::duration<double, std::milli>(now - last).count(); last = now;
     const long syncC = g_nCompiled - g_shAsync;
-    if (ms > 150 && frame > 30 && nLog < 300)
+    static const double umbral = [] { const char* e = std::getenv("OBLIVION_TIRON_MS"); return e && std::atoi(e) >= 40 ? std::atof(e) : 70.0; }();   // 30BF; 30BH: 70 (antes 150)
+    if (ms > umbral && frame > 30 && nLog < 300)
     {
         nLog++;
         std::fprintf(stderr, "[tiron] fotograma %u: %.0f ms | shaders: %ld compilados aqui (%.0f ms), %ld leidos de la cache (%.0f ms), %ld dibujos saltados, %d esperando | texturas subidas: %ld (%llu KB) | lecturas de la SD: %llu (%llu KB, %.0f ms)\n",
@@ -1274,10 +1464,12 @@ unsigned SwapBuffers(void*, void*)
     lC = syncC; lMs = g_msCompile - g_msAsync; lK = g_nCached; lLoad = g_msLoad; lS = g_shSkip; lT = g_texUpN; lTB = g_texUpB; for (int k = 0; k < 3; k++) lIo[k] = io[k];
     return 1;
 }
+void ShPackPrueba() { MemPrueba(); }
 bool Init()
 {
     if (!dkc::Init()) return false;
     mkdir("sdmc:/oblivion/cache", 0777); mkdir("sdmc:/oblivion/cache/dksh", 0777);
+    MemStart();   // 30BI
     return InitTables();
 }
 }  // namespace dkgl

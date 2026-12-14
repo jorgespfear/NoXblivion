@@ -4,6 +4,7 @@
 // Todo lo que el juego pida al "sistema Xbox" cae en un stub que avisa (imports_stub.cpp).
 //
 // Uso:  oblivion_port default.xex
+namespace dkgl { void ShPackPrueba(); }   // dkgl.cpp
 #include "version.h"
 #include <cstdio>
 #include <cstdlib>
@@ -255,7 +256,7 @@ void WatchdogStart();
 int g_fpModo = [] { const char* e = std::getenv("OBLIVION_FPMODO"); return e ? std::atoi(e) : 1; }();
 int main(int argc, char** argv)
 {
-#define OBLIVION_VERSION "2026-12-13JC (NoXblivion " NOX_VERSION ")"
+#define OBLIVION_VERSION "2026-12-14JS (NoXblivion " NOX_VERSION ")"
     std::fprintf(stderr, "[version] runtime " OBLIVION_VERSION ", compilado %s %s\n", __DATE__, __TIME__);
 #ifdef __SWITCH__
     void SwitchInit(); SwitchInit();   // registro en la SD y por red, variables por defecto, sockets
@@ -469,6 +470,9 @@ int main(int argc, char** argv)
         }
 #endif
         auto* b = static_cast<Boot*>(p); g_threadCtx = b->ctx; b->entry(*b->ctx, g_base); return nullptr; };
+#ifdef __SWITCH__
+    if (std::getenv("OBLIVION_SHPACKTEST")) dkgl::ShPackPrueba();   // 30BI (prueba)
+#endif
     if (pthread_create(&th, &attr, run, &boot) != 0)
     {
         std::perror("pthread_create");

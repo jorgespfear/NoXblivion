@@ -1,3 +1,6 @@
+#ifndef __SWITCH__
+#include <sys/mman.h>
+#endif
 // GPU por software (solo para depuración en PC): interpreta los shaders de la Xbox 360 (microcódigo
 // "Xenos"), rasteriza los triángulos en un búfer de color y, al "resolver" (copia EDRAM->memoria),
 // escribe el fotograma en el frontbuffer del juego. Es lento y está incompleto a propósito: sirve para
@@ -9,6 +12,8 @@
 // con/sin "tiling"), mezcla (blend) y máscara de color. NO soportado todavía: profundidad/stencil,
 // bucles de shader, cubos/3D, mipmaps, MSAA, recorte (clip), culling.
 #include "guest.h"
+#include "texto_rapido.h"
+#include "dxt_orden.h"
 #include "glfn.h"
 void DumpGuestThreadsPub(const char* tag);
 bool PhysFreedSince(uint32_t phys, uint32_t bytes, uint64_t gen);   // kernel_mem.cpp (23BI)
@@ -43,18 +48,19 @@ double DkBlockMs(int k);     // dk_core.cpp (29ID)
 #endif
 bool GpuShaderHashOf(const std::vector<uint32_t>* v, uint32_t* h);   // 29IR (kernel_gpu.cpp)
 #ifdef __SWITCH__
-void (*g_lowMemEvict)(size_t, uint32_t) = nullptr; namespace dkgl { bool Init(); void* GetProc(const char*); unsigned SwapBuffers(void*, void*); bool Precompile(unsigned, const std::string&); int PrecompileQueued(); void PrecompileReport(int, int); }   // dkgl.cpp (29DS; 29HZ precompilar)
+void (*g_lowMemEvict)(size_t, uint32_t) = nullptr; namespace dkgl { struct VAttrib { uint32_t k, stride, off, fmt; bool sgn, integer; int64_t base; }; void SetVAttribs(const VAttrib*, int, unsigned, uint32_t, uint32_t); bool Init(); void* GetProc(const char*); unsigned SwapBuffers(void*, void*); bool Precompile(unsigned, const std::string&); int PrecompileQueued(); void PrecompileReport(int, int); }   // dkgl.cpp (29DS; 29HZ precompilar)
 #ifdef __SWITCH__
 bool SwHeapLow();   // switch_platform.cpp (29GG)
 void WTrapReport(uint32_t);
 #endif
-namespace dkc { bool Enabled(); double PendingEma(); double GpuBusyEma(); }
+namespace dkc { bool Enabled(); double PendingEma(); double GpuBusyEma(); bool Docked(); bool SetOutput(uint32_t w, uint32_t h); extern uint32_t g_outW, g_outH; }
 extern "C" int DkTestMode();   // display_switch.cpp (29EA)
 static inline int DkTestModeSw() { return DkTestMode(); }
 #else
 bool SwHeapLow() { return false; } void (*g_lowMemEvict)(size_t, uint32_t) = nullptr;   // 29GG
 void WTrapReport(uint32_t);   // hostprof.cpp (29GH)
 namespace dkc { inline bool Enabled() { return false; } inline double PendingEma() { return 1.0; } inline double GpuBusyEma() { return -1.0; } }   // (en PC no hay deko3d)
+extern std::mutex g_xTurno;   // 30BK (PC): display.cpp
 static inline int DkTestModeSw() { return 0; }
 #endif
 
@@ -187,7 +193,9 @@ static void GpuShadowRetire()
 // una zona con copia de bloqueo vigente, o el bloque es pequeno, se copia en el momento como antes. OBLIVION_VBHILO=1 lo activa (29HW: apagado de serie).
 }  // namespace
 extern std::atomic<bool> g_abSinHilo;
+namespace dkc { extern bool g_dmOn; extern int g_dmEscala; extern uint32_t g_dmVs, g_dmPs; }   // 30AM (solo Switch)
 extern std::atomic<int> g_abEscala;   // 29HT: resolucion fija de la prueba A/B (debug_hooks.cpp)
+extern std::atomic<int> g_abCaras;
 #ifdef __SWITCH__
 void SwitchPinThread(int, const char*); void SwitchPinOnly(int);   // switch_platform.cpp
 #endif
@@ -479,6 +487,26 @@ bool DxtLevel(const Tex& t, uint32_t level, std::vector<uint8_t>& out, uint32_t&
     }
     out.resize((size_t)bw * bh * bpb);
     uint8_t* d = out.data();
+    // 30BI: camino rapido si existe toda la memoria de los cuadros que se tocan (dxt_orden.h). OBLIVION_DXTRAPIDO=0 lo quita; =2 compara.
+    static const int rap = [] { const char* e = std::getenv("OBLIVION_DXTRAPIDO"); return e ? std::atoi(e) : 1; }();
+    std::vector<uint8_t> cmp;
+    if (rap)
+    {
+        const uint32_t tpr = ((pitch + 31) & ~31u) >> 5;
+        bool hay = true; auto mira = [&](uint32_t a, uint32_t n) { for (uint32_t g = a >> 12; hay && g <= (a + n - 1) >> 12; g++) hay = GuestIsCommitted(g << 12); };
+        if (t.tiled)
+            for (uint32_t ty = oy >> 5; hay && ty <= (oy + bh - 1) >> 5; ty++)
+            {   const uint32_t x0 = ox >> 5, x1 = (ox + bw - 1) >> 5; mira(addr + (x0 + ty * tpr) * 1024 * bpb, (x1 - x0 + 1) * 1024 * bpb); }
+        else mira(addr + ((oy * pitch + ox) << bppl), (((bh - 1) * pitch + bw) << bppl));
+        if (hay)
+        {
+            if (t.tiled) dxto::Tiled(g_base + addr, pitch, ox, oy, bw, bh, bpb, t.endian, d, [](uint32_t x, uint32_t y, uint32_t l) { return TiledOffset(x, y, 32, l); });
+            else for (uint32_t by = 0; by < bh; by++) dxto::Fila(g_base + addr + (((by + oy) * pitch + ox) << bppl), d + (size_t)by * bw * bpb, (size_t)bw * bpb, t.endian);
+            if (rap != 2) return true;
+            cmp = out;
+        }
+    }
+    struct Cmp { std::vector<uint8_t>&a, &b; ~Cmp() { if (a.empty()) return; static long n = 0, m = 0; n++; if (a != b) m++; if (n % 500 == 0 || (a != b && m < 20)) std::fprintf(stderr, "[dxt] %ld niveles comparados, %ld distintos\n", n, m); } } cmpFin{cmp, out};
     for (uint32_t by = 0; by < bh; by++)
         for (uint32_t bx = 0; bx < bw; bx++, d += bpb)
         {
@@ -1342,6 +1370,7 @@ void ResolveWriteMem(uint32_t dst, uint32_t pitch, uint32_t height, uint32_t fmt
             if (GuestIsCommitted(a)) *(uint32_t*)(g_base + a) = Swap(v, info & 7);
         }
 }
+#include "res_control.h"
 #include "gpu_gl_impl.h"
 }  // namespace
 
@@ -1444,7 +1473,8 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
     // (64x37 -> 16x9 -> 4x2 -> 1x1 y la adaptacion) el desplazamiento hacia que no escribieran nada: la exposicion se quedaba con
     // el nivel 64x37 (cielo) y la imagen salia el doble de oscura.
     float vpW; { uint32_t xs = regs[0x210F]; std::memcpy(&vpW, &xs, 4); vpW = std::fabs(vpW) * 2.0f; }
-    const float cpuHalf = ((kHalfMode == 1 && rtFmt == 3 && vpW >= 128.0f) || kHalfMode == 4) && (regs[0x2302] & 1) == 0 ? 0.5f - 1.0f / 512.0f : 0.0f;
+    // 30AP: 1/64 y no 1/512: la GPU redondea las posiciones a 1/256 de pixel, asi que 0,498 volvia a ser 0,5.
+    const float cpuHalf = ((kHalfMode == 1 && rtFmt == 3 && vpW >= 128.0f) || kHalfMode == 4) && (regs[0x2302] & 1) == 0 ? 0.5f - 1.0f / 64.0f : 0.0f;
     {   static const bool lg = std::getenv("OBLIVION_HALFLOG") != nullptr; static int nl = 0;
         static uint32_t seen[128]; static int ns = 0; uint32_t hh = lg ? glr::HashV(ps) : 0u; bool f = false; if (lg) for (int i = 0; i < ns; i++) f |= seen[i] == hh;
         if (lg && !f && ns < 128 && nl < 120) { seen[ns++] = hh; nl++; std::fprintf(stderr, "[halfpix] cpu ps=%08X formato_destino=%u vtx_cntl=%08X vte=%03X\n", glr::HashV(ps), (regs[0x2001] >> 16) & 0xF, regs[0x2302], vte); } }
@@ -1553,7 +1583,7 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
             {
                 case 4: std::memcpy(o, in, n * 4); break;
                 case 5: for (uint32_t i = 1; i + 1 < nidx; i++) { o[0] = in[0]; o[1] = in[i]; o[2] = in[i + 1]; o += 3; } break;
-                case 6: for (uint32_t i = 0; i + 2 < nidx; i++) { o[0] = in[i]; o[1] = in[i + 1]; o[2] = in[i + 2]; o += 3; } break;
+                case 6: for (uint32_t i = 0; i + 2 < nidx; i++) { const uint32_t q = i & 1; o[0] = in[i]; o[1] = in[i + 1 + q]; o[2] = in[i + 2 - q]; o += 3; } break;   // 30AN: en las tiras, los impares van al reves (mismo sentido de giro para todos)
                 default: for (uint32_t i = 0; i + 3 < nidx; i += 4) { o[0] = in[i]; o[1] = in[i + 1]; o[2] = in[i + 2]; o[3] = in[i]; o[4] = in[i + 2]; o[5] = in[i + 3]; o += 6; } break;
             }
         }
@@ -1681,7 +1711,10 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
     }
     auto expand = [&]() { verts.resize(nidx); for (uint32_t i = 0; i < nidx; i++) verts[i] = uv[posOf(idx[i])]; };
     if (!fast) expand();
-    if (nidx == 6 || nidx == 3)
+    // 30AP: si el medio pixel ya se ha sumado en Project (cpuHalf: pasadas del bloom), aqui no: la coordenada ,498 pasaba la prueba de
+    // abajo y se sumaba otro medio; con un pixel entero de mas, la primera fila y columna se quedaban sin dibujar (restos de otra imagen
+    // que el desenfoque convertia en un resplandor pegado al borde de arriba y al izquierdo; partida 35).
+    if ((nidx == 6 || nidx == 3) && cpuHalf == 0.0f)
     {   // Convención D3D9: los rectángulos de pantalla vienen desplazados -0.5 px (de -0.5 a 1023.5). Con centros de píxel en +0.5
         // la última fila/columna quedaba fuera (regla de relleno) y conservaba datos viejos: franjas en el borde derecho e inferior.
         bool half = true;

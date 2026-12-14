@@ -257,6 +257,7 @@ static void StallDetectorStart()
 // estado. Para medir cambios pequenos quieto en el mismo sitio (el recorrido cambia los fps mucho mas que el codigo).
 std::atomic<bool> g_abSinAtajos{false}, g_abSinInd{false};
 std::atomic<int> g_abEscala{0};   // 29HT: resolucion fija de la prueba A/B (0 = la normal)
+std::atomic<int> g_abCaras{0};   // 30AN: prueba A/B de las caras traseras (1 = con todas, 2 = sin pintar pixeles)
 static inline const uint8_t* base_ab() { return g_base; }
 static void SinPoseStart(bool forzar)
 {   // 29HN: quieto mas de 30 s, el juego pone la camara de pose (gira alrededor del personaje: otra vista, otros fps). El ajuste
@@ -297,18 +298,18 @@ static void AbStart()
     // 29HP: OBLIVION_AB_PRUEBA=fp (por defecto): modos de coma flotante 0 / 1 / 2 (g_fpModo); =atajos: la de la 29HN;
     // 29HS: =hilo: copias de vertices con / sin el hilo ayudante
     const char* pr = std::getenv("OBLIVION_AB_PRUEBA");
-    const int modo = pr && !std::strcmp(pr, "atajos") ? 1 : pr && !std::strcmp(pr, "hilo") ? 2 : pr && !std::strcmp(pr, "escala") ? 3 : 0;
-    static const char* desc[4] = {"coma flotante: modo 0 / 1 / 2", "todo / sin atajos / sin indices", "copias con / sin hilo ayudante", "resolucion fija 50 / 75 / 100 %"};
+    const int modo = pr && !std::strcmp(pr, "atajos") ? 1 : pr && !std::strcmp(pr, "hilo") ? 2 : pr && !std::strcmp(pr, "escala") ? 3 : pr && !std::strcmp(pr, "caras") ? 4 : 0;
+    static const char* desc[5] = {"coma flotante: modo 0 / 1 / 2", "todo / sin atajos / sin indices", "copias con / sin hilo ayudante", "resolucion fija 50 / 75 / 100 %", "sin caras traseras (100) / con todas (75) / sin pintar pixeles (50)"};
     std::fprintf(stderr, "[ab] prueba A/B activa: tramos de %d s (%s)\n", seg, desc[modo]);
     std::thread([seg, modo] {
         extern int g_fpModo; extern std::atomic<bool> g_abSinHilo;
         static const char* nmA[3] = {"todo", "sin-atajos", "sin-indices"}; static const char* nmF[3] = {"fpmodo0", "fpmodo1", "fpmodo2"}; static const char* nmH[3] = {"con-hilo", "sin-hilo", "-"}; static const char* nmE[3] = {"escala50", "escala75", "escala100"};
-        const char* const* nm = modo == 0 ? nmF : modo == 1 ? nmA : modo == 2 ? nmH : nmE;
+        static const char* nmC[3] = {"sin-traseras", "con-todas", "sin-pixeles"}; const char* const* nm = modo == 4 ? nmC : modo == 0 ? nmF : modo == 1 ? nmA : modo == 2 ? nmH : nmE;
         const int ns = modo == 2 ? 2 : 3;
         double sumF[3] = {}, sumS[3] = {}; int st = 0;
         for (int k = 0;; k++, st = (st + 1) % ns)
         {
-            if (modo == 0) g_fpModo = st; else if (modo == 1) { g_abSinAtajos = st == 1; g_abSinInd = st == 2; } else if (modo == 2) g_abSinHilo = st == 1; else g_abEscala = st == 0 ? 50 : st == 1 ? 75 : 100;
+            if (modo == 0) g_fpModo = st; else if (modo == 1) { g_abSinAtajos = st == 1; g_abSinInd = st == 2; } else if (modo == 2) g_abSinHilo = st == 1; else if (modo == 4) { g_abEscala = 100; g_abCaras = st; } else g_abEscala = st == 0 ? 50 : st == 1 ? 75 : 100;
             std::this_thread::sleep_for(std::chrono::seconds(2));
             const uint32_t f0 = GpuSwapCount(); const auto t0 = std::chrono::steady_clock::now();
             std::this_thread::sleep_for(std::chrono::seconds(seg - 2));
@@ -535,12 +536,134 @@ static bool QuietoPos(PPCContext& ctx, uint8_t* base, uint32_t obj, float* p)
 }
 extern "C" PPC_FUNC(__imp__sub_8238DF40);
 PPC_FUNC(sub_8238DF40) { const uint32_t prev = t_moveActor; t_moveActor = ctx.r3.u32; __imp__sub_8238DF40(ctx, base); t_moveActor = prev; }
+// 30BK: personajes FUERA de la pantalla y a mas de 512 unidades del jugador (en una calle llena todos andan: el atajo de los quietos no
+// les sirve). Con la prueba del propio juego (sub_821AE658, esfera del nodo raiz contra la camara; Actor::Move ya la usa):
+//  - el esqueleto (sub_8219DD90 = Animation::UpdateSceneGraphNoController) se recalcula 1 de cada OBLIVION_FUERA veces (3; 0 lo quita);
+//  - el movimiento (sub_82651BE0) de los que andan por el suelo sin nada raro se hace 1 de cada 2 veces, con el tiempo y el
+//    desplazamiento de las dos juntas: recorren lo mismo, como si el juego fuera a la mitad de fotogramas para ellos.
+// Al entrar en la pantalla vuelven a lo normal en ese fotograma. Los que no pasan por Move (muertos, 1a persona...) no se tocan.
+static const int g_fueraN0 = [] { const char* e = std::getenv("OBLIVION_FUERA"); return e ? std::atoi(e) : 3; }();
+static int g_fueraN = g_fueraN0;
+static const bool g_fueraMov = [] { const char* e = std::getenv("OBLIVION_FUERAMOV"); return !(e && e[0] == '0'); }();
+static std::atomic<long> g_fuMov{0}, g_fuFuera{0}, g_fuSalta{0}, g_fuAni{0}, g_fuAniSalta{0};
+uint32_t GpuSwapCount();
+static std::atomic<long> g_fuDist[6];   // los que se ven, por distancia: <512, <1024, <2048, <3072, <4096, mas
+struct FueraR { uint32_t raiz = 0, fot = 0; int n = 0; bool fuera = false; };
+static thread_local FueraR t_fuera[128];   // por nodo raiz
+static thread_local float t_jugPos[3]; static thread_local bool t_jugOk = false;
+PPC_EXTERN_FUNC(sub_821AE658);
+// OBLIVION_FUERAAB=1 (medida): lo enciende y lo apaga cada 60 fotogramas y apunta cuanto tarda el juego en procesar a los personajes
+// (sub_823707F0) en cada fotograma, en tiempo de procesador del hilo (PC) o de reloj (Switch)
+static const bool g_fueraAB = std::getenv("OBLIVION_FUERAAB") != nullptr;
+static double FueraReloj()
+{
+#ifdef __SWITCH__
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#else
+    timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+#endif
+}
+static double g_abMs = 0;
+static void FueraAB()
+{
+    static long fot = 0, nm = 0; static double sum[2] = {}, per[2] = {}; static long n[2] = {};
+    const int modo = fot / 60 & 1; const long m = g_fuMov.load();
+    if (fot % 60 >= 4 && g_abMs < 100) { sum[modo] += g_abMs; n[modo]++; per[modo] += std::max(0L, m - nm); }
+    g_abMs = 0; nm = m; fot++;
+    g_fueraN = (fot / 60 & 1) ? g_fueraN0 : 0;
+    if (fot % 240 == 0 && n[0] && n[1])
+    {
+        std::fprintf(stderr, "[fueraAB] sin: %.2f ms (%.1f personajes) | con: %.2f ms (%.1f personajes)\n", sum[0] / n[0], per[0] / n[0], sum[1] / n[1], per[1] / n[1]);
+        for (int i = 0; i < 2; i++) sum[i] = per[i] = n[i] = 0;
+    }
+}
+static inline float FuF(uint32_t a) { const uint32_t u = GLoad32(a); float f; std::memcpy(&f, &u, 4); return f; }
+// true = este personaje (no el jugador) esta fuera de la pantalla y lejos. Apunta su nodo raiz para el hook de la animacion.
+static bool FueraDePantalla(PPCContext& ctx, uint8_t* base, uint32_t act, bool jugador)
+{
+    if (g_fueraN < 2 && !g_fueraAB) return false;
+    const PPCContext guarda = ctx;
+    ctx.r3.u64 = act;
+    PPC_CALL_INDIRECT_FUNC(GLoad32(GLoad32(act) + 340));   // Get3D
+    const uint32_t raiz = ctx.r3.u32; bool fuera = false;
+    if (raiz && GuestIsCommitted(raiz) && GuestIsCommitted(raiz + 276))
+    {
+        const float p[3] = {FuF(raiz + 264), FuF(raiz + 268), FuF(raiz + 272)};
+        if (jugador) { std::memcpy(t_jugPos, p, 12); t_jugOk = true; }
+        else if (t_jugOk)
+        {
+            const float dx = p[0] - t_jugPos[0], dy = p[1] - t_jugPos[1], dz = p[2] - t_jugPos[2];
+            const uint32_t w = GLoad32(0x82B05A14), cam = w && GuestIsCommitted(w + 640) ? GLoad32(w + 640) : 0;
+            if (cam && dx * dx + dy * dy + dz * dz > 512.0f * 512.0f)
+            {
+                ctx.r3.u64 = raiz; ctx.r4.u64 = cam; sub_821AE658(ctx, base);
+                fuera = (ctx.r3.u32 & 0xFF) == 0;
+            }
+            if (!fuera) { const float D = std::sqrt(dx * dx + dy * dy + dz * dz); g_fuDist[D < 512 ? 0 : D < 1024 ? 1 : D < 2048 ? 2 : D < 3072 ? 3 : D < 4096 ? 4 : 5]++; }
+            FueraR& f = t_fuera[(raiz >> 4) * 2654435761u >> 25];
+            if (f.raiz != raiz) { f.raiz = raiz; f.n = (int)(raiz >> 5 & 7); }
+            f.fot = GpuSwapCount(); f.fuera = fuera;
+        }
+    }
+    ctx = guarda;
+    return fuera;
+}
+extern "C" PPC_FUNC(__imp__sub_823707F0);
+PPC_FUNC(sub_823707F0)
+{
+    static thread_local int dentro = 0;
+    if (!g_fueraAB || dentro) { __imp__sub_823707F0(ctx, base); return; }
+    dentro = 1; const double t = FueraReloj(); __imp__sub_823707F0(ctx, base); g_abMs += FueraReloj() - t; dentro = 0;
+}
+extern "C" PPC_FUNC(__imp__sub_8219DD90);
+PPC_FUNC(sub_8219DD90)
+{
+    if (g_fueraN >= 2)
+    {
+        const uint32_t raiz = GLoad32(ctx.r3.u32 + 4);
+        g_fuAni++;
+        if (raiz)
+        {
+            FueraR& f = t_fuera[(raiz >> 4) * 2654435761u >> 25];
+            if (f.raiz == raiz && f.fuera && GpuSwapCount() - f.fot <= 4 && ++f.n % g_fueraN) { g_fuAniSalta++; return; }
+        }
+    }
+    __imp__sub_8219DD90(ctx, base);
+}
 extern "C" PPC_FUNC(__imp__sub_82651BE0);
+static void MoveFuera(PPCContext& ctx, uint8_t* base, uint32_t self, uint32_t md, bool puede)
+{   // une dos movimientos seguidos en uno; si algo cambia (entra en pantalla, salta, lo empujan) hace ya lo que tenia pendiente
+    struct Pend { float dt = 0, d[3] = {0, 0, 0}; uint32_t fot = 0, res = 0; };
+    static thread_local std::unordered_map<uint32_t, Pend> pend;
+    if (pend.size() > 256) pend.clear();
+    auto it = pend.find(self);
+    if (!puede && it == pend.end()) { __imp__sub_82651BE0(ctx, base); return; }
+    Pend& q = it == pend.end() ? pend[self] : it->second;
+    const uint32_t fot = GpuSwapCount();
+    if (q.dt > 0 && fot - q.fot > 4) q = Pend{};   // viejo: otro personaje o una carga por medio
+    if (puede && q.dt == 0 && q.fot && fot - q.fot <= 4 && FuF(md) < 0.05f)
+    {
+        q.dt = FuF(md); for (int i = 0; i < 3; i++) q.d[i] = FuF(md + 16 + 4 * i);
+        q.fot = fot; g_fuSalta++; ctx.r3.u64 = q.res; return;
+    }
+    uint32_t antes[4] = {GLoad32(md), GLoad32(md + 16), GLoad32(md + 20), GLoad32(md + 24)};
+    if (q.dt > 0)
+    {
+        auto pon = [](uint32_t a, float f) { uint32_t u; std::memcpy(&u, &f, 4); GStore32(a, u); };
+        pon(md, FuF(md) + q.dt); for (int i = 0; i < 3; i++) pon(md + 16 + 4 * i, FuF(md + 16 + 4 * i) + q.d[i]);
+        __imp__sub_82651BE0(ctx, base);
+        GStore32(md, antes[0]); for (int i = 0; i < 3; i++) GStore32(md + 16 + 4 * i, antes[1 + i]);
+    }
+    else __imp__sub_82651BE0(ctx, base);
+    if (!puede) { pend.erase(self); return; }
+    q = Pend{}; q.fot = fot; q.res = ctx.r3.u32;
+}
 PPC_FUNC(sub_82651BE0)
 {
     const uint32_t self = ctx.r3.u32, md = ctx.r4.u32, act = t_moveActor;
     g_movN++;
-    if (g_quietos < 2 || !act || act == GLoad32(0x82B05140)) { if (act) g_movJug++; __imp__sub_82651BE0(ctx, base); return; }
+    if (g_quietos < 2 || !act || act == GLoad32(0x82B05140)) { if (act) { g_movJug++; if (g_fueraAB) FueraAB(); FueraDePantalla(ctx, base, act, true); } __imp__sub_82651BE0(ctx, base); return; }
+    const bool fuera = FueraDePantalla(ctx, base, act, false); g_fuMov++; g_fuFuera += fuera;
     thread_local std::unordered_map<uint32_t, Quieto> map;
     if (map.size() > 512) map.clear();
     Quieto& q = map[self];
@@ -560,12 +683,20 @@ PPC_FUNC(sub_82651BE0)
     const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
     const bool mece = quiet && dl > 20.0f && q.aObj == obj && near(q.aPos, pos, 2.5f) && near(q.aDisp, d, 0.35f * dl) && q.aDir == GLoad32(md + 28)
                    && q.aAng[0] == GLoad32(md + 4) && q.aAng[1] == GLoad32(md + 8) && q.aAng[2] == GLoad32(md + 12);
+    if (g_fueraAB && fuera && quiet)
+    {   // medida: camino recorrido (unidades de Havok, 1/7) frente al pedido, y salto de altura, con y sin juntar
+        struct U { float p[3]; uint32_t fot; }; static std::unordered_map<uint32_t, U> ult; static double cam[2], ped[2], alt[2]; static long nn[2], par[2];
+        U& u = ult[self]; const uint32_t ft = GpuSwapCount(); const int mo = g_fueraN >= 2;
+        if (ft - u.fot <= 2) { const float ax = pos[0] - u.p[0], ay = pos[1] - u.p[1], az = std::fabs(pos[2] - u.p[2]); const double c = std::sqrt(ax * ax + ay * ay); if (c < 5) { cam[mo] += c * 7; ped[mo] += dl; alt[mo] = std::max(alt[mo], (double)az * 7); nn[mo]++; par[mo] += c < 0.01 && dl > 1; } }
+        u = {{pos[0], pos[1], pos[2]}, ft};
+        static long k = 0; if (++k % 3000 == 0) std::fprintf(stderr, "[fueraAB] camino/pedido sin %.3f (%ld, parados %ld, salto de altura max %.1f) con %.3f (%ld, parados %ld, salto %.1f)\n", cam[0] / std::max(1.0, ped[0]), nn[0], par[0], alt[0], cam[1] / std::max(1.0, ped[1]), nn[1], par[1], alt[1]);
+    }
     if (!mece) { q.aObj = quiet ? obj : 0; q.aN = 0; q.aDir = GLoad32(md + 28); for (int i = 0; i < 3; i++) { q.aPos[i] = pos[i]; q.aDisp[i] = d[i]; q.aAng[i] = GLoad32(md + 4 + 4 * i); } }
     else if (q.aN < 1000) q.aN++;
     if (((same && q.still >= 8) || q.aN >= 20) && ++q.skip < g_quietos) { g_movSalta++; ctx.r3.u64 = q.res; return; }
     q.skip = 0;
     const uint32_t ang[3] = {GLoad32(md + 4), GLoad32(md + 8), GLoad32(md + 12)}, dir = GLoad32(md + 28);
-    __imp__sub_82651BE0(ctx, base);
+    MoveFuera(ctx, base, self, md, g_fueraN >= 2 && g_fueraMov && fuera && quiet && (GLoad32(self + 500) & 0xF7) == 0);
     float p2[3] = {0, 0, 0};
     const bool still = quiet && QuietoPos(ctx, base, obj, p2) && near(p2, pos, 0.001f);
     const uint32_t flags = GLoad32(self + 500), res = ctx.r3.u32;
@@ -632,6 +763,7 @@ void CarasReport()
     std::fprintf(stderr, "[copias] 10 s: %ld esperas al dibujo en curso, %ld evitadas\n", g_shEsp.exchange(0), g_shLibre.exchange(0));
     if (g_gpDiag) std::fprintf(stderr, "[getprop] 10 s: %ld nativas, %ld al original\n", g_gpHit.exchange(0), g_gpFallback.exchange(0));
     if (const long n = g_movN.exchange(0)) std::fprintf(stderr, "[quietos] 10 s: %ld movimientos de personajes (%ld del jugador), %ld saltados por estar quietos\n", n, g_movJug.exchange(0), g_movSalta.exchange(0));
+    if (const long n = g_fuMov.exchange(0)) std::fprintf(stderr, "[fuera] 10 s: %ld movimientos de otros personajes, %ld fuera de la pantalla, %ld juntados; %ld esqueletos, %ld saltados; a la vista por distancia (512/1024/2048/3072/4096) %ld %ld %ld %ld %ld %ld\n", n, g_fuFuera.exchange(0), g_fuSalta.exchange(0), g_fuAni.exchange(0), g_fuAniSalta.exchange(0), g_fuDist[0].exchange(0), g_fuDist[1].exchange(0), g_fuDist[2].exchange(0), g_fuDist[3].exchange(0), g_fuDist[4].exchange(0), g_fuDist[5].exchange(0));   // 30BK
     std::fprintf(stderr, "[caras] 10 s: %ld mallas copiadas (%ld KB), %ld esperas evitadas; otras esperas a la GPU %ld (%ld ms)\n", g_caraN.exchange(0), g_caraKB.exchange(0), g_caraSalta.exchange(0), g_esperaOtras.exchange(0), g_esperaOtrasUs.exchange(0) / 1000);
 }
 PPC_FUNC(sub_82789040)
@@ -1842,6 +1974,130 @@ PPC_FUNC(sub_822B8440)
         }
     }
     __imp__sub_822B8440(ctx, base);
+}
+// 30BA: sub_827CA990(grupo r3, etapa r4) = aplicar los ajustes de muestreo (repeticion, filtros, borde) de una textura. El original los
+// escribe en el dispositivo de Direct3D sin mirar si ya estaban y marca la etapa como cambiada: Direct3D la vuelve a preparar y mandar en
+// el dibujo siguiente. Aqui se calculan los mismos bits (transcritos de 827CA990, 82563688, 82563088, 82562EF8 y 82563218) y solo se
+// escribe y se marca si cambia algo. (Idea: no repetir estados ya puestos.) OBLIVION_ETAPAS=0 lo quita; OBLIVION_ETAPAS=2 (prueba)
+// ejecuta el original y compara: linea [etapas].
+namespace
+{
+inline uint32_t Rotl(uint32_t v, int n) { return n ? (v << n) | (v >> (32 - n)) : v; }
+constexpr uint32_t MaskPpc(int mb, int me) { return (0xFFFFFFFFu >> mb) & (0xFFFFFFFFu << (31 - me)); }   // (mb <= me)
+inline uint32_t Rlwimi(uint32_t a, uint32_t s, int sh, int mb, int me) { const uint32_t m = MaskPpc(mb, me); return (Rotl(s, sh) & m) | (a & ~m); }
+// filtro de ampliar (mag = true, 82563088) o de reducir (82562EF8)
+inline void FiltroEtapa(uint32_t& w3, uint32_t& w4, uint32_t v, uint32_t tabla, uint32_t aux, bool mag)
+{
+    uint32_t r10 = v >> 2, r4 = (Rotl(w4, mag ? 21 : 22) & 1u) | r10;
+    w4 = mag ? Rlwimi(w4, r10, 10, 21, 21) : Rlwimi(w4, r10, 11, 20, 20);
+    const uint32_t t = tabla & ~(r4 - 1u);
+    r10 = (mag ? Rotl(t, 6) & MaskPpc(0, 25) : Rotl(t, 4) & MaskPpc(0, 27)) | r10 | v;
+    w3 = mag ? Rlwimi(w3, r10, 19, 11, 12) : Rlwimi(w3, r10, 21, 9, 10);
+    w3 = Rlwimi(w3, r10, mag ? 19 : 21, 4, 6);
+    uint32_t q = Rlwimi(w3, w3, 31, 13, 31); q = Rlwimi(q, w3, 31, 1, 11);
+    const uint32_t m = (aux >> 2) - 1u;
+    w4 = ((Rotl(q, 13) & 0xFFFu & m) + (aux & ~m)) & 3u | (w4 & ~3u);
+}
+std::atomic<long> g_etN{0}, g_etIgual{0}, g_etMal{0};
+}
+extern "C" PPC_FUNC(__imp__sub_827CA990);
+PPC_FUNC(sub_827CA990)
+{
+    static const int modo = [] { const char* e = std::getenv("OBLIVION_ETAPAS"); return e ? std::atoi(e) : 1; }();
+    const uint32_t grp = ctx.r3.u32, st = ctx.r4.u32, rs = GLoad32(0x82B00000u + 1908u);   // (lis r29,-32080)
+    const uint32_t dev = rs ? GLoad32(rs + 3780) : 0;
+    if (!modo || st >= 26 || !dev || !kAtajos || GLoad32(dev + 488) != 0x82563688u || GLoad32(dev + 508) != 0x82563218u) { __imp__sub_827CA990(ctx, base); return; }
+    const uint32_t fc = dev + (48 + st) * 24, cu = rs + st * 40 + 3404;
+    const uint32_t a0 = GLoad32(fc), a3 = GLoad32(fc + 12), a4 = GLoad32(fc + 16); uint32_t w0 = a0, w3 = a3, w4 = a4, v[5]; bool hay[5];
+    for (int i = 0; i < 5; i++) { hay[i] = base[grp + 84 + i] != 0; v[i] = GLoad32(grp + 64 + 4 * i); }
+    if (hay[0]) w0 = Rlwimi(w0, v[0], 10, 19, 21);
+    if (hay[1]) w0 = Rlwimi(w0, v[1], 13, 16, 18);
+    if (hay[2] || hay[3])
+    {
+        const uint32_t tabla = GLoad32(0x82020000u + 13712u + 4u * base[dev + 12020 + st]), aux = base[dev + 12098 + st];
+        if (hay[2]) FiltroEtapa(w3, w4, v[2], tabla, aux, true);
+        if (hay[3]) FiltroEtapa(w3, w4, v[3], tabla, aux, false);
+    }
+    if (hay[4]) w3 = Rlwimi(w3, v[4], 23, 7, 8);
+    const bool igual = w0 == a0 && w3 == a3 && w4 == a4;
+    if (modo == 2)
+    {
+        __imp__sub_827CA990(ctx, base);
+        const uint32_t b0 = GLoad32(fc), b3 = GLoad32(fc + 12), b4 = GLoad32(fc + 16);
+        if ((b0 != w0 || b3 != w3 || b4 != w4) && g_etMal++ < 10) std::fprintf(stderr, "[etapas] DISTINTO etapa %u: nativo %08X %08X %08X original %08X %08X %08X (antes %08X %08X %08X)\n", st, w0, w3, w4, b0, b3, b4, a0, a3, a4);
+        if (igual) g_etIgual++;
+        const long n = ++g_etN; if (n % 200000 == 0) std::fprintf(stderr, "[etapas] %ld llamadas, %ld sin cambios (%.1f %%), %ld distintas del original\n", n, g_etIgual.load(), 100.0 * g_etIgual / n, g_etMal.load());
+        return;
+    }
+    for (int i = 0; i < 5; i++) if (hay[i]) GStore32(cu + 8 * i, v[i]);
+    if (!igual)
+    {
+        GStore32(fc, w0); GStore32(fc + 12, w3); GStore32(fc + 16, w4);
+        uint64_t m; std::memcpy(&m, base + dev + 32, 8); m = __builtin_bswap64(m) | (0x8000000000000000ull >> st); m = __builtin_bswap64(m); std::memcpy(base + dev + 32, &m, 8);
+    }
+    ctx.r3.u64 = 0;
+}
+// 30BG: sub_82112350(cabeza r3) = ordenar por direccion la lista de huecos libres de un monton de bloques pequenos (nodo: +0 anterior,
+// +4 siguiente); devuelve la cabeza nueva. Lo llama sub_82112238 para los 129 montones cada vez que se cambia de zona andando: es una
+// mezcla de listas enlazadas, log2(n) pasadas saltando por toda la memoria, y causaba los tirones de 150-300 ms jugando (README 30BG).
+// Las direcciones son todas distintas, asi que el resultado es unico: aqui se recorre la lista una vez, se ordena en un vector aparte y
+// se escriben los enlaces en orden. Va dentro del mismo cerrojo que el original (lo coge sub_8215A198).
+// OBLIVION_LISTAS=0 lo quita; OBLIVION_LISTAS=2 (prueba) ejecuta el original y compara; linea [listas].
+namespace
+{
+std::vector<uint32_t> g_liA, g_liB; std::mutex g_liMu;
+// ordena v de menor a mayor (tmp: sitio para trabajar): por cifras de 11 bits si es larga
+void OrdenaDir(std::vector<uint32_t>& v, std::vector<uint32_t>& tmp)
+{
+    const size_t n = v.size();
+    if (n < 2048) { std::sort(v.begin(), v.end()); return; }
+    tmp.resize(n); static uint32_t h[3][2048]; std::memset(h, 0, sizeof h);
+    for (uint32_t x : v) { h[0][x & 2047]++; h[1][(x >> 11) & 2047]++; h[2][x >> 22]++; }
+    uint32_t* s = v.data(); uint32_t* d = tmp.data(); bool enTmp = false;
+    for (int p = 0; p < 3; p++)
+    {
+        const int sh = 11 * p; uint32_t* c = h[p];
+        if (c[(s[0] >> sh) & 2047] == n) continue;      // todas con la misma cifra
+        uint32_t t = 0; for (int i = 0; i < 2048; i++) { const uint32_t k = c[i]; c[i] = t; t += k; }
+        for (size_t i = 0; i < n; i++) d[c[(s[i] >> sh) & 2047]++] = s[i];
+        std::swap(s, d); enTmp = !enTmp;
+    }
+    if (enTmp) v.swap(tmp);
+}
+}
+extern "C" PPC_FUNC(__imp__sub_82112350);
+PPC_FUNC(sub_82112350)
+{
+    static const int modo = [] { const char* e = std::getenv("OBLIVION_LISTAS"); return e ? std::atoi(e) : 1; }();
+    const uint32_t cab = ctx.r3.u32;
+    if (!modo || !kAtajos || !cab) { __imp__sub_82112350(ctx, base); return; }
+    std::lock_guard<std::mutex> lk(g_liMu);
+    const auto t0 = std::chrono::steady_clock::now();
+    auto lee = [base](uint32_t a) { uint32_t v; std::memcpy(&v, base + a, 4); return __builtin_bswap32(v); };
+    auto pon = [base](uint32_t a, uint32_t v) { v = __builtin_bswap32(v); std::memcpy(base + a, &v, 4); };
+    std::vector<uint32_t>& v = g_liA; v.clear(); bool yaOrdenada = true; uint32_t ant = 0;
+    constexpr size_t kMax = 8u << 20;
+    for (uint32_t p = cab; p && v.size() < kMax; p = lee(p + 4)) { yaOrdenada &= p > ant && lee(p) == ant; v.push_back(p); ant = p; }
+    if (v.size() >= kMax) { __imp__sub_82112350(ctx, base); return; }      // lista rota (en bucle): lo que haga el original
+    if (!yaOrdenada) OrdenaDir(v, g_liB);
+    static long nL = 0, nN = 0, nYa = 0, nMal = 0, nMax = 0; static double ms = 0, msOrig = 0;
+    if (modo == 2)
+    {
+        const auto t1 = std::chrono::steady_clock::now(); ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
+        __imp__sub_82112350(ctx, base);
+        msOrig += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+        size_t i = 0; uint32_t pr = 0; bool mal = ctx.r3.u32 != v[0];
+        for (uint32_t p = ctx.r3.u32; p && i < v.size() + 1; p = lee(p + 4), i++) { mal |= i >= v.size() || v[i] != p || lee(p) != pr; pr = p; }
+        if (mal || i != v.size()) { if (nMal++ < 10) std::fprintf(stderr, "[listas] DISTINTA: %zu huecos, cabeza nativa %08X original %08X\n", v.size(), v[0], ctx.r3.u32); }
+    }
+    else
+    {
+        if (!yaOrdenada) for (size_t i = 0, n = v.size(); i < n; i++) { pon(v[i], i ? v[i - 1] : 0); pon(v[i] + 4, i + 1 < n ? v[i + 1] : 0); }
+        ctx.r3.u64 = v[0];
+    }
+    nL++; nN += (long)v.size(); nYa += yaOrdenada; nMax = std::max(nMax, (long)v.size()); if (modo != 2) ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    static int nGr = 0;
+    if (nL == 1 || nL % (modo == 2 ? 10 : 100) == 0 || (v.size() > 20000 && nGr++ < 60)) std::fprintf(stderr, "[listas] %ld listas de huecos ordenadas (%ld ya lo estaban), %ld huecos, la mayor %ld; %.1f ms en total (prueba: original %.1f ms); %ld distintas del original\n", nL, nYa, nN, nMax, ms, msOrig, nMal);
 }
 // 30AJ (diagnostico, PC): OBLIVION_IDLEDIAG=1 cuenta quien llama a sub_8255D6D8 (esperar a que la GPU acabe todo; tipo 14, 2,5 % del
 // hilo del juego en la .135) por pila del anfitrion, cada 10 s.
