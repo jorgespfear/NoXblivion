@@ -56,6 +56,18 @@ def download(ver, base):
     return dst
 
 
+SCREEN = threading.Lock()      # held while a question waits for its answer: the build keeps going, but its text is printed afterwards
+clean = lambda c: re.sub(r"[^A-Z0-9]", "", c.upper())
+
+
+def ask_code():
+    with SCREEN:
+        while True:
+            c = clean(input("\nCode shown on the console (8 characters), then Enter: "))
+            if len(c) == 8: print("Thanks. Going on...", flush=True); return c
+            print(f"That has {len(c)} characters; the code has 8 letters and numbers.")
+
+
 class Build:
     """Runs install.sh --only-nro in the background; pct/ok/done can be read meanwhile."""
     def __init__(self, xex, base):
@@ -65,11 +77,18 @@ class Build:
         threading.Thread(target=self.run, daemon=True).start()
 
     def run(self):
+        held = []      # never stop reading: a full pipe would stop the build
         for line in self.p.stdout:
-            print("   " + line.rstrip(), flush=True)
+            held.append("   " + line.rstrip())
+            if SCREEN.acquire(blocking=False):
+                try: print("\n".join(held), flush=True); held.clear()
+                finally: SCREEN.release()
             m = re.match(r"([1-5])/5 ", line)
             if m: self.pct = max(self.pct, {1: 1, 2: 2, 3: 5, 4: 30, 5: 99}[int(m[1])])
-        self.ok = self.p.wait() == 0; self.done = True
+        self.ok = self.p.wait() == 0
+        if held:
+            with SCREEN: print("\n".join(held), flush=True)
+        self.done = True
 
     def stop(self):
         if self.p.poll() is None:
@@ -165,9 +184,9 @@ def main():
     if not a.console: ip = input(f"IP address shown on the console{f' [{ip}]' if ip else ''}: ").strip() or ip
     try: socket.inet_aton(ip); assert ip.count(".") == 3
     except (OSError, AssertionError): die("that is not an IP address (example: 192.168.1.50)")
-    clean = lambda c: re.sub(r"[^A-Z0-9]", "", c.upper())
-    code = clean(a.code or cfg.get("code", ""))
-    while len(code) != 8: code = clean(input("Code shown on the console (8 characters): "))
+    codes = cfg.get("codes") or {cfg.get("ip", ""): cfg.get("code", "")}      # each console has its own code
+    code = clean(a.code or codes.get(ip, ""))
+    if len(code) != 8: code = ask_code()
 
     nro = base / "work/switch/oblivion.nro"; b = Build(xex, base); atexit.register(b.stop); said = 0; con = None; fails = 0; sending = False
     while True:
@@ -180,7 +199,7 @@ def main():
             if not con:
                 con = Console(ip, code, a.port); print(f"Connected to the console (it has {con.ver}).", flush=True)
                 fd = os.open(cfgp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, "w") as f: json.dump({"ip": ip, "code": code}, f)
+                with os.fdopen(fd, "w") as f: json.dump({"ip": ip, "code": code, "codes": {**codes, ip: code}}, f)
                 if num(con.ver) >= num(mine) and not a.force:
                     con.put("MSG 100 UPTODATE"); print(f"The console already has version {con.ver}. Nothing to do (--force sends it anyway)."); return
             if not b.done: con.put(f"MSG {b.progress()} BUILD"); time.sleep(1); continue
@@ -190,8 +209,7 @@ def main():
             if fails == 3: die(f"the console could not save the file ({r}). Is there free space on the SD card?")
             print(f"The console could not save it: {r}. Trying again...")
         except PermissionError:
-            print("The console rejected the code."); code = ""
-            while len(code) != 8: code = clean(input("Code shown on the console (8 characters): "))
+            print("\nThe console rejected the code."); code = ask_code()
         except OSError as e:
             if time.time() - said > 30 and b.done: print(f"Waiting for the console at {ip} (is its Update screen open?)...", flush=True); said = time.time()
             if con: print(f"\nConnection lost ({e}); trying again...", flush=True)
