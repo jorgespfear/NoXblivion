@@ -25,7 +25,7 @@ Author: **Jorgespfear**.
 - **Audio:** XMA through FFmpeg, output through SDL2.
 - **Toolchain:** devkitPro (devkitA64, libnx, deko3d).
 
-Used as **behaviour reference** (documentation and ideas): [Xenia](https://github.com/xenia-project/xenia), [NXOblivion](https://github.com/nxoblivion/NXOblivion), ReXGlue/reNut, [renut_nx_ultimate_base](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_base) by ChanseyIsTheBest and [viblivion](https://github.com/new-coke/viblivion). Thanks to their authors. The settings window font is Ubuntu (UFL 1.0).
+Many other projects were used as a reference: see [Thanks](#thanks).
 
 ## What sets it apart from other ports
 
@@ -169,6 +169,30 @@ The result is `work/switch/oblivion.nro`. `build_uam_switch.sh` also needs `meso
 | [`switch/icono/`](switch/icono) | Original project icon |
 | [`docs/`](docs) | deko3d engine notes (Spanish) |
 
+<a id="thanks"></a>
+## Thanks
+
+NoXblivion exists thanks to the work of many people. Thank you all.
+
+**Used to build it**
+- [XenonRecomp](https://github.com/hedge-dev/XenonRecomp) by hedge-dev: translates the game code to C++. With the libraries it brings: [SIMDe](https://github.com/simd-everywhere/simde), [xxHash](https://github.com/Cyan4973/xxHash), [fmt](https://github.com/fmtlib/fmt), [toml++](https://github.com/marzer/tomlplusplus), [libmspack](https://github.com/kyz/libmspack) and [tiny-AES-c](https://github.com/kokke/tiny-AES-c).
+- [uam](https://github.com/devkitPro/uam), [deko3d](https://github.com/devkitPro/deko3d), [Mesa](https://github.com/devkitPro/mesa), [libdrm_nouveau](https://github.com/devkitPro/libdrm_nouveau) and the [devkitPro](https://devkitpro.org) toolchain, and [libnx](https://github.com/switchbrew/libnx) by switchbrew.
+- [SDL2](https://github.com/libsdl-org/SDL) (audio output, and window and controller on PC) and [FFmpeg](https://github.com/FFmpeg/FFmpeg) (XMA decoding).
+- [FidelityFX FSR 1.0](https://github.com/GPUOpen-Effects/FidelityFX-FSR) by AMD: our sharpening filter follows its RCAS ([MIT License](docs/FidelityFX-FSR-LICENSE.txt), Copyright (c) 2021 Advanced Micro Devices, Inc.).
+- Ubuntu font (UFL 1.0), in the settings window.
+
+**References** (how the Xbox 360 works, comparisons and ideas; their code is not included here)
+- [Xenia](https://github.com/xenia-project/xenia) and [Xenia Canary](https://github.com/xenia-canary/xenia-canary): how the kernel, the GPU and XMA audio behave.
+- [NXOblivion](https://github.com/nxoblivion/NXOblivion), with its [rexglue-sdk](https://github.com/nxoblivion/rexglue-sdk): the other Xbox 360 Oblivion port for Switch.
+- [ReXGlue](https://github.com/rexglue/rexglue-sdk), [reNut](https://github.com/masterspike52/reNut) by masterspike52 and [XenosRecomp](https://github.com/hedge-dev/XenosRecomp) by hedge-dev.
+- ChanseyIsTheBest: [renut_nx_ultimate_base](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_base), [renut-nx](https://github.com/ChanseyIsTheBest/renut-nx), [katamari-nx](https://github.com/ChanseyIsTheBest/katamari-nx) and [blur-nx](https://github.com/ChanseyIsTheBest/blur-nx).
+- [viblivion](https://github.com/new-coke/viblivion) by new-coke, [tekken6-nx](https://github.com/xsaja/tekken6-nx) by xsaja and [NVRS-NX](https://github.com/Lau5555/NVRS-NX) by Lau5555.
+
+**For testing**
+- [sys-botbase](https://github.com/olliz0r/sys-botbase) by olliz0r, [nx-hbmenu](https://github.com/switchbrew/nx-hbmenu) by switchbrew and [Eden](https://eden-emu.dev).
+
+These projects are not affiliated with NoXblivion. Is someone missing? Please open an issue.
+
 ---
 
 <a id="castellano"></a>
@@ -194,7 +218,7 @@ Autor: **Jorgespfear**.
 | Sonido | XMA decodificado con FFmpeg (`switch-ffmpeg` de devkitPro) y salida por SDL2 |
 | Consola | devkitPro: devkitA64, libnx y deko3d |
 
-Se han usado como **referencia de funcionamiento** (documentación e ideas) [Xenia](https://github.com/xenia-project/xenia), [NXOblivion](https://github.com/nxoblivion/NXOblivion), ReXGlue/reNut, [renut_nx_ultimate_base](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_base) de ChanseyIsTheBest y [viblivion](https://github.com/new-coke/viblivion). Gracias a sus autores. La fuente de la ventana de configuración es Ubuntu (licencia UFL 1.0).
+Muchos otros proyectos han servido de referencia: están en [Agradecimientos](#agradecimientos).
 
 ## Qué lo distingue de otros ports
 
@@ -363,3 +387,27 @@ bash tools/build_switch.sh work
 | [`sd/`](sd) | `config.txt` de ejemplo |
 | [`switch/icono/`](switch/icono) | Icono original del proyecto |
 | [`docs/`](docs) | Notas del motor deko3d |
+
+<a id="agradecimientos"></a>
+## Agradecimientos
+
+NoXblivion existe gracias al trabajo de mucha gente. Gracias a todos.
+
+**Con qué está hecho**
+- [XenonRecomp](https://github.com/hedge-dev/XenonRecomp), de hedge-dev: traduce el código del juego a C++. Con las bibliotecas que trae: [SIMDe](https://github.com/simd-everywhere/simde), [xxHash](https://github.com/Cyan4973/xxHash), [fmt](https://github.com/fmtlib/fmt), [toml++](https://github.com/marzer/tomlplusplus), [libmspack](https://github.com/kyz/libmspack) y [tiny-AES-c](https://github.com/kokke/tiny-AES-c).
+- [uam](https://github.com/devkitPro/uam), [deko3d](https://github.com/devkitPro/deko3d), [Mesa](https://github.com/devkitPro/mesa), [libdrm_nouveau](https://github.com/devkitPro/libdrm_nouveau) y las herramientas de [devkitPro](https://devkitpro.org), y [libnx](https://github.com/switchbrew/libnx), de switchbrew.
+- [SDL2](https://github.com/libsdl-org/SDL) (salida de sonido, y ventana y mando en el PC) y [FFmpeg](https://github.com/FFmpeg/FFmpeg) (descodificación de XMA).
+- [FidelityFX FSR 1.0](https://github.com/GPUOpen-Effects/FidelityFX-FSR), de AMD: nuestro filtro de nitidez sigue su RCAS ([licencia MIT](docs/FidelityFX-FSR-LICENSE.txt), Copyright (c) 2021 Advanced Micro Devices, Inc.).
+- Fuente Ubuntu (UFL 1.0), en la ventana de configuración.
+
+**Referencias** (cómo funciona la Xbox 360, comparaciones e ideas; su código no está incluido aquí)
+- [Xenia](https://github.com/xenia-project/xenia) y [Xenia Canary](https://github.com/xenia-canary/xenia-canary): cómo se comportan el núcleo, la gráfica y el sonido XMA.
+- [NXOblivion](https://github.com/nxoblivion/NXOblivion), con su [rexglue-sdk](https://github.com/nxoblivion/rexglue-sdk): el otro port a Switch del Oblivion de Xbox 360.
+- [ReXGlue](https://github.com/rexglue/rexglue-sdk), [reNut](https://github.com/masterspike52/reNut), de masterspike52, y [XenosRecomp](https://github.com/hedge-dev/XenosRecomp), de hedge-dev.
+- ChanseyIsTheBest: [renut_nx_ultimate_base](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_base), [renut-nx](https://github.com/ChanseyIsTheBest/renut-nx), [katamari-nx](https://github.com/ChanseyIsTheBest/katamari-nx) y [blur-nx](https://github.com/ChanseyIsTheBest/blur-nx).
+- [viblivion](https://github.com/new-coke/viblivion), de new-coke, [tekken6-nx](https://github.com/xsaja/tekken6-nx), de xsaja, y [NVRS-NX](https://github.com/Lau5555/NVRS-NX), de Lau5555.
+
+**Para las pruebas**
+- [sys-botbase](https://github.com/olliz0r/sys-botbase), de olliz0r, [nx-hbmenu](https://github.com/switchbrew/nx-hbmenu), de switchbrew, y [Eden](https://eden-emu.dev).
+
+Estos proyectos no tienen relación con NoXblivion. ¿Falta alguien? Abre una incidencia, por favor.
