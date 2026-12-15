@@ -41,6 +41,23 @@ bool NucleosFijosPub();
 
 // ---- Monticulo -------------------------------------------------------------------------------------------------------
 u8* g_swWindow = nullptr;   // 29DE: memoria del juego en el monticulo (emulador), o nullptr (consola: memoria compartida)
+// 30BT: ¿consola de verdad? El emulador Eden contesta 0 MHz al preguntar por los relojes (y contesta como Atmosphere, asi que eso no vale).
+// Para lo que el emulador no aguanta. Si no se puede saber, no.
+bool SwitchEsConsola()
+{
+    static const bool si = [] {
+        u32 hz = 0; Result rc;
+        if (hosversionBefore(8, 0, 0)) { rc = pcvInitialize(); if (R_SUCCEEDED(rc)) { rc = pcvGetClockRate(PcvModule_EMC, &hz); pcvExit(); } }
+        else if (R_SUCCEEDED(rc = clkrstInitialize()))
+        {
+            ClkrstSession cs{}; rc = clkrstOpenSession(&cs, PcvModuleId_EMC, 3);
+            if (R_SUCCEEDED(rc)) { rc = clkrstGetClockRate(&cs, &hz); clkrstCloseSession(&cs); }
+            clkrstExit();
+        }
+        const bool r = R_SUCCEEDED(rc) && hz > 100000000u;
+        std::fprintf(stderr, "[switch] %s (memoria a %u MHz, rc %X)\n", r ? "consola de verdad" : "emulador", hz / 1000000, rc); return r; }();
+    return si;
+}
 bool g_swPila = false;      // 29DN: memoria del juego en la region de pila (svcMapMemory por trozos de 16 MB, solo lo que se usa)
 u8* g_swPool = nullptr; u64 g_swPoolSize = 0;   // 29DP: parte alta del monticulo reservada para la memoria del juego (fuera de malloc)
 // 29GN: 928 MB (antes 1280): 320 de memoria fisica + lo que el juego va comprometiendo; lo maximo visto en la consola son 688 MB. Los
@@ -224,6 +241,7 @@ u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
 extern char _start[];   // principio del ejecutable (__start__ es un simbolo absoluto 0: no sirve)
 }
 extern thread_local PPCContext* g_threadCtx;
+void ClkFallo();   // 30BP: a que velocidad iba la consola
 extern "C" {
 void __libnx_exception_handler(ThreadExceptionDump* ctx)
 {
@@ -247,6 +265,7 @@ void __libnx_exception_handler(ThreadExceptionDump* ctx)
     if (depth++ > 0) { svcExitProcess(); }   // fallo dentro del propio informe
     LogAppend(b, (size_t)n);
     LogFlush(true);   // lo pendiente del registro, antes de cerrar
+    ClkFallo();
     svcSleepThread(300000000ull);   // que salga por la red
     // 29CZ: svcReturnFromException con error NO cierra el programa en un proceso sin depurador: vuelve a entrar aqui sin fin
     // (pantalla negra). Se aborta con svcBreak: Atmosphere guarda un informe y cierra el programa.
@@ -305,6 +324,7 @@ void SwitchInit()
         std::fprintf(stderr, "[switch] modo %s, memoria %lu MB (usada %lu MB), monticulo %lu MB\n", at == AppletType_Application ? "aplicacion" : "APPLET (poca memoria: abre hbmenu manteniendo R sobre un juego)",
                      tot >> 20, used >> 20, (u64)(fake_heap_end - fake_heap_start) >> 20);
         (void)GuestBudget;
+        SwitchEsConsola();   // 30BT: (lo anota)
     }
     // 29CV: el servidor de registro por red queda DESACTIVADO por defecto: en las primeras pruebas el servicio de red de la
     // consola (bsdsocket, 0100000000000012) se cayo con un accept() pendiente al cerrarse el juego. OBLIVION_RED=1 lo activa.
@@ -393,7 +413,7 @@ namespace
 {
 struct ClkMod { const char* name; PcvModuleId id; PcvModule old; u32 want, sys, set; bool open, failLogged, oc; ClkrstSession s; };
 ClkMod g_clk[3] = {{"procesador", PcvModuleId_CpuBus, PcvModule_CpuBus}, {"grafica", PcvModuleId_GPU, PcvModule_GPU}, {"memoria", PcvModuleId_EMC, PcvModule_EMC}};
-bool g_clkInit, g_clkOn, g_clkNew; int g_clkLogs;
+bool g_clkInit, g_clkOn, g_clkNew, g_clkLee; int g_clkLogs;
 u32 ClkGet(ClkMod& m) { u32 hz = 0; const Result rc = g_clkNew ? clkrstGetClockRate(&m.s, &hz) : pcvGetClockRate(m.old, &hz); return R_SUCCEEDED(rc) ? hz : 0; }
 Result ClkSet(ClkMod& m, u32 hz) { return g_clkNew ? clkrstSetClockRate(&m.s, hz) : pcvSetClockRate(m.old, hz); }
 u32 ClkNearest(ClkMod& m, u32 want)
@@ -415,7 +435,37 @@ void ClkLog(ClkMod& m, const char* what, u32 a, u32 b, Result rc)
 {
     if (g_clkLogs++ < 40) std::fprintf(stderr, "[relojes] %s %s: %.1f -> %.1f MHz (rc %X)\n", m.name, what, a / 1e6, b / 1e6, rc);
 }
+// 30BP: velocidades reales de los tres, para los fallos con overclock. Al registro cada 30 s y cuando cambian; ClkFallo apunta la ultima
+// lectura (como mucho de medio segundo antes) cuando algo falla.
+std::atomic<u32> g_clkAhora[3]; std::atomic<u64> g_clkCuando;
+int ClkTexto(char* b, size_t cap, const char* que, const u32 v[3])
+{
+    // sin decimales de coma flotante: newlib pide memoria para escribirlos y esto se usa tambien tras un fallo
+    auto e = [](u32 hz) { return (unsigned)(hz / 1000000); }; auto d = [](u32 hz) { return (unsigned)(hz / 100000 % 10); };
+    return std::snprintf(b, cap, "[relojes] %s: procesador %u.%u, grafica %u.%u, memoria %u.%u MHz%s", que, e(v[0]), d(v[0]), e(v[1]), d(v[1]), e(v[2]), d(v[2]),
+                         v[0] && v[1] && v[2] ? "" : " (0.0 = no se sabe)");
+}
+void ClkApunta()
+{
+    if (!g_clkLee) return;
+    static u32 ant[3]; static u64 tAnt; static int cambios;
+    u32 v[3]; bool cambia = false;
+    for (int i = 0; i < 3; i++) { v[i] = g_clk[i].open ? ClkGet(g_clk[i]) : 0; g_clkAhora[i].store(v[i], std::memory_order_relaxed); cambia |= v[i] != ant[i]; }
+    const u64 t = armGetSystemTick(); g_clkCuando.store(t, std::memory_order_relaxed);
+    const bool toca = !tAnt || armTicksToNs(t - tAnt) > 30000000000ull;
+    if (!toca && !(cambia && cambios < 400)) return;
+    cambios += cambia; tAnt = t; std::memcpy(ant, v, sizeof ant);
+    char b[200]; ClkTexto(b, sizeof b, cambia ? "cambio" : "ahora", v); std::fprintf(stderr, "%s\n", b);
+    static bool prueba = std::getenv("OBLIVION_CLKFALLO") != nullptr; if (prueba) { prueba = false; ClkFallo(); }
+}
 }  // namespace
+void ClkFallo()   // OBLIVION_CLKFALLO=1: probarlo una vez. Desde cualquier hilo: no llama a ningun servicio
+{
+    const u64 c = g_clkCuando.load(std::memory_order_relaxed); if (!c) return;
+    u32 v[3]; for (int i = 0; i < 3; i++) v[i] = g_clkAhora[i].load(std::memory_order_relaxed);
+    char b[260]; const int k = ClkTexto(b, sizeof b, "AL FALLAR", v);
+    std::snprintf(b + k, sizeof b - k, ", leidas hace %u ms\n", (unsigned)(armTicksToNs(armGetSystemTick() - c) / 1000000)); LogSync(b);
+}
 void ClockRestore()
 {
     if (!g_clkOn) return;
@@ -433,20 +483,21 @@ static void ClockTick()
         g_clk[1].want = mg == 460 ? 460800000u : mg == 384 ? 384000000u : mg == 307 ? 307200000u : mg > 0 ? (u32)mg * 1000000u : 0;
         const char* em = std::getenv("OBLIVION_MEM_MHZ"); const int mm = em ? std::atoi(em) : 0;   // 29IW
         g_clk[2].want = mm > 0 ? (u32)mm * 1000000u : 0;
-        if (!g_clk[0].want && !g_clk[1].want && !g_clk[2].want) { std::fprintf(stderr, "[relojes] procesador, grafica y memoria: los del sistema\n"); return; }
+        if (!g_clk[0].want && !g_clk[1].want && !g_clk[2].want) std::fprintf(stderr, "[relojes] procesador, grafica y memoria: los del sistema\n");
         g_clkNew = hosversionAtLeast(8, 0, 0);
         const Result rc = g_clkNew ? clkrstInitialize() : pcvInitialize();
         if (R_FAILED(rc)) { std::fprintf(stderr, "[relojes] no se puede usar %s (rc %X): velocidades del sistema\n", g_clkNew ? "clkrst" : "pcv", rc); return; }
         bool any = false;
         for (ClkMod& m : g_clk)
         {
-            if (!m.want) continue;
             if (g_clkNew) { const Result r2 = clkrstOpenSession(&m.s, m.id, 3); if (R_FAILED(r2)) { std::fprintf(stderr, "[relojes] %s: clkrstOpenSession rc %X\n", m.name, r2); m.want = 0; continue; } }
-            m.open = true; m.want = ClkNearest(m, m.want); any = true;
+            m.open = true; g_clkLee = true; if (!m.want) continue;   // sin velocidad pedida: solo para leerla
+            m.want = ClkNearest(m, m.want); any = true;
             std::fprintf(stderr, "[relojes] %s: pedida %.1f MHz (ahora %.1f)\n", m.name, m.want / 1e6, ClkGet(m) / 1e6);
         }
         g_clkOn = any;
     }
+    struct Lee { ~Lee() { ClkApunta(); } } lee;   // al salir, con lo que haya quedado puesto
     if (!g_clkOn) return;
     const bool focus = appletGetFocusState() == AppletFocusState_InFocus;
     const bool handheld = appletGetOperationMode() == AppletOperationMode_Handheld;   // 29IV: la grafica (y la memoria, 29IW) elegida solo en portatil
@@ -696,7 +747,7 @@ extern "C" Result __wrap_nvGpuChannelKickoff(NvGpuChannel* c)
     { char e[80]; std::snprintf(e, sizeof e, "[nvmap] entradas del envio: %u (quedan %u)\n", ents, c->num_entries); LogSync(e); }
     char b[300]; struct mallinfo mi = mallinfo();
     std::snprintf(b, sizeof b, "[nvmap] FALLO nvGpuChannelKickoff rc=%X: bloques %ld (%ld MB), mapeos %ld, monticulo %u MB en uso\n", r, g_nvN.load(), g_nvBytes.load() >> 20, g_nvMaps.load(), (unsigned)(mi.uordblks >> 20));
-    LogSync(b); return r;
+    LogSync(b); ClkFallo(); return r;
 }
 extern "C" Result __real_nvGpuChannelGetErrorNotification(NvGpuChannel*, NvNotification*);
 extern "C" Result __wrap_nvGpuChannelGetErrorNotification(NvGpuChannel* c, NvNotification* n)

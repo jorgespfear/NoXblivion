@@ -37,6 +37,7 @@
 void LogSync(const char*);   // switch_platform.cpp
 void SwitchPinThread(int role, const char* name);   // switch_platform.cpp (29HZ: hilo de los shaders)
 void SwitchIoTotals(uint64_t out[3]);               // switch_platform.cpp (29IA: lecturas de ficheros, todos los hilos)
+bool SwitchEsConsola();   // switch_platform.cpp (30BT)
 extern "C" int DkTestMode();   // display_switch.cpp
 bool SwHeapTight();                                 // switch_platform.cpp (29GN)
 extern void (*g_lowMemEvict)(size_t, uint32_t);     // gpu_soft.cpp (29GN)
@@ -260,6 +261,13 @@ void MakeImage(Tex& t, uint32_t w, uint32_t h, uint32_t levels, DkImageFormat f)
     uint32_t flags = DkImageFlags_Usage2DEngine | DkImageFlags_UsageRender;
     if (IsDepth(f)) flags = DkImageFlags_UsageRender;   // (sin compresion por hardware: Eden se cerraba al crearla)
     if (IsBC(f)) flags = 0;   // 29HA: comprimida: solo se lee
+    {   // 30BT: compresion por hardware (sin perdida) de los destinos grandes: la GPU mueve menos memoria. Medido en la consola (1080p, velocidad
+        // de serie, plaza de la ciudad): 52 -> 45 ms por fotograma. OBLIVION_DKCOMP = suma de 1 color, 2 profundidad; 0 la quita. Por defecto
+        // solo en la consola de verdad: el emulador Eden se cerraba al crear la profundidad comprimida.
+        static const int kComp = [] { const char* e = std::getenv("OBLIVION_DKCOMP"); return e ? std::atoi(e) : ::SwitchEsConsola() ? 3 : 0; }();
+        if (kComp && levels == 1 && w >= 1024 && h >= 600 && ((IsDepth(f) && (kComp & 2)) || (f == DkImageFormat_RGBA16_Float && (kComp & 1))))
+        { flags |= DkImageFlags_HwCompression; static int nl = 0; if (nl++ < 12) std::fprintf(stderr, "[dkgl] destino %ux%u con compresion (formato %d)\n", w, h, (int)f); }
+    }
     dk::ImageLayout l;
     {
         dk::ImageLayoutMaker mk{dkc::Dev()}; mk.setFormat(f).setDimensions(w, h).setMipLevels(levels);

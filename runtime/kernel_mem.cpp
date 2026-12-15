@@ -225,6 +225,7 @@ GUEST_IMPORT(NtFreeVirtualMemory)
 static std::mutex g_physMutex;
 static uint32_t g_physOffset = 0x10000;   // siguiente byte físico libre (los alias comparten estos bytes)
 #ifdef __SWITCH__
+const std::vector<uint32_t>& SwitchPilaHolesFis();   // 30BU
 extern uint32_t g_physLimitSw;   // guest.cpp: en el modo pila la memoria fisica es mas pequena (320 MB)
 #define kPhysSize g_physLimitSw
 #else
@@ -258,6 +259,26 @@ static uint64_t g_physInUse = 0, g_physPeak = 0, g_physFreedTotal = 0; static ui
 static uint32_t PhysAllocLocked(uint32_t size, uint32_t align)
 {
     if (align < 0x1000) align = 0x1000;
+    {   // 30BU: trozos de la memoria fisica que no se pueden usar (Switch: alli hay otra cosa; ver pila_busca.h): todo pasa a ser huecos libres
+        static bool hecho = false;
+        if (!hecho)
+        {
+            hecho = true; std::vector<uint32_t> ag; uint32_t fin = (uint32_t)kPhysSize;
+#ifdef __SWITCH__
+            ag = SwitchPilaHolesFis();
+#else
+            if (const char* e = std::getenv("OBLIVION_FISHUECOS")) { fin = 0x14000000; for (uint32_t h = 0xA0000000u + ((uint32_t)std::atoi(e) << 20), k = 0; k < 19; k++, h += 4u << 20) ag.push_back(h); }   // (prueba, PC) 76 MB desde ese MB, 320 en total
+#endif
+            if (!ag.empty())
+            {
+                uint32_t seg = g_physOffset;
+                for (uint32_t h : ag) { const uint32_t o = h - 0xA0000000u; if (o > seg) g_physFree[seg] = o - seg; seg = o + (4u << 20); }
+                if (seg < fin) g_physFree[seg] = fin - seg;
+                g_physOffset = (uint32_t)kPhysSize;
+                std::fprintf(stderr, "[fisica] %zu agujeros de 4 MB: %zu tramos libres\n", ag.size(), g_physFree.size());
+            }
+        }
+    }
     PhysDrainQuarLocked(false);
     // 1) reutilizar un hueco libre
     for (auto it = g_physFree.begin(); it != g_physFree.end(); ++it)

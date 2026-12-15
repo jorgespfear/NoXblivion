@@ -1,3 +1,3 @@
-version=1.1
-es=Muchos menos tirones al jugar, opción de pantalla a 1080p, imagen más nítida en la ciudad y más fotogramas con mucha gente.
-en=Far fewer hitches while playing, 1080p screen option, sharper picture in the city and more frames in crowds.
+version=1.1.1
+es=Más fotogramas a 1080p y arreglado un fallo por el que a veces el juego se cerraba nada más abrirlo.
+en=More frames at 1080p, and fixed a bug that sometimes closed the game right after opening it.

@@ -3,6 +3,7 @@
 #include <mutex>
 #include <vector>
 #include "guest.h"
+#include "pila_busca.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -51,18 +52,26 @@ extern bool g_swPila;
 // 29DO: la region de pila tiene ya algunas pilas de hilos en posiciones aleatorias: la memoria fisica se limita a 320 MB (el juego usa
 // 219 como mucho) para que las dos ventanas dejen ~190 MB de margen, y se busca una base donde no pisen nada de lo que ya hay.
 static constexpr uint64_t kPilaGran = 4ull << 20;   // 29DP: 4 MB (con 16 MB el juego ya ocupaba 544 MB virtuales en el menu)
-static constexpr uint64_t kW1Lo = 0x40000000ull, kW1Hi = 0x84000000ull, kW2Lo = 0xA0000000ull, kW2Hi = 0xB4000000ull;
+static constexpr uint64_t kW1Lo = 0x40000000ull, kW1Hi = 0x84000000ull, kW2Lo = 0xA0000000ull;
+static uint64_t kW2Hi = 0xB4000000ull;   // 30BU: 320 MB; menos si no hay sitio (pila_busca.h)
 uint32_t g_physLimitSw = (uint32_t)(kW2Hi - kW2Lo);   // kernel_mem.cpp: limite del gestor de memoria fisica
 static uint64_t g_pilaBase = 0; static bool g_pilaOk = false; static char g_pilaWhy[512] = "";
 // 29DU: las pilas de hilos que ya hay en la region caen al azar y a veces no queda ninguna base libre (fallaba al arrancar). Ahora se
 // admiten "agujeros": trozos de 4 MB de la ventana 1 que pisan algo ya mapeado, siempre que esten dentro de la zona del reservador de
 // memoria virtual del juego (kVirtualBase..kVirtualEnd) y fuera de la TLS y la pila fijas. kernel_mem.cpp los marca ocupados
 // (SwitchPilaHoles) y el juego usa el resto. Se elige la base con menos agujeros.
-static std::vector<uint32_t> g_pilaHoles;
+static std::vector<uint32_t> g_pilaHoles, g_pilaHolesFis;
 // 1.0.9: eran 16 (64 MB). A veces el cargador pone el propio programa (72 MB seguidos) dentro de la region de pila y hacian falta ~20:
 // el juego no arrancaba. El juego usa unos 300 MB de los 1008 de esta zona: 48 (192 MB) sobra.
 static constexpr size_t kMaxHoles = 48;
 const std::vector<uint32_t>& SwitchPilaHoles() { return g_pilaHoles; }
+const std::vector<uint32_t>& SwitchPilaHolesFis() { return g_pilaHolesFis; }   // 30BU
+template <class F> static void PilaTramosFis(F f)   // tramos seguidos de la memoria fisica, sin los agujeros
+{
+    uint64_t seg = kW2Lo;
+    for (uint32_t h : g_pilaHolesFis) { if (h > seg) f(seg, h - seg); seg = h + kPilaGran; }
+    if (seg < kW2Hi) f(seg, kW2Hi - seg);
+}
 void SwitchReservePila()
 {
     if (!g_swPila) return;
@@ -76,21 +85,14 @@ void SwitchReservePila()
         if (mi.type != MemType_Unmapped) used.push_back({std::max<uint64_t>(mi.addr, st), std::min<uint64_t>(mi.addr + mi.size, st + ss)});
         a = mi.addr + mi.size;
     }
-    auto hit = [&](uint64_t a, uint64_t b) { for (auto& u : used) if (u.first < b && u.second > a) return true; return false; };
     auto holeOk = [](uint64_t g) {   // trozo de la ventana 1 (direccion del juego) que puede quedar como agujero
         if (g < kVirtualBase || g + kPilaGran > kVirtualEnd) return false;
         if (g < (uint64_t)kTlsBase + 0x1000000 && g + kPilaGran > kTlsBase) return false;
         if (g < (uint64_t)kStackBase + 0x1000000 && g + kPilaGran > kStackBase) return false;
         return true; };
-    const uint64_t lo = st + (1ull << 20) - kW1Lo, hi = st + ss - kW2Hi;   // bases posibles (1 MB de margen al principio)
-    g_pilaBase = 0; size_t best = ~(size_t)0; std::vector<uint32_t> holes;
-    for (uint64_t b = (lo + 0x1FFFFF) & ~0x1FFFFFull; b <= hi && best; b += 2ull << 20)
-    {
-        if (hit(b + kW2Lo, b + kW2Hi)) continue;
-        holes.clear(); bool ok = true;
-        for (uint64_t g = kW1Lo; g < kW1Hi && ok; g += kPilaGran)
-            if (hit(b + g, b + g + kPilaGran)) { if (holeOk(g) && holes.size() < kMaxHoles) holes.push_back((uint32_t)g); else ok = false; }
-        if (ok && holes.size() < best) { best = holes.size(); g_pilaBase = b; g_pilaHoles = holes; }
+    {   // 30BU
+        PilaSitio p = PilaBusca(st, ss, used, kW1Lo, kW1Hi, kW2Lo, kPilaGran, kMaxHoles, holeOk);
+        g_pilaBase = p.base; g_pilaHoles = p.agujeros; g_pilaHolesFis = p.agujerosFis; if (p.base) { kW2Hi = p.w2Hi; g_physLimitSw = (uint32_t)(kW2Hi - kW2Lo); }
     }
     if (!g_pilaBase)
     {
@@ -102,7 +104,7 @@ void SwitchReservePila()
     uint64_t seg = kW1Lo;   // ventana 1 sin los agujeros
     for (uint32_t h : g_pilaHoles) { if (h > seg) virtmemAddReservation((void*)(g_pilaBase + seg), h - seg); seg = h + kPilaGran; }
     if (seg < kW1Hi) virtmemAddReservation((void*)(g_pilaBase + seg), kW1Hi - seg);
-    virtmemAddReservation((void*)(g_pilaBase + kW2Lo), kW2Hi - kW2Lo);
+    PilaTramosFis([](uint64_t a, uint64_t n) { virtmemAddReservation((void*)(g_pilaBase + a), n); });
     virtmemUnlock();
     g_pilaOk = true;
 }
@@ -126,6 +128,7 @@ uint8_t* GuestReserveSpace(uint64_t size)
         if (!g_pilaOk) { std::fprintf(stderr, "[memoria] FALLO: no se pudo preparar la region de pila: %s\n", g_pilaWhy); return nullptr; }
         std::fprintf(stderr, "[memoria] modo pila: juego en la region de pila (base %lx), trozos de 4 MB de una zona propia de %llu MB\n", g_pilaBase, (unsigned long long)(g_swPoolSize >> 20));
         for (uint32_t h : g_pilaHoles) std::fprintf(stderr, "[memoria] agujero en %08X-%08X (alli hay una pila de otro hilo): el juego no lo usara\n", h, h + (uint32_t)kPilaGran - 1);
+        for (uint32_t h : g_pilaHolesFis) std::fprintf(stderr, "[memoria] agujero en la memoria fisica %08X-%08X: el juego no lo usara\n", h, h + (uint32_t)kPilaGran - 1);
         return (uint8_t*)g_pilaBase;
     }
     if (g_swWindow)
@@ -161,9 +164,10 @@ void GuestMapPhysicalAliases()
     constexpr uint64_t kPhysSize = 0x20000000;
     if (g_swPila)
     {   // la memoria fisica en un solo trozo (508 MB: los 4 MB de arriba no caben en la region de pila)
-        if (!PilaMap(kW2Lo, kW2Hi - kW2Lo)) std::exit(1);
         std::lock_guard<std::mutex> lock(g_commitMutex);
-        for (uint64_t pg = kW2Lo >> 12; pg < kW2Hi >> 12; pg++) g_committed[pg >> 3] |= (1u << (pg & 7));
+        PilaTramosFis([](uint64_t a, uint64_t n) {
+            if (!PilaMap(a, n)) std::exit(1);
+            for (uint64_t pg = a >> 12; pg < (a + n) >> 12; pg++) g_committed[pg >> 3] |= (1u << (pg & 7)); });
         std::fprintf(stderr, "[memoria] memoria fisica de %u MB (un solo alias; 0xC0/0xE0 por software)\n", (unsigned)((kW2Hi - kW2Lo) >> 20));
         return;
     }

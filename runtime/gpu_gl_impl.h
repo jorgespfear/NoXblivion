@@ -489,7 +489,7 @@ GLuint GetTexture(const Tex& t)
 
 void QBegin(); void QEnd(uint32_t key, uint32_t tris);
 // ---- Destinos de resolve que viven en la GPU ----------------------------------------------------
-struct RT { GLuint tex = 0; uint32_t w = 0, h = 0, fmt = 0, info = 0, hash = 0, bytes = 0, lastFrame = 0xFFFFFFFFu, resFrame = 0xFFFFFFFFu; bool used = false, everUsed = false; bool s16 = false, f32 = false, memDirty = false; float k = 1.0f; uint32_t ver = 0, cver = 0xFFFFFFFFu, cw = 0, ch = 0; GLuint crop = 0; uint64_t freeGen = 0; };
+struct RT { GLuint tex = 0; uint32_t w = 0, h = 0, fmt = 0, info = 0, hash = 0, bytes = 0, lastFrame = 0xFFFFFFFFu, resFrame = 0xFFFFFFFFu; bool used = false, everUsed = false; bool s16 = false, f32 = false, memDirty = false; float k = 1.0f; uint32_t ver = 0, cver = 0xFFFFFFFFu, cw = 0, ch = 0; GLuint crop = 0; uint64_t freeGen = 0; uint32_t presN = 0, presF = 0; bool falta = false; };   // 30BT: veces presentada, fotograma de la ultima, sin contenido
 std::map<uint32_t, RT> g_rt;
 bool IsF32(uint32_t fmt) { return fmt == 36; }   // k_32_FLOAT (mapas de sombras)
 // 23AZ: HDR: el destino de dibujo y las copias de 16 bits por canal en coma flotante (la escena del juego es 16_16_16_16_FLOAT;
@@ -546,9 +546,49 @@ static float OutWant()
 GLuint g_rtFbo = 0, g_rtFbo2 = 0;
 void FreeRT(RT& r) { if (r.tex) glDeleteTextures(1, &r.tex); if (r.crop) glDeleteTextures(1, &r.crop); r.tex = 0; r.crop = 0; g_texGen++; }
 
+// 30BT: menos trabajo fijo por fotograma en la GPU, con la misma imagen. OBLIVION_MENOSCOPIAS = suma de: 1 = los rectangulos de color y
+// profundidad fijos del juego son borrados de verdad; 2 = no se borra el color si el dibujo siguiente lo tapa entero; 4 = sin el borrado de
+// profundidad nuestro de cada fotograma si el juego ya borra la suya (en la Xbox no existe); 8 = la imagen final va del destino de dibujo a
+// la pantalla sin pasar por la copia intermedia (nadie mas la lee); 16 = los mapas de sombras se intercambian en vez de copiarse.
+// Por defecto todo (31); 0 = como antes.
+static const int kMenos = [] { const char* e = std::getenv("OBLIVION_MENOSCOPIAS"); return e ? std::atoi(e) : 31; }();
+static int g_scR[4] = {};   // recorte del dibujo actual
+static long g_mnN[8] = {};   // borrados directos, colores ahorrados, colores aplazados que hubo que borrar, fin de fotograma, imagen final, sombras, sombras devueltas, imagen final leida tarde
+static bool g_juegoBorra = false;   // el juego borro su profundidad a pantalla completa en este fotograma
+static struct { bool on = false, shown = false; uint32_t dst = 0; int w = 0, h = 0; } g_pp;   // copia de la imagen final pendiente
+static struct { bool on = false; int x = 0, y = 0, w = 0, h = 0; uint32_t cm = 0; float c[4] = {}; float gx = 0, gy = 0; } g_pc;   // borrado de color pendiente
+static uint32_t g_shSwap = 0, g_shPitch = 0; static bool g_esBorrado = false;   // copia que se llevo la textura del destino de sombras; el dibujo actual es un borrado
+static void PpHaz(bool seVaAPisar = false)
+{   // hace ahora la copia pendiente (alguien la va a leer, o se va a dibujar encima sin haberla mostrado)
+    if (!g_pp.on) return;
+    g_pp.on = false;
+    auto it = g_rt.find(g_pp.dst); if (it == g_rt.end() || !it->second.tex) return;
+    if (seVaAPisar && g_pp.shown) { it->second.falta = true; return; }   // ya esta en la pantalla y nadie mas la lee
+    if (!g_rtFbo) glGenFramebuffers(1, &g_rtFbo);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, g_fbo); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_rtFbo);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, it->second.tex, 0);
+    ScissorOff();
+    glBlitFramebuffer(0, 0, g_pp.w, g_pp.h, 0, 0, g_pp.w, g_pp.h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, g_fbo); it->second.falta = false;
+}
+static void PpLeer(RT& r)
+{   // alguien lee la copia de la imagen final por otro camino: se hace ya y deja de aplazarse
+    if (g_pp.on) { auto it = g_rt.find(g_pp.dst); if (it != g_rt.end() && &it->second == &r) PpHaz(); }
+    if (r.falta) { r.falta = false; if (g_mnN[7]++ < 10) std::fprintf(stderr, "[menos] AVISO: se lee la imagen final de un fotograma que ya no se copio (fotograma %u)\n", g_frameNo); }
+}
+static void PcHaz()
+{   // borra ahora el color pendiente
+    if (!g_pc.on) return;
+    g_pc.on = false; g_mnN[2]++;
+    glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+    if (!g_scissorOn) { glEnable(GL_SCISSOR_TEST); g_scissorOn = true; }
+    glScissor(g_pc.x, g_pc.y, g_pc.w, g_pc.h); GcColorMask(g_pc.cm);
+    glClearColor(g_pc.c[0], g_pc.c[1], g_pc.c[2], g_pc.c[3]); glClear(GL_COLOR_BUFFER_BIT);
+}
 // 30AW: copia de r a su tamano del juego (para leerla desde la CPU). Sin ampliar, la propia textura.
 GLuint NativeTex(RT& r)
 {
+    PpLeer(r);
     if (r.k == 1.0f) return r.tex;
     static std::map<uint64_t, GLuint> tmps; static GLuint fr = 0, fd = 0;
     GLuint& t = tmps[((uint64_t)r.w << 32) | ((uint64_t)r.h << 2) | (r.s16 ? 2u : 0u) | (r.f32 ? 1u : 0u)];
@@ -593,6 +633,9 @@ void FlushAddr(uint32_t addr)
     if (it != g_rt.end()) FlushRT(addr, it->second);
 }
 // Copia el rectangulo (0,0)-(pitch,height) del destino de dibujo a una textura propia de ese resolve (sin pasar por la CPU).
+// 30BT (medida): OBLIVION_RECTLOG=1: cada 600 fotogramas, todas las copias y los dibujos con los vertices en la CPU de ese fotograma
+static const bool kRectLog = std::getenv("OBLIVION_RECTLOG") != nullptr;
+static bool RectLogAhora() { return kRectLog && g_frameNo > 1200 && g_frameNo % 600 == 0; }
 // ---- 29FC: ampliacion de la escena reducida con estilo FSR 1.0 ----------------------------------------------------------------
 // Dos pasadas a tamano completo en vez del blit lineal: 1) Catmull-Rom (bicubica de 9 lecturas con filtro lineal), recortada al
 // rectangulo dibujado; 2) RCAS de FSR 1.0 (nitidez adaptativa al contraste, limitada para no crear halos; generalizada a HDR con
@@ -734,6 +777,8 @@ void ResolveRT(uint32_t dst, uint32_t pitch, uint32_t height, uint32_t fmt, uint
     auto tr0 = std::chrono::steady_clock::now();
     bool s16 = Is16(fmt), f32 = IsF32(fmt);
     const bool cara = !fromShadow && EsCara(dst, pitch, height, fmt);   // 30BH
+    if (!fromShadow) PcHaz();
+    if (g_pp.on) { if (g_pp.dst == dst) g_pp.on = false; else PpHaz(true); }   // 30BT
     if (kCaraProt) CaraProt(dst, false);
     RT& r = g_rt[dst];
     const float k = fromShadow ? 1.0f : g_segK; const uint32_t tw = (uint32_t)DimW((int)pitch, k), th = (uint32_t)DimH((int)height, k);   // 30AW
@@ -750,9 +795,19 @@ void ResolveRT(uint32_t dst, uint32_t pitch, uint32_t height, uint32_t fmt, uint
     glBindFramebuffer(GL_READ_FRAMEBUFFER, fromShadow && g_shFbo ? g_shFbo : g_fbo);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_rtFbo);
     glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r.tex, 0);
+    if (RectLogAhora()) std::fprintf(stderr, "[rectlog] f%u RESOLVE -> %08X %ux%u (%ux%u) fmt %u, superficie %u, sombras %d, dibujos antes %ld\n", g_frameNo, dst, pitch, height, tw, th, fmt, g_segPitch, (int)fromShadow, (long)g_nDrawGL);
     QBegin();
     ScissorOff();
-    if (g_resCur && !fromShadow && FsrUpscale(r.tex, tw, th, DimW((int)pitch, g_segK, g_resS), DimH((int)height, g_segK, g_resS), s16, f32)) {}   // 29FC: estilo FSR
+    const bool aplaza = (kMenos & 8) && !fromShadow && !g_resCur && fmt == 6 && pitch >= 1024 && r.presN >= 3 && g_frameNo - r.presF <= 2 && !r.everUsed && r.ver;
+    const bool cambia = (kMenos & 16) && fromShadow && g_shFbo && g_shColor && f32 && tw == (uint32_t)kShW && th == (uint32_t)kShH;
+    r.falta = false;
+    if (aplaza) { g_pp.on = true; g_pp.shown = false; g_pp.dst = dst; g_pp.w = (int)tw; g_pp.h = (int)th; }   // 30BT: PresentDirect la lleva a la pantalla
+    else if (cambia)
+    {   // 30BT: la textura recien dibujada pasa a ser la copia, y la vieja de la copia el proximo destino (el juego lo borra antes de dibujar)
+        std::swap(r.tex, g_shColor); g_shSwap = dst; g_shPitch = 1040; g_mnN[5]++;
+        glBindFramebuffer(GL_FRAMEBUFFER, g_shFbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_shColor, 0);
+    }
+    else if (g_resCur && !fromShadow && FsrUpscale(r.tex, tw, th, DimW((int)pitch, g_segK, g_resS), DimH((int)height, g_segK, g_resS), s16, f32)) {}   // 29FC: estilo FSR
     else if (g_resCur && !fromShadow) glBlitFramebuffer(0, 0, DimW((int)pitch, g_segK, g_resS), DimH((int)height, g_segK, g_resS), 0, 0, (GLint)tw, (GLint)th, GL_COLOR_BUFFER_BIT, GL_LINEAR);   // 29EL: ampliar
     else glBlitFramebuffer(0, 0, (GLint)tw, (GLint)th, 0, 0, (GLint)tw, (GLint)th, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     QEnd(0xB1170000u, 0);
@@ -816,6 +871,7 @@ GLuint FindRT(const Tex& t)
         r.lastFrame = g_frameNo;
         if (SparseHash(addr, r.bytes) != r.hash) { g_nDropHash++; FreeRT(r); g_rt.erase(it); return 0; }   // la CPU escribio ahi
     }
+    PpLeer(r);   // 30BT
     r.used = true; r.everUsed = true;   // 24CL: la GPU la lee como textura
     {   // 24CM prueba: OBLIVION_NOTINYCROP=1: las texturas diminutas (<= 4 texeles) recortadas de una copia se leen de memoria
         static const bool nc = std::getenv("OBLIVION_NOTINYCROP") != nullptr;
@@ -834,6 +890,7 @@ GLuint FindRT(const Tex& t)
     }
     if (r.cver != r.ver)
     {
+        if (RectLogAhora()) std::fprintf(stderr, "[rectlog] f%u RECORTE %08X %ux%u de %ux%u\n", g_frameNo, addr, t.w, t.h, r.w, r.h);
         if (!g_rtFbo) glGenFramebuffers(1, &g_rtFbo);
         if (!g_rtFbo2) glGenFramebuffers(1, &g_rtFbo2);
         // 24CM: OBLIVION_CROPMODE: 0 = glBlitFramebuffer (antes); 1 = glCopyTexSubImage2D desde la copia (por defecto)
@@ -1026,8 +1083,14 @@ bool PresentDirect(uint32_t addr, uint32_t w, uint32_t h)
     if (p_eglQuerySurface) { p_eglQuerySurface(g_eglDpy, g_eglWin, 0x3057, &ww); p_eglQuerySurface(g_eglDpy, g_eglWin, 0x3056, &wh); }
     if (ww <= 0 || wh <= 0) { ww = 1280; wh = 720; }   // 29DG: el EGL de la Switch no da el tamano de la ventana
     if (!g_rtFbo2) glGenFramebuffers(1, &g_rtFbo2);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, g_rtFbo2);
-    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->tex, 0);
+    if (g_pp.on && g_pp.dst == addr) { PcHaz(); glBindFramebuffer(GL_READ_FRAMEBUFFER, g_fbo); g_pp.shown = true; g_mnN[4]++; }   // 30BT: directa desde el destino de dibujo
+    else
+    {
+        if (r->falta) PpLeer(*r);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, g_rtFbo2);
+        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->tex, 0);
+    }
+    r->presN++; r->presF = g_frameNo;
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     ScissorOff();
     glColorMask(1, 1, 1, 1); g_gc.colorMask = 15;
@@ -1966,6 +2029,7 @@ static void OutTick()
 #ifdef __SWITCH__
     if (::dkc::Enabled() && !::dkc::SetOutput(k > 1.0f ? 1920 : 1280, k > 1.0f ? 1080 : 720)) return;
 #endif
+    PpHaz(true); PcHaz();   // 30BT
     g_outK = g_segK = k; g_resCur = false; g_resNew = true; if (g_resDyn) g_resS = std::max(g_resMin, 0.75f);
     g_texGen++;
     MainTargetAlloc();
@@ -2164,9 +2228,19 @@ void FrameStart()
         if (g_nDrawGL - lastN >= 150 && g_sceneT0.time_since_epoch().count() == 0) g_sceneT0 = std::chrono::steady_clock::now();
         lastN = g_nDrawGL;
     }
+    PcHaz();
+    {   // 30BT (medida)
+        static uint32_t lf = 0; static long a[8] = {};
+        if (g_frameNo - lf >= 600) { lf = g_frameNo; std::fprintf(stderr, "[menos] 600 fotogramas: %ld rectangulos como borrado, %ld borrados de color ahorrados (%ld hechos tarde), %ld sin borrado final, %ld imagenes directas a la pantalla (%ld leidas tarde), %ld sombras sin copia (%ld devueltas)\n",
+            g_mnN[0] - a[0], g_mnN[1] - a[1], g_mnN[2] - a[2], g_mnN[3] - a[3], g_mnN[4] - a[4], g_mnN[7] - a[7], g_mnN[5] - a[5], g_mnN[6] - a[6]); for (int i = 0; i < 8; i++) a[i] = g_mnN[i]; }
+    }
+    const bool yaBorra = (kMenos & 4) && g_juegoBorra; g_juegoBorra = false;
+    if (yaBorra) { g_mnN[3]++; return; }
+    glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
     glDepthMask(GL_TRUE); g_gc.depthMask = 1;
     ScissorOff();
     if (kStencil) { glStencilMaskSeparate(GL_FRONT_AND_BACK, 0xFF); g_gc.stencilKey = ~0ull; }
+    if (kMenos) { glClearDepth(1.0); glClearStencil(0); }   // 30BT: los borrados del juego cambian estos valores
     glClear(GL_DEPTH_BUFFER_BIT | (kStencil ? GL_STENCIL_BUFFER_BIT : 0u));
 }
 
@@ -2191,6 +2265,18 @@ static void BindTarget(const uint32_t* regs)
         if (st != GL_FRAMEBUFFER_COMPLETE) g_shFbo = 0;
     }
     if (sh && !g_shFbo) sh = false;
+    if (sh && g_shSwap && (g_esBorrado || (regs[0x2000] & 0x3FFF) == g_shPitch))   // (otra superficie, p. ej. las pasadas de 128x128, no continua ese dibujo)
+    {   // 30BT
+        auto it = g_rt.find(g_shSwap); g_shSwap = 0;
+        if (!g_esBorrado && it != g_rt.end() && it->second.tex)
+        {
+            if (g_mnN[6]++ < 5) std::fprintf(stderr, "[menos] sombras: se sigue dibujando sin borrar (fotograma %u)\n", g_frameNo);
+            if (!g_rtFbo2) glGenFramebuffers(1, &g_rtFbo2);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, g_rtFbo2); glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, it->second.tex, 0);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_shFbo); ScissorOff(); glBlitFramebuffer(0, 0, kShW, kShH, 0, 0, kShW, kShH, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        }
+    }
+    if (!sh) { PpHaz(true); PcHaz(); }   // 30BT: se va a dibujar encima
     glBindFramebuffer(GL_FRAMEBUFFER, sh ? g_shFbo : g_fbo);
     if (!sh && g_resNew)
     {   // 29EL: primer dibujo del tramo. 29EM: ademas de la prueba de profundidad, perspectiva real (PA_CL_VTE_CNTL: W en formato normal
@@ -2530,6 +2616,7 @@ static bool PrepState(const uint32_t* regs, const std::vector<uint32_t>& ps, VsO
         {
             if (!g_scissorOn) { glEnable(GL_SCISSOR_TEST); g_scissorOn = true; }
             if (const float rs = g_resCur ? g_resS : 1.0f; !g_tgtShadow && (g_resCur || g_segK != 1.0f)) { x0 = (int)std::floor(x0 * KX(g_segK) * rs); y0 = (int)std::floor(y0 * KY(g_segK) * rs); x1 = DimW(x1, g_segK, rs); y1 = DimH(y1, g_segK, rs); }   // 29EL, 30AW
+            g_scR[0] = x0; g_scR[1] = y0; g_scR[2] = x1 - x0; g_scR[3] = y1 - y0;
             glScissor(x0, y0, x1 - x0, y1 - y0);   // el destino guarda la fila 0 de la pantalla en y=0 de GL
             static int n = 0; if (n++ < 10) std::fprintf(stderr, "[gl] recorte (%d,%d)-(%d,%d) tl=%08X br=%08X off=%08X screen=%08X/%08X\n", x0, y0, x1, y1, tl, br, wo, stl, sbr);
         }
@@ -2601,6 +2688,59 @@ static void SetAttribs(int stride4, int nAttr)
     }
 }
 
+// 30BT: ¿es un rectangulo entero de un solo color y una sola profundidad que se escriben siempre? (asi borra la pantalla el juego: shader
+// 8A78BDFF = color del vertice tal cual). Devuelve sus esquinas en coordenadas del juego.
+static bool EsBorrado(const uint32_t* regs, const std::vector<uint32_t>& ps, const std::vector<const Vtx*>& v, float* q)
+{
+    if (!(kMenos & 1) || v.size() != 6 || HashV(ps) != 0x8A78BDFFu || g_noZ) return false;
+    const uint32_t dc = regs[0x2200], bc = regs[0x2201], mode = regs[0x2208] & 7, cm = mode == 5 ? 0u : (regs[0x2104] & 15);
+    if ((dc & 2) && ((dc >> 4) & 7) != 7) return false;                               // prueba de profundidad: solo SIEMPRE
+    if (dc & 1) { const uint32_t zp = (dc >> 14) & 7; if (!kStencil || (dc & 0x80) || ((dc >> 8) & 7) != 7 || zp > 2) return false; }   // stencil: siempre; igual, cero o valor
+    if (cm && bc && bc != 0x00010001u) return false;                                  // mezcla
+    if (regs[0x2202] & 0x18u) return false;                                           // prueba de alfa / cobertura
+    const Vtx& a = *v[0]; float x0 = a.x, x1 = a.x, y0 = a.y, y1 = a.y;
+    for (const Vtx* p : v)
+    {
+        if (p->z != a.z || p->i[0].v[0] != a.i[0].v[0] || p->i[0].v[1] != a.i[0].v[1] || p->i[0].v[2] != a.i[0].v[2] || p->i[0].v[3] != a.i[0].v[3] || !std::isfinite(p->x + p->y + p->z)) return false;
+        x0 = std::min(x0, p->x); x1 = std::max(x1, p->x); y0 = std::min(y0, p->y); y1 = std::max(y1, p->y);
+    }
+    if (!(x1 > x0 && y1 > y0) || a.z < 0.0f || a.z > 1.0f) return false;
+    int vis[2] = {0, 0};
+    for (int i = 0; i < 6; i++)
+    {
+        const bool dx = v[i]->x == x1, dy = v[i]->y == y1; if ((!dx && v[i]->x != x0) || (!dy && v[i]->y != y0)) return false;
+        vis[i / 3] |= 1 << ((dx ? 1 : 0) | (dy ? 2 : 0));
+    }
+    auto falta = [](int m) { return m == 14 ? 0 : m == 13 ? 1 : m == 11 ? 2 : m == 7 ? 3 : -1; };   // la esquina que no toca cada triangulo
+    if (falta(vis[0]) < 0 || falta(vis[1]) < 0 || (falta(vis[0]) ^ falta(vis[1])) != 3) return false;
+    q[0] = x0; q[1] = y0; q[2] = x1; q[3] = y1; return true;
+}
+// Con el estado del dibujo ya puesto (PrepState: destino, recorte, mascaras), borra en vez de dibujar.
+static void Borra(const uint32_t* regs, const Vtx& a, const float* q)
+{
+    const uint32_t dc = regs[0x2200], mode = regs[0x2208] & 7, cm = mode == 5 ? 0u : (regs[0x2104] & 15), rm = regs[0x210D];
+    const float rs = g_resCur ? g_resS : 1.0f;
+    const float sx = g_tgtShadow ? 1.0f : (float)DimW(FBW, g_segK, rs) / FBW, sy = g_tgtShadow ? 1.0f : (float)DimH(FBH, g_segK, rs) / FBH;
+    // pixeles cuyo centro cae dentro, como el rectangulo dibujado
+    int x0 = std::max(0, (int)std::ceil(q[0] * sx - 0.5f)), y0 = std::max(0, (int)std::ceil(q[1] * sy - 0.5f)), x1 = (int)std::ceil(q[2] * sx - 0.5f), y1 = (int)std::ceil(q[3] * sy - 0.5f);
+    x1 = std::min(x1, g_tgtShadow ? kShW : DimW(FBW, g_segK, rs)); y1 = std::min(y1, g_tgtShadow ? kShH : DimH(FBH, g_segK, rs));
+    if (g_scissorOn) { x0 = std::max(x0, g_scR[0]); y0 = std::max(y0, g_scR[1]); x1 = std::min(x1, g_scR[0] + g_scR[2]); y1 = std::min(y1, g_scR[1] + g_scR[3]); }
+    g_mnN[0]++;
+    if (x1 <= x0 || y1 <= y0) return;
+    const bool zw = (dc & 6) == 6; const uint32_t zp = (dc >> 14) & 7; const bool sw = (dc & 1) && zp != 0;
+    if (zw && !g_tgtShadow && q[2] >= 1023.0f && q[3] >= 599.0f && q[0] <= 0.0f && q[1] <= 0.0f) g_juegoBorra = true;
+    if (cm && !zw && !sw && !g_tgtShadow && (kMenos & 2))
+    {   // solo color: se deja pendiente por si lo siguiente lo tapa entero
+        g_pc.on = true; g_pc.x = x0; g_pc.y = y0; g_pc.w = x1 - x0; g_pc.h = y1 - y0; g_pc.cm = cm; g_pc.gx = q[2]; g_pc.gy = q[3]; for (int j = 0; j < 4; j++) g_pc.c[j] = a.i[0].v[j] + 0.0f; return;
+    }
+    if (!g_scissorOn) { glEnable(GL_SCISSOR_TEST); g_scissorOn = true; }
+    glScissor(x0, y0, x1 - x0, y1 - y0);
+    GLbitfield m = 0;
+    if (cm) { m |= GL_COLOR_BUFFER_BIT; glClearColor(a.i[0].v[0] + 0.0f, a.i[0].v[1] + 0.0f, a.i[0].v[2] + 0.0f, a.i[0].v[3] + 0.0f); }   // (+0: el alfa del juego es -0)
+    if (zw) { m |= GL_DEPTH_BUFFER_BIT; glClearDepth(a.z); }
+    if (sw) { m |= GL_STENCIL_BUFFER_BIT; glClearStencil(zp == 2 ? (GLint)(rm & 255) : 0); }
+    if (m) glClear(m);
+}
 bool Draw(const uint32_t* regs, const std::vector<uint32_t>& ps, const std::vector<const Vtx*>& v3, int ni)
 {
     const float tgtH = IsShadowTarget(regs) ? (float)kShH : (float)FBH;
@@ -2629,11 +2769,48 @@ bool Draw(const uint32_t* regs, const std::vector<uint32_t>& ps, const std::vect
     }
     g_msGeom += lap(); g_nTris += nv / 3;
     if (!nv) return true;
-    if (!PrepState(regs, ps)) return false;
+    float rq[4]; const bool esB = EsBorrado(regs, ps, v3, rq);   // 30BT
+    g_esBorrado = esB && (regs[0x2104] & 1) && (regs[0x2208] & 7) != 5 && rq[0] <= 0.0f && rq[1] <= 0.0f && rq[2] >= (float)kShW && rq[3] >= (float)kShH;   // (mapa de sombras entero)
+    const bool prep = PrepState(regs, ps); g_esBorrado = false;
+    if (!prep) return false;
+#ifndef __SWITCH__
+    static const bool kPru = std::getenv("OBLIVION_MENOSPRUEBA") != nullptr; static long nPru = 0;
+    if (esB && kPru && nPru++ % 7 < 4)
+    {   // 30BT (prueba, PC): cada borrado se hace de las dos maneras (en los dos ordenes) y se compara el destino entero, pixel a pixel
+        const int W = g_tgtShadow ? kShW : DimW(FBW, g_outK), H = g_tgtShadow ? kShH : DimH(FBH, g_outK); const bool sc = g_scissorOn;
+        static std::vector<float> c[2], z[2]; static std::vector<uint8_t> st[2];
+        auto lee = [&](int i) { c[i].resize((size_t)W * H * 4); z[i].resize((size_t)W * H); st[i].assign((size_t)W * H, 0); glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glReadPixels(0, 0, W, H, GL_RGBA, GL_FLOAT, c[i].data()); glReadPixels(0, 0, W, H, GL_DEPTH_COMPONENT, GL_FLOAT, z[i].data()); if (!g_tgtShadow) glReadPixels(0, 0, W, H, 0x1901 /*GL_STENCIL_INDEX*/, GL_UNSIGNED_BYTE, st[i].data()); };
+        auto dib = [&] { if (sc) { glEnable(GL_SCISSOR_TEST); g_scissorOn = true; glScissor(g_scR[0], g_scR[1], g_scR[2], g_scR[3]); } else ScissorOff();
+            SetAttribs(stride, kMaxAttr); GcClip(false); glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * stride * 4), g_vb.data(), GL_STREAM_DRAW); GcCull(0); glDrawArrays(GL_TRIANGLES, 0, (GLsizei)nv); };
+        auto bor = [&] { if (sc) { glEnable(GL_SCISSOR_TEST); g_scissorOn = true; } else ScissorOff(); Borra(regs, *v3[0], rq); PcHaz(); };
+        const bool primero = (nPru / 7) & 1;
+        if (primero) { dib(); lee(0); bor(); lee(1); } else { bor(); lee(1); dib(); lee(0); }
+        long dc = 0, dz = 0, ds = 0; float mx = 0; for (size_t i = 0; i < c[0].size(); i++) if (c[0][i] != c[1][i]) { dc++; mx = std::max(mx, std::fabs(c[0][i] - c[1][i])); }
+        for (size_t i = 0; i < z[0].size(); i++) { dz += z[0][i] != z[1][i]; ds += st[0][i] != st[1][i]; }
+        static long tot = 0, mal = 0; tot++; mal += (dc || dz || ds);
+        if (tot < 20 || dc || dz || ds || tot % 100 == 0) std::fprintf(stderr, "[menosprueba] %ld comparados, %ld distintos | %dx%d rect (%.2f,%.2f)-(%.2f,%.2f) control %08X modo %u mascara %X, %s: color %ld (max %g) profundidad %ld plantilla %ld\n",
+            tot, mal, W, H, rq[0], rq[1], rq[2], rq[3], regs[0x2200], regs[0x2208] & 7, regs[0x2104] & 15, primero ? "dibujo y borrado" : "borrado y dibujo", dc, mx, dz, ds);
+        GLenum e = glGetError(); static int ne = 0; if (e && ne++ < 5) std::fprintf(stderr, "[menosprueba] error GL %04X\n", e);
+        g_dirty = true; g_nDrawGL++; return true;
+    }
+#endif
+    if (esB)
+    {
+        QBegin(); Borra(regs, *v3[0], rq); if (g_gpuTime) QEnd(0xB0440000u, 2);
+        g_dirty = true; g_nDrawGL++; g_msSubmit += lap(); g_msGL = g_msGeom + g_msState + g_msSubmit;
+        return true;
+    }
     SetAttribs(stride, kMaxAttr); GcClip(false);
     QBegin();
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * stride * 4), g_vb.data(), GL_STREAM_DRAW);
     DMTAG(0, HashV(ps));
+    if (RectLogAhora())
+    {
+        std::fprintf(stderr, "[rectlog] f%u CPU ps %08X superf %08X color %08X prof %08X control prof %08X mezcla %08X mascara %08X modo %08X vte %X recorte %08X %08X vertices %zu |", g_frameNo, HashV(ps), regs[0x2000], regs[0x2001], regs[0x2002], regs[0x2200], regs[0x2201], regs[0x2104], regs[0x2208], regs[0x2206], regs[0x2081], regs[0x2082], nv);
+        for (size_t u = 0; u < v3.size() && u < 6; u++) std::fprintf(stderr, " (%.9g,%.9g z%.9g c %.9g %.9g %.9g %.9g)", v3[u]->x, v3[u]->y, v3[u]->z, v3[u]->i[0].v[0], v3[u]->i[0].v[1], v3[u]->i[0].v[2], v3[u]->i[0].v[3]);
+        std::fprintf(stderr, "\n");
+    }
     GcCull(0); glDrawArrays(GL_TRIANGLES, 0, (GLsizei)nv);
     if (g_gpuTime) QEnd(PsKey(ps), (uint32_t)(nv / 3));
     g_dirty = true; g_nDrawGL++;
@@ -2672,6 +2849,11 @@ bool DrawIdx(const uint32_t* regs, const std::vector<uint32_t>& ps, const Vtx* u
         if (!bad[el[t]] && !bad[el[t + 1]] && !bad[el[t + 2]]) { g_ib.push_back(el[t]); g_ib.push_back(el[t + 1]); g_ib.push_back(el[t + 2]); }
     g_msGeom += lap(); g_nTris += g_ib.size() / 3;
     if (g_ib.empty()) return true;
+    if (g_pc.on && HashV(ps) == 0x81DB2866u && nu >= 4 && !(regs[0x2200] & 3) && (regs[0x2201] == 0x00010001u || !regs[0x2201]) && (regs[0x2208] & 7) != 5 && (g_pc.cm & ~regs[0x2104] & 15) == 0 && !(regs[0x2202] & 0x18u))
+    {   // 30BT: la imagen final (HDR) tapa entera la pantalla recien borrada: ese borrado sobra
+        float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f; for (size_t u = 0; u < nu; u++) { x0 = std::min(x0, uv[u].x); x1 = std::max(x1, uv[u].x); y0 = std::min(y0, uv[u].y); y1 = std::max(y1, uv[u].y); }
+        if (x0 <= 0.0f && y0 <= 0.0f && x1 >= g_pc.gx && y1 >= g_pc.gy && g_ib.size() == 6 && (regs[0x2082] & 0x7FFF) >= 1024 && ((regs[0x2082] >> 16) & 0x7FFF) >= 600 && !(regs[0x2081] & 0x7FFF7FFFu)) { g_pc.on = false; g_mnN[1]++; }
+    }
     if (!PrepState(regs, ps)) { g_failWhy = "DrawIdx#2"; return false; }
     t0 = std::chrono::steady_clock::now();
     SetAttribs(stride, ni); GcClip(false);
@@ -2704,6 +2886,7 @@ bool DrawIdx(const uint32_t* regs, const std::vector<uint32_t>& ps, const Vtx* u
 // 22AM diagnostico: guarda el destino de dibujo principal (lo que hay ahora mismo en g_colorTex) en un .ppm
 void DumpColor(const char* fn)
 {
+    PcHaz();
     std::vector<uint16_t> px((size_t)FBW * FBH * 4);
     glBindTexture(GL_TEXTURE_2D, g_colorTex);
     glPixelStorei(GL_PACK_ALIGNMENT, 2);
@@ -3508,6 +3691,7 @@ void Readback(uint32_t w, uint32_t h)
     w = std::min<uint32_t>(w, FBW); h = std::min<uint32_t>(h, FBH);
     static std::vector<float> tmp;
     tmp.resize((size_t)w * h * 4);
+    PcHaz();   // 30BT
     glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_FLOAT, tmp.data());
