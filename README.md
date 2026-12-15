@@ -25,7 +25,7 @@ Author: **Jorgespfear**.
 - **Audio:** XMA through FFmpeg, output through SDL2.
 - **Toolchain:** devkitPro (devkitA64, libnx, deko3d).
 
-Used as **behaviour reference** (documentation and ideas): [Xenia](https://github.com/xenia-project/xenia), [NXOblivion](https://github.com/nxoblivion/NXOblivion), ReXGlue/reNut and [viblivion](https://github.com/new-coke/viblivion). Thanks to their authors. The settings window font is Ubuntu (UFL 1.0).
+Used as **behaviour reference** (documentation and ideas): [Xenia](https://github.com/xenia-project/xenia), [NXOblivion](https://github.com/nxoblivion/NXOblivion), ReXGlue/reNut, [renut_nx_ultimate_base](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_base) by ChanseyIsTheBest and [viblivion](https://github.com/new-coke/viblivion). Thanks to their authors. The settings window font is Ubuntu (UFL 1.0).
 
 ## What sets it apart from other ports
 
@@ -194,7 +194,7 @@ Autor: **Jorgespfear**.
 | Sonido | XMA decodificado con FFmpeg (`switch-ffmpeg` de devkitPro) y salida por SDL2 |
 | Consola | devkitPro: devkitA64, libnx y deko3d |
 
-Se han usado como **referencia de funcionamiento** (documentación e ideas) [Xenia](https://github.com/xenia-project/xenia), [NXOblivion](https://github.com/nxoblivion/NXOblivion), ReXGlue/reNut y [viblivion](https://github.com/new-coke/viblivion). Gracias a sus autores. La fuente de la ventana de configuración es Ubuntu (licencia UFL 1.0).
+Se han usado como **referencia de funcionamiento** (documentación e ideas) [Xenia](https://github.com/xenia-project/xenia), [NXOblivion](https://github.com/nxoblivion/NXOblivion), ReXGlue/reNut, [renut_nx_ultimate_base](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_base) de ChanseyIsTheBest y [viblivion](https://github.com/new-coke/viblivion). Gracias a sus autores. La fuente de la ventana de configuración es Ubuntu (licencia UFL 1.0).
 
 ## Qué lo distingue de otros ports
 
