@@ -12,6 +12,8 @@
 // con/sin "tiling"), mezcla (blend) y máscara de color. NO soportado todavía: profundidad/stencil,
 // bucles de shader, cubos/3D, mipmaps, MSAA, recorte (clip), culling.
 #include "guest.h"
+#include "relojr.h"
+extern const bool g_rapido; extern uint64_t g_cteEscritas[2];   // 30CB (kernel_gpu.cpp)
 #include "texto_rapido.h"
 #include "dxt_orden.h"
 #include "glfn.h"
@@ -48,7 +50,8 @@ double DkBlockMs(int k);     // dk_core.cpp (29ID)
 #endif
 bool GpuShaderHashOf(const std::vector<uint32_t>* v, uint32_t* h);   // 29IR (kernel_gpu.cpp)
 #ifdef __SWITCH__
-void (*g_lowMemEvict)(size_t, uint32_t) = nullptr; namespace dkgl { struct VAttrib { uint32_t k, stride, off, fmt; bool sgn, integer; int64_t base; }; void SetVAttribs(const VAttrib*, int, unsigned, uint32_t, uint32_t); bool Init(); void* GetProc(const char*); unsigned SwapBuffers(void*, void*); bool Precompile(unsigned, const std::string&); int PrecompileQueued(); void PrecompileReport(int, int); }   // dkgl.cpp (29DS; 29HZ precompilar)
+bool SwitchEsConsola();   // switch_platform.cpp
+void (*g_lowMemEvict)(size_t, uint32_t) = nullptr; namespace dkgl { struct VAttrib { uint32_t k, stride, off, fmt; bool sgn, integer; int64_t base; }; void SetVAttribs(const VAttrib*, int, unsigned, uint32_t, uint32_t); bool Init(); void* GetProc(const char*); extern bool g_planosCull; unsigned SwapBuffers(void*, void*); bool Precompile(unsigned, const std::string&); int PrecompileQueued(); void PrecompileReport(int, int); }   // dkgl.cpp (29DS; 29HZ precompilar)
 #ifdef __SWITCH__
 bool SwHeapLow();   // switch_platform.cpp (29GG)
 void WTrapReport(uint32_t);
@@ -64,6 +67,7 @@ extern std::mutex g_xTurno;   // 30BK (PC): display.cpp
 static inline int DkTestModeSw() { return 0; }
 #endif
 
+extern std::atomic<int> g_fotoN;   // display.cpp
 namespace
 {
 constexpr int FBW = 1280, FBH = 720;
@@ -138,12 +142,12 @@ std::atomic<uint32_t> g_dec640{0}; /* 29GM: avisos de fin de fotograma (sub_8278
     if (q & 1)
     {   static const bool todo = std::getenv("OBLIVION_COPIAESPERA") != nullptr;
         if (todo || GpuDrawToca(a, n))
-        {   g_shEsp++; const auto t0 = std::chrono::steady_clock::now();
+        {   g_shEsp++; const auto t0 = RClk::now();
             for (int k = 0; k < 200000 && g_drawSeq.load() == q; k++) std::this_thread::yield();
             if (g_drawSeq.load() == q)
             {   // 29IH (medida): la espera al dibujo en curso se agoto: el juego escribira mientras ese dibujo puede estar leyendo
                 static std::atomic<int> nl{0};
-                if (nl++ < 40) std::fprintf(stderr, "[copias] ESPERA AGOTADA al dibujo en curso (%.1f ms) zona %08X+%u\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), a, n);
+                if (nl++ < 40) std::fprintf(stderr, "[copias] ESPERA AGOTADA al dibujo en curso (%.1f ms) zona %08X+%u\n", std::chrono::duration<double, std::milli>(RClk::now() - t0).count(), a, n);
             }
         }
         else g_shLibre++;
@@ -195,7 +199,7 @@ static void GpuShadowRetire()
 extern std::atomic<bool> g_abSinHilo;
 namespace dkc { extern bool g_dmOn; extern int g_dmEscala; extern uint32_t g_dmVs, g_dmPs; }   // 30AM (solo Switch)
 extern std::atomic<int> g_abEscala;   // 29HT: resolucion fija de la prueba A/B (debug_hooks.cpp)
-extern std::atomic<int> g_abCaras;
+extern std::atomic<int> g_abCaras, g_abHierba, g_abVar, g_abOrden, g_abFsr, g_abR11;
 #ifdef __SWITCH__
 void SwitchPinThread(int, const char*); void SwitchPinOnly(int);   // switch_platform.cpp
 #endif
@@ -270,7 +274,7 @@ void GpuCopyDrain()
     const uint32_t h = g_cpHead.load(std::memory_order_acquire);
     if (g_cpTail.load(std::memory_order_acquire) == h) return;
     g_cpDrainWait++;
-    struct T_ { std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now(); ~T_() { g_cpDrainMs.store(g_cpDrainMs.load(std::memory_order_relaxed) + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(), std::memory_order_relaxed); } } t_;
+    struct T_ { RClk::time_point t = RClk::now(); ~T_() { g_cpDrainMs.store(g_cpDrainMs.load(std::memory_order_relaxed) + std::chrono::duration<double, std::milli>(RClk::now() - t).count(), std::memory_order_relaxed); } } t_;
     for (int k = 0; (int32_t)(g_cpTail.load(std::memory_order_acquire) - h) < 0; k++)
     {
         if (k > 64 && g_cpSleep.load()) { std::lock_guard<std::mutex> lk(g_cpMu); g_cpCv.notify_one(); }
@@ -367,11 +371,11 @@ struct Tex
 
 bool g_diag = false, g_diagBox = false;
 double g_frameMs = 0, g_budgetMs = 400;                // tiempo gastado en el fotograma / presupuesto
-std::chrono::steady_clock::time_point g_drawStart;
+RClk::time_point g_drawStart;
 uint32_t g_skipped = 0;
 bool OverBudget()
 {
-    double now = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_drawStart).count();
+    double now = std::chrono::duration<double, std::milli>(RClk::now() - g_drawStart).count();
     return g_frameMs + now > g_budgetMs;
 }
 bool LoadTex(const uint32_t* regs, uint32_t idx, Tex& t)
@@ -1499,9 +1503,7 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
     };
     // recorte contra el plano w = eps solo cuando las coordenadas son de recorte reales (sin dividir)
     const bool canClip = (vte & 0x400) && !(vte & 0x100) && !(vte & 0x200);
-    Exec E;
-    std::memset((void*)&E, 0, sizeof E);
-    g_quadFix = false;
+    g_quadFix = false;   // (30CB: aqui habia un Exec de 3 KB puesto a cero en cada dibujo que nadie usaba)
     if (prim == 4 && nidx == 6 && (vs.size() == 27 || vs.size() == 24))
     {
         uint32_t ad = Phys(regs[0x4800 + 2 * 95] & ~3u); int nz = 0;
@@ -1539,7 +1541,7 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
     static const uint32_t gpuMin = [] { const char* e = std::getenv("OBLIVION_GPUVS_MIN"); return e ? (uint32_t)std::atoi(e) : 3u; }();   // 23AT: tambien los rectangulos pequenos (antes 7)
     if (useGL && gpuVS && !(DkTestModeSw() & 2) && !g_capNow && !g_quadFix && g_vdiag <= 0 && nidx >= gpuMin && (prim == 4 || prim == 5 || prim == 6 || prim == 13))
     {
-        auto tg0 = std::chrono::steady_clock::now();
+        auto tg0 = RClk::now();
         uint32_t mn = 0xFFFFFFFFu, mx = 0;
         static std::vector<uint32_t> el;
         // 29FL: cache de indices entre fotogramas (gpu_gl_impl.h, IdxCacheE): si los bytes de los indices son los mismos que la ultima
@@ -1643,7 +1645,7 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
             if (hp == 1) halfOff = (regs[0x2302] & 1) == 0 ? 0.5f : 0.0f;
             else if (hp == 0) halfOff = 0.0f; else if (hp == 2 && (nidx == 6 || nidx == 3)) halfOff = 0.5f;
         }
-        glr::g_msVert += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tg0).count();
+        glr::g_msVert += std::chrono::duration<double, std::milli>(RClk::now() - tg0).count();
         glr::g_failWhy = nullptr;
         if (mx - mn < (1u << 22)) { glr::g_idxSrc = isrc; if (glr::DrawVS(regs, vs, ps, el, mn, mx, canClip, halfOff)) return; }
         glr::g_idxSrc = nullptr;
@@ -1659,7 +1661,7 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
     auto posOf = [&](uint32_t v) -> uint32_t { return remap.empty() ? (uint32_t)(std::lower_bound(uniq.begin(), uniq.end(), v) - uniq.begin()) : remap[v]; };
     {
         // vertices unicos (las mallas indexadas repiten indices) calculados en varios hilos
-        auto tv0 = std::chrono::steady_clock::now();
+        auto tv0 = RClk::now();
         uint32_t mx = 0; for (uint32_t v : idx) mx = std::max(mx, v);
         if (mx < (1u << 22))
         {   // sin ordenar: tabla de indice -> posicion unica
@@ -1695,7 +1697,7 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
             shade(0, uniq.size() / nt);
             for (auto& t : th) t.join();
         }
-        glr::g_msVert += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tv0).count();
+        glr::g_msVert += std::chrono::duration<double, std::milli>(RClk::now() - tv0).count();
     }
     // camino rapido de la GPU: sin copiar los vertices por indice, siempre que no haga falta recortar contra la camara
     bool fast = useGL && !g_capNow && (prim == 4 || prim == 5 || prim == 6 || prim == 13);
@@ -1726,6 +1728,14 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
         }
         if (half) { if (fast) for (Vtx& v : uv) { v.x += 0.5f; v.y += 0.5f; } else for (uint32_t i = 0; i < nidx; i++) { verts[i].x += 0.5f; verts[i].y += 0.5f; } }
     }
+    {   // (diagnostico) OBLIVION_RECTLOG=1: limites de cada rectangulo de pantalla, una vez por shader de pixeles
+        static const bool lg = std::getenv("OBLIVION_RECTLOG") != nullptr; static std::set<uint64_t> vis;
+        if (lg && (nidx == 6 || nidx == 3) && vis.size() < 200)
+        {
+            float a = 1e9f, b = 1e9f, c = -1e9f, d = -1e9f; for (uint32_t i = 0; i < nidx; i++) { const Vtx& hv = fast ? uv[emap[i]] : verts[i]; a = std::min(a, hv.x); b = std::min(b, hv.y); c = std::max(c, hv.x); d = std::max(d, hv.y); }
+            if (vis.insert(((uint64_t)glr::HashV(ps) << 32) ^ (uint64_t)(int64_t)(c * 7 + d)).second) std::fprintf(stderr, "[rect] ps %08X n %u: x %.4f..%.4f y %.4f..%.4f formato %u cpuHalf %.3f vtx %X recorte %08X %08X\n", glr::HashV(ps), nidx, a, c, b, d, (regs[0x2001] >> 16) & 0xF, cpuHalf, regs[0x2302], regs[0x2081], regs[0x2082]);
+        }
+    }
     if (g_capNow)
     {
         g_bb[0] = g_bb[1] = 1e9f; g_bb[2] = g_bb[3] = -1e9f;
@@ -1735,7 +1745,7 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
                              verts[i].i[0].v[0], verts[i].i[0].v[1], verts[i].i[0].v[2], verts[i].i[0].v[3], verts[i].i[1].v[0], verts[i].i[1].v[1]);
         for (uint32_t i = 0; i < nidx; i++) { g_bb[0] = std::min(g_bb[0], verts[i].x); g_bb[1] = std::min(g_bb[1], verts[i].y); g_bb[2] = std::max(g_bb[2], verts[i].x); g_bb[3] = std::max(g_bb[3], verts[i].y); }
     }
-    g_vertMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_drawStart).count();
+    g_vertMs = std::chrono::duration<double, std::milli>(RClk::now() - g_drawStart).count();
     if (fast)
     {
         std::vector<uint32_t> el; el.reserve(nidx * 2);
@@ -1925,7 +1935,7 @@ void SoftResolve(const uint32_t* regs)
         glr::DropRT(dst);
     }
     glr::Readback(pitch, height);
-    struct RG { std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now(); ~RG() { glr::g_msResolve += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); } } rg;
+    struct RG { RClk::time_point t = RClk::now(); ~RG() { glr::g_msResolve += std::chrono::duration<double, std::milli>(RClk::now() - t).count(); } } rg;
     struct InvGuard { uint32_t a, b; ~InvGuard() { if (glr::g_ok) glr::Invalidate(a, b); } } invGuard{dst, ((pitch + 31) & ~31u) * ((height + 31) & ~31u) * 8};
     if (g_softFrame == g_capFrameSoft)
     {
@@ -1963,12 +1973,12 @@ void DisplaySubmit(const uint32_t* argb, uint32_t w, uint32_t h);
 bool GlShowPixels(const uint32_t* argb, uint32_t w, uint32_t h) { return glr::ShowPixels(argb, w, h); }
 bool GlPresentThreaded(uint32_t guestAddr, uint32_t w, uint32_t h) { glr::g_submitFn = DisplaySubmit; return glr::g_ok && glr::PresentThreaded(Phys(guestAddr), w, h); }
 void GlDumpColor(const char* fn) { if (glr::g_ok) glr::DumpColor(fn); }
-double GlSceneSeconds() { return glr::g_sceneT0.time_since_epoch().count() == 0 ? -1.0 : std::chrono::duration<double>(std::chrono::steady_clock::now() - glr::g_sceneT0).count(); }
+double GlSceneSeconds() { return glr::g_sceneT0.time_since_epoch().count() == 0 ? -1.0 : std::chrono::duration<double>(RClk::now() - glr::g_sceneT0).count(); }
 
 void SoftDraw(const uint32_t* regs, const std::vector<uint32_t>& vs, const std::vector<uint32_t>& ps, uint32_t prim,
               uint32_t nidx, bool autoIdx, uint32_t idxPhys, bool idx32, uint32_t idxEndian)
 {
-    auto t0 = std::chrono::steady_clock::now();
+    auto t0 = RClk::now();
     g_drawStart = t0;
     g_gen++;
     g_capNow = g_softFrame == g_capFrameSoft;
@@ -2025,8 +2035,8 @@ void SoftDraw(const uint32_t* regs, const std::vector<uint32_t>& vs, const std::
         static const char* skf = std::getenv("OBLIVION_SKIPFILE");
         if (skf)
         {
-            static std::vector<uint32_t> skl, skb; static auto last = std::chrono::steady_clock::time_point();
-            auto now = std::chrono::steady_clock::now();
+            static std::vector<uint32_t> skl, skb; static auto last = RClk::time_point();
+            auto now = RClk::now();
             if (now - last > std::chrono::seconds(2))
             {
                 last = now; skl.clear(); skb.clear();
@@ -2048,7 +2058,7 @@ void SoftDraw(const uint32_t* regs, const std::vector<uint32_t>& vs, const std::
     glr::g_hashVb = g_capNow; glr::g_lastVbHash = 0;
     SoftDrawImpl(regs, vs, ps, prim, nidx, autoIdx, idxPhys, idx32, idxEndian);
     g_diag = false;
-    double dms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    double dms = std::chrono::duration<double, std::milli>(RClk::now() - t0).count();
     if (g_capNow)
     {
         static int lines = 0;

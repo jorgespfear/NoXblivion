@@ -7,6 +7,16 @@
 //   - disparar la interrupción gráfica (INTERRUPT y el vsync de 60 Hz).
 // Convertir los paquetes de dibujo a la GPU de la Switch queda para la fase gráfica.
 #include "kobj.h"
+#include "relojr.h"
+#ifdef __aarch64__
+#include <arm_neon.h>
+#endif
+#include <unordered_map>
+// 30CB: ordenes de la GPU sin trabajo de sobra (OBLIVION_ORDENRAPIDA=0: como antes, para comparar). g_cteEscritas: trozos de 16 registros de
+// las constantes de vertices [0] y de pixeles [1] escritos por el juego desde el ultimo dibujo que los miro (todo en el hilo de la GPU)
+extern const bool g_rapido; extern uint64_t g_cteEscritas[2];
+const bool g_rapido = [] { const char* e = std::getenv("OBLIVION_ORDENRAPIDA"); return !(e && std::atoi(e) == 0); }();
+uint64_t g_cteEscritas[2] = {~0ull, ~0ull};
 
 #include <atomic>
 #include <mutex>
@@ -161,6 +171,21 @@ uint32_t g_shaderHash[2];
 uint32_t g_prevRegs[0x8000];
 uint32_t g_drawNo = 0, g_capLines = 0, g_capFrame = 300, g_capMaxLines = 2500;
 std::vector<uint32_t> g_seenShaders;
+// 30CB: copia de n palabras de la memoria del juego a los registros, de una vez (antes palabra a palabra con su cambio de direccion)
+static inline void RegCopia(uint32_t* o, uint32_t p, uint32_t n)
+{
+    const uint32_t f = GFOLD(p);
+    if (n > 1 && GFOLD(p + 4 * (n - 1)) != f + 4 * (n - 1)) { for (uint32_t i = 0; i < n; i++) o[i] = GLoad32(p + 4 * i); return; }
+    const uint8_t* s = g_base + f; uint32_t i = 0;
+#ifdef __aarch64__
+    for (; i + 4 <= n; i += 4) vst1q_u8((uint8_t*)(o + i), vrev32q_u8(vld1q_u8(s + 4 * i)));
+#endif
+    for (; i < n; i++) { uint32_t v; std::memcpy(&v, s + 4 * i, 4); o[i] = __builtin_bswap32(v); }
+}
+// 30CB: shaders ya leidos, por direccion y tamano. El juego vuelve a cargar los dos en casi cada dibujo: ahora se comparan sus bytes con
+// los de la ultima vez (memcmp) y solo si cambian se convierten y se resumen otra vez.
+struct ShLeido { std::vector<uint8_t> raw; std::vector<uint32_t> w; uint32_t hash = 0; };
+static std::unordered_map<uint64_t, ShLeido> g_shLeidos; static const ShLeido* g_shPuesto[2] = {};
 uint32_t Hash32(const std::vector<uint32_t>& v) { uint32_t h = 2166136261u; for (uint32_t x : v) { h ^= x; h *= 16777619u; } return h; }
 #define CAP(...) do { if (g_swaps == g_capFrame && g_capLines < g_capMaxLines) { g_capLines++; std::fprintf(stderr, __VA_ARGS__); } } while (0)
 uint32_t g_pmLines = 0;
@@ -368,7 +393,21 @@ uint32_t Packet(uint32_t p, uint32_t left, int depth)
     if (type == 0)
     {
         uint32_t n = ((hdr >> 16) & 0x3FFF) + 1, base = hdr & 0x7FFF; bool one = (hdr >> 15) & 1;
-        for (uint32_t i = 0; i < n && i + 1 < left; i++) g_regs[(one ? base : base + i) & 0x7FFF] = GLoad32(p + 4 + 4 * i);
+        const uint32_t m = left ? std::min(n, left - 1) : 0;
+        static const bool kDiag0 = std::getenv("OBLIVION_FCLOG") || std::getenv("OBLIVION_VB95LOG") || g_traceC7 || !g_rapido;
+        if (g_rapido && !one && base + m <= 0x8000) RegCopia(g_regs + base, p + 4, m);
+        else for (uint32_t i = 0; i < m; i++) g_regs[(one ? base : base + i) & 0x7FFF] = GLoad32(p + 4 + 4 * i);
+        static const bool kVer = std::getenv("OBLIVION_CTEVERIF") != nullptr;   // (prueba) ¿quedan los registros igual que leyendolos uno a uno?
+        if (kVer && !one) { static long nr = 0, mal = 0; for (uint32_t i = 0; i < m; i++) { nr++; if (g_regs[(base + i) & 0x7FFF] != GLoad32(p + 4 + 4 * i)) mal++; } static long sig = 0; if (nr > sig) { sig = nr + 50000000; std::fprintf(stderr, "[regverif] %ld registros, %ld mal\n", nr, mal); } }
+        if (base < 0x4800 && base + m > 0x4000)
+        {   // que trozos de 16 registros de las constantes (vertices 0x4000, pixeles 0x4400) se han escrito
+            const uint32_t a = base > 0x4000 ? (base - 0x4000) >> 4 : 0, b = std::min((base + m - 1 - 0x4000) >> 4, 127u);
+            for (uint32_t c = a; c <= b; c++) g_cteEscritas[c >> 6] |= 1ull << (c & 63);
+        }
+        if (base + m > 0x8000) g_cteEscritas[0] = g_cteEscritas[1] = ~0ull;
+        // 30CB: lo que sigue recorre el paquete palabra a palabra: solo si toca los registros que mira (avisos a memoria 0x578-0x57F y
+        // pantalla 0x1900-0x19FF) o con los diagnosticos. Antes eran 6 vueltas por CADA escritura (22 % del hilo que prepara los dibujos).
+        if (!kDiag0 && base + m <= 0x8000 && !(base < 0x580 && base + m > 0x578) && !(base < 0x1A00 && base + m > 0x1900)) return std::min(left, n + 1);
         {   // 24CG diagnostico: escrituras a las fetch constants de las ranuras 4 y 5 (OBLIVION_FCLOG=1)
             static const bool fl = std::getenv("OBLIVION_FCLOG") != nullptr; static int nf = 0;
             if (fl) for (uint32_t i = 0; i < n && i + 1 < left && nf < 400; i++)
@@ -450,9 +489,19 @@ uint32_t Packet(uint32_t p, uint32_t left, int depth)
             uint32_t t = D(0) & 3, a = Phys(D(0) & ~3u), sz = D(1) & 0xFFFF;
             if (t < 2 && sz && sz < 4096 && Ok(a) && Ok(a + 4 * sz))
             {
-                g_shader[t].resize(sz);
-                for (uint32_t i = 0; i < sz; i++) g_shader[t][i] = GLoad32(a + 4 * i);
-                g_shaderHash[t] = Hash32(g_shader[t]);
+                const uint8_t* src = g_base + GFOLD(a);
+                if (g_shLeidos.size() > 8192) { g_shLeidos.clear(); g_shPuesto[0] = g_shPuesto[1] = nullptr; }
+                ShLeido& e = g_shLeidos[((uint64_t)a << 32) | sz];
+                if (!g_rapido || e.raw.size() != 4 * (size_t)sz || std::memcmp(e.raw.data(), src, 4 * (size_t)sz) != 0)
+                {
+                    g_shPuesto[0] = g_shPuesto[1] = nullptr;
+                    e.raw.assign(src, src + 4 * (size_t)sz); e.w.resize(sz);
+                    for (uint32_t i = 0; i < sz; i++) { uint32_t v; std::memcpy(&v, e.raw.data() + 4 * i, 4); e.w[i] = __builtin_bswap32(v); }
+                    e.hash = Hash32(e.w);
+                }
+                if (g_shPuesto[t] != &e) { g_shader[t].assign(e.w.begin(), e.w.end()); g_shaderHash[t] = e.hash; g_shPuesto[t] = &e; }
+                static const bool kVer = std::getenv("OBLIVION_CTEVERIF") != nullptr;
+                if (kVer) { static long ns = 0, mal = 0; bool ok = g_shader[t].size() == sz; for (uint32_t i = 0; ok && i < sz; i++) ok = g_shader[t][i] == GLoad32(a + 4 * i); if (!ok || g_shaderHash[t] != Hash32(g_shader[t])) mal++; if (ns++ % 200000 == 0) std::fprintf(stderr, "[shverif] %ld cargas, %ld mal, %zu distintos\n", ns, mal, g_shLeidos.size()); }
             }
             break;
         }
@@ -461,7 +510,7 @@ uint32_t Packet(uint32_t p, uint32_t left, int depth)
             uint32_t t = D(0) & 3, sz = D(1);
             if (t < 2 && sz && sz < 4096 && sz + 2 <= count)
             {
-                g_shader[t].resize(sz);
+                g_shader[t].resize(sz); g_shPuesto[t] = nullptr;
                 for (uint32_t i = 0; i < sz; i++) g_shader[t][i] = D(2 + i);
                 g_shaderHash[t] = Hash32(g_shader[t]);
             }
@@ -526,7 +575,7 @@ uint32_t Packet(uint32_t p, uint32_t left, int depth)
                 }
                 if ((g_regs[0x2208] & 7) == 6) SoftResolve(g_regs);
                 else { g_curIdxA.store(op == 0x22 ? D(2) : 0, std::memory_order_relaxed); g_curIdxN.store(nidx * 4, std::memory_order_relaxed);
-                struct T_ { std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now(); ~T_() { g_drawMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); } } t_;
+                struct T_ { RClk::time_point t = RClk::now(); ~T_() { g_drawMs += std::chrono::duration<double, std::milli>(RClk::now() - t).count(); } } t_;
                 SoftDraw(g_regs, g_shader[0], g_shader[1], prim, nidx, op == 0x36 || srcSel == 2,
                               op == 0x22 ? D(2) : 0, (flags >> 11) & 1, op == 0x22 ? D(3) >> 30 : 0); }
             }

@@ -68,7 +68,7 @@ inline void GcCull(uint32_t m)
     else { glDisable(GL_CULL_FACE); glFrontFace(GL_CCW); }
     g_gc.cull = (int)m;
 }
-std::chrono::steady_clock::time_point g_sceneT0{};
+RClk::time_point g_sceneT0{};
 void InitVS();
 size_t g_uboOff = 0;
 GLuint g_ibo = 0;
@@ -112,11 +112,11 @@ static void RingRotate(GLsync* fences, int prev, int next)
     fences[prev] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     if (fences[next])
     {
-        auto tw0 = std::chrono::steady_clock::now();
+        auto tw0 = RClk::now();
         GLenum r = glClientWaitSync(fences[next], GL_SYNC_FLUSH_COMMANDS_BIT, 200000000ull);
         {   // 29EH: espera por anillo (se identifica por su tabla de vallas)
             static std::map<const void*, double> w; static std::map<const void*, long> nr; static long tot = 0;
-            w[fences] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tw0).count(); nr[fences]++;
+            w[fences] += std::chrono::duration<double, std::milli>(RClk::now() - tw0).count(); nr[fences]++;
             if (++tot % 480 == 0) { std::fprintf(stderr, "[gl] esperas de los anillos (ultimas 480 rotaciones):"); int i = 0; for (auto& e : w) std::fprintf(stderr, " anillo%d=%.0f ms/%ld", i++, e.second, nr[e.first]); std::fprintf(stderr, "\n"); w.clear(); nr.clear(); }
         }
         static long nwait = 0; if (r == 0x911B /*TIMEOUT_EXPIRED*/ || r == 0x911C /*CONDITION_SATISFIED*/) { if (++nwait % 600 == 1) std::fprintf(stderr, "[gl] anillo: la GPU iba por detras (%ld esperas)\n", nwait); }
@@ -268,10 +268,12 @@ uint32_t SparseHash(uint32_t addr, uint32_t bytes)
 {
     uint32_t n = bytes / 4, h = 2166136261u;
     uint32_t step = n > 1024 ? n / 1024 : 1;
+    uint32_t pag = ~0u; bool hay = false;   // 30CB: una consulta por pagina y no por palabra (mismo resultado)
     for (uint32_t i = 0; i < n; i += step)
     {
-        if (!GuestIsCommitted(addr + 4 * i)) { h = (h ^ 0x9E3779B9u) * 16777619u; continue; }
-        h = (h ^ *(uint32_t*)(g_base + addr + 4 * i)) * 16777619u;
+        const uint32_t a = addr + 4 * i; if ((a >> 12) != pag) { pag = a >> 12; hay = GuestIsCommitted(a); }
+        if (!hay) { h = (h ^ 0x9E3779B9u) * 16777619u; continue; }
+        h = (h ^ *(uint32_t*)(g_base + a)) * 16777619u;
     }
     for (uint32_t i = 0; i < 64 && i < n; i++) if (GuestIsCommitted(addr + 4 * i)) h = (h ^ *(uint32_t*)(g_base + addr + 4 * i)) * 16777619u;
     return h;
@@ -314,22 +316,22 @@ GLuint GetTexture(const Tex& t)
     e.lastFrame = g_frameNo;
     // las texturas que no han cambiado en 30 comprobaciones seguidas se vuelven a comprobar solo cada 4 fotogramas
     if (e.id && e.stable >= 30 && g_frameNo - e.checked < 4 && !(t.format == 2 && !t.tiled)) return e.id;   // (los planos de video se miran siempre)
-    auto th0 = std::chrono::steady_clock::now();
+    auto th0 = RClk::now();
     // 23AS: las texturas de video (8 bits, lineales: los planos Y/Cb/Cr de Bink) cambian en cada fotograma y a veces solo en una
     // zona pequena; el hash disperso (1024 muestras) no la veia y el plano se quedaba viejo (la B roja de Bethesda salia verde
     // oliva porque el plano Cr no se actualizaba). Para esas, hash de toda la memoria (~1 MB por fotograma en total).
     static const bool fullAll = std::getenv("OBLIVION_FULLHASH") != nullptr;   // diagnostico: hash completo para todas
     uint32_t hsh = (fullAll || (t.format == 2 && !t.tiled)) ? FullHash(addr, bytes) : SparseHash(addr, bytes);
-    g_sHash += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - th0).count(); g_nHash++;
+    g_sHash += std::chrono::duration<double, std::milli>(RClk::now() - th0).count(); g_nHash++;
     e.checked = g_frameNo;
     if (e.id && e.hash == hsh) { e.stable++; return e.id; }
     e.stable = 0;
-    auto tt0 = std::chrono::steady_clock::now();
-    struct TT { std::chrono::steady_clock::time_point t; ~TT() { g_msTex += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); } } tt{tt0};
+    auto tt0 = RClk::now();
+    struct TT { RClk::time_point t; ~TT() { g_msTex += std::chrono::duration<double, std::milli>(RClk::now() - t).count(); } } tt{tt0};
     if (!e.id) glGenTextures(1, &e.id);
     uint32_t w = t.w, h = t.h;
     g_tbNew++;
-    using TbClk = std::chrono::steady_clock; auto tbMs = [](TbClk::time_point a) { return std::chrono::duration<double, std::milli>(TbClk::now() - a).count(); };
+    using TbClk = RClk; auto tbMs = [](TbClk::time_point a) { return std::chrono::duration<double, std::milli>(TbClk::now() - a).count(); };
     {   // 29DJ: planos de video (8 bits, lineales; Bink los cambia en cada fotograma): se suben tal cual desde la memoria del juego como
         // R8 y la GPU repite el canal (r,r,r,1), como Texel. Antes pasaban pixel a pixel por Texel (95% del hilo de la GPU durante los
         // videos en la Switch). OBLIVION_VIDEOFAST=0 lo quita.
@@ -489,7 +491,7 @@ GLuint GetTexture(const Tex& t)
 
 void QBegin(); void QEnd(uint32_t key, uint32_t tris);
 // ---- Destinos de resolve que viven en la GPU ----------------------------------------------------
-struct RT { GLuint tex = 0; uint32_t w = 0, h = 0, fmt = 0, info = 0, hash = 0, bytes = 0, lastFrame = 0xFFFFFFFFu, resFrame = 0xFFFFFFFFu; bool used = false, everUsed = false; bool s16 = false, f32 = false, memDirty = false; float k = 1.0f; uint32_t ver = 0, cver = 0xFFFFFFFFu, cw = 0, ch = 0; GLuint crop = 0; uint64_t freeGen = 0; uint32_t presN = 0, presF = 0; bool falta = false; };   // 30BT: veces presentada, fotograma de la ultima, sin contenido
+struct RT { GLuint tex = 0; uint32_t w = 0, h = 0, fmt = 0, info = 0, hash = 0, bytes = 0, lastFrame = 0xFFFFFFFFu, resFrame = 0xFFFFFFFFu; bool used = false, everUsed = false; bool s16 = false, f32 = false, memDirty = false, r11 = false; float k = 1.0f; uint32_t ver = 0, cver = 0xFFFFFFFFu, cw = 0, ch = 0; GLuint crop = 0; uint64_t freeGen = 0; uint32_t presN = 0, presF = 0; bool falta = false; };   // 30BT: veces presentada, fotograma de la ultima, sin contenido
 std::map<uint32_t, RT> g_rt;
 bool IsF32(uint32_t fmt) { return fmt == 36; }   // k_32_FLOAT (mapas de sombras)
 // 23AZ: HDR: el destino de dibujo y las copias de 16 bits por canal en coma flotante (la escena del juego es 16_16_16_16_FLOAT;
@@ -506,8 +508,9 @@ static void RtSwapRB(uint32_t fmt)
     glTexParameteri(GL_TEXTURE_2D, 0x8E42 /*GL_TEXTURE_SWIZZLE_R*/, 0x1905 /*GL_BLUE*/);
     glTexParameteri(GL_TEXTURE_2D, 0x8E44 /*GL_TEXTURE_SWIZZLE_B*/, 0x1903 /*GL_RED*/);
 }
-static void RtTexImage(bool s16, bool f32, uint32_t w, uint32_t h)
+static void RtTexImage(bool s16, bool f32, uint32_t w, uint32_t h, bool r11 = false)
 {
+    if (r11) { glTexImage2D(GL_TEXTURE_2D, 0, 0x8C3A /*GL_R11F_G11F_B10F*/, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_FLOAT, nullptr); return; }   // 30CN
     if (s16 && !f32 && g_hdr) { glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_FLOAT, nullptr); return; }
     if (f32) glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, (GLsizei)w, (GLsizei)h, 0, GL_RED, GL_FLOAT, nullptr);
     else glTexImage2D(GL_TEXTURE_2D, 0, s16 ? GL_RGBA16 : GL_RGBA8, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, s16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE, nullptr);
@@ -607,8 +610,8 @@ void FlushRT(uint32_t addr, RT& r)
     // 23BI: si el juego libero (y quiza reutilizo) esa memoria fisica despues de este resolve, NO se vuelca: pisaria datos
     // nuevos del juego (cierre en el gestor de memoria del juego con un valor 0x7F7F...).
     if (PhysFreedSince(addr & 0x1FFFFFFFu, r.bytes, r.freeGen)) { r.memDirty = false; static int n = 0; if (n++ < 10) std::fprintf(stderr, "[gl] resolve en %08X descartado: memoria liberada por el juego\n", addr); return; }
-    auto tf0 = std::chrono::steady_clock::now();
-    struct TF { std::chrono::steady_clock::time_point t; ~TF() { g_msFlush += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); } } tf{tf0};
+    auto tf0 = RClk::now();
+    struct TF { RClk::time_point t; ~TF() { g_msFlush += std::chrono::duration<double, std::milli>(RClk::now() - t).count(); } } tf{tf0};
     std::vector<float> tmp((size_t)r.w * r.h * 4);
     const GLuint nt = NativeTex(r);
     glBindTexture(GL_TEXTURE_2D, nt);
@@ -688,10 +691,90 @@ void main() {
   oC = vec4((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0), e4.a);
 }
 )";
-GLuint g_fsrUp = 0, g_fsrRcas = 0, g_fsrFbo = 0, g_fsrTmp = 0, g_fsrSamp = 0, g_fsrUbo = 0; uint32_t g_fsrW = 0, g_fsrH = 0; bool g_fsrS16 = false, g_fsrF32 = false, g_fsrBad = false;
+// 30CF: las mismas dos pasadas con menos trabajo. Ampliacion: Catmull-Rom de 5 lecturas (sin las cuatro esquinas, que pesan menos del 2 % cada
+// una, y repartiendo su peso entre las demas) en vez de 9. Nitidez: la misma cuenta, leyendo los vecinos con el muestreador (sujeto al borde) en vez
+// de calcular y sujetar las coordenadas a mano. OBLIVION_FSRLIGERO=0 vuelve a las de antes.
+const char* kFsrUpL = R"(#version 330 core
+layout(std140) uniform CODE { vec4 uF[4]; };
+uniform sampler2D uT0;
+out vec4 oC;
+layout(location = 0) in vec2 vUV;
+void main() {
+  vec2 s = vUV * uF[0].xy; vec2 t1 = floor(s - 0.5) + 0.5; vec2 f = s - t1;
+  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)); vec2 w3 = f * f * (-0.5 + 0.5 * f); vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)); vec2 w12 = 1.0 - w0 - w3;
+  vec2 hi = uF[0].xy - 0.5; vec2 k = uF[0].zw;
+  vec2 c = clamp(t1 + w2 / w12, vec2(0.5), hi) * k; vec2 a = max(t1 - 1.0, vec2(0.5)) * k; vec2 b = min(t1 + 2.0, hi) * k;
+  float m = w12.x * w12.y, l = w0.x * w12.y, r = w3.x * w12.y, u = w12.x * w0.y, d = w12.x * w3.y;
+  vec4 o = textureLod(uT0, c, 0.0) * m + textureLod(uT0, vec2(a.x, c.y), 0.0) * l + textureLod(uT0, vec2(b.x, c.y), 0.0) * r
+         + textureLod(uT0, vec2(c.x, a.y), 0.0) * u + textureLod(uT0, vec2(c.x, b.y), 0.0) * d;
+  oC = max(o / (m + l + r + u + d), vec4(0.0));
+}
+)";
+const char* kFsrRcasL = R"(#version 330 core
+layout(std140) uniform CODE { vec4 uF[4]; };
+uniform sampler2D uT0;
+out vec4 oC;
+layout(location = 0) in vec2 vUV;
+void main() {
+  vec4 e4 = textureLod(uT0, vUV, 0.0); vec3 e = e4.rgb;
+  vec3 b = textureLodOffset(uT0, vUV, 0.0, ivec2(0, -1)).rgb;
+  vec3 d = textureLodOffset(uT0, vUV, 0.0, ivec2(-1, 0)).rgb;
+  vec3 f = textureLodOffset(uT0, vUV, 0.0, ivec2(1, 0)).rgb;
+  vec3 h = textureLodOffset(uT0, vUV, 0.0, ivec2(0, 1)).rgb;
+  vec3 mn4 = min(min(b, d), min(f, h)), mx4 = max(max(b, d), max(f, h));
+  vec3 peak = max(vec3(1.0), mx4);
+  vec3 hitMin = mn4 / (4.0 * mx4 + 1e-5);
+  vec3 hitMax = (peak - mx4) / (4.0 * mn4 - 4.0 * peak - 1e-5);
+  vec3 lobeRGB = max(-hitMin, hitMax);
+  float lobe = max(-0.1875, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0)) * uF[2].x;
+  oC = vec4((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0), e4.a);
+}
+)";
+// 30CL: todo en una pasada: las cinco lecturas de la ampliacion sirven tambien de vecinos para la nitidez (la misma cuenta de RCAS, con los vecinos a
+// un pixel de la imagen de entrada en vez de uno de la ampliada; por eso la fuerza es menor, uF[2].y). Se ahorran leer y escribir otra vez la imagen
+// entera. Comparada en la CPU con fotos reales (work/fsr1/cmp.cpp): igual de parecida a la original que las dos pasadas.
+const char* kFsrUna = R"(#version 330 core
+layout(std140) uniform CODE { vec4 uF[4]; };
+uniform sampler2D uT0;
+out vec4 oC;
+layout(location = 0) in vec2 vUV;
+void main() {
+  vec2 s = vUV * uF[0].xy; vec2 t1 = floor(s - 0.5) + 0.5; vec2 f = s - t1;
+  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)); vec2 w3 = f * f * (-0.5 + 0.5 * f); vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)); vec2 w12 = 1.0 - w0 - w3;
+  vec2 hi = uF[0].xy - 0.5; vec2 k = uF[0].zw;
+  vec2 c = clamp(t1 + w2 / w12, vec2(0.5), hi) * k; vec2 a = max(t1 - 1.0, vec2(0.5)) * k; vec2 b = min(t1 + 2.0, hi) * k;
+  float m = w12.x * w12.y, l = w0.x * w12.y, r = w3.x * w12.y, u = w12.x * w0.y, d = w12.x * w3.y;
+  vec4 L = textureLod(uT0, vec2(a.x, c.y), 0.0), R = textureLod(uT0, vec2(b.x, c.y), 0.0), U = textureLod(uT0, vec2(c.x, a.y), 0.0), D = textureLod(uT0, vec2(c.x, b.y), 0.0);
+  // (se usan los cuatro valores de cada lectura a proposito: con solo .rgb el compilador de la Switch estropeaba el azul)
+  vec4 e = max((textureLod(uT0, c, 0.0) * m + L * l + R * r + U * u + D * d) / (m + l + r + u + d), vec4(0.0));
+#ifdef VERDE
+  float mn = min(min(L.g, R.g), min(U.g, D.g)), mx = max(max(L.g, R.g), max(U.g, D.g)), pk = max(1.0, mx);
+  float lobe = max(-0.1875, min(max(-mn / (4.0 * mx + 1e-5), (pk - mx) / (4.0 * mn - 4.0 * pk - 1e-5)), 0.0)) * uF[2].y * 0.8;
+  oC = max((lobe * (L + R + U + D) + e) / (4.0 * lobe + 1.0), vec4(0.0));
+#else
+  vec3 mn4 = min(min(L, R), min(U, D)).rgb, mx4 = max(max(L, R), max(U, D)).rgb;
+  vec3 peak = max(vec3(1.0), mx4);
+  vec3 hitMin = mn4 / (4.0 * mx4 + 1e-5);
+  vec3 hitMax = (peak - mx4) / (4.0 * mn4 - 4.0 * peak - 1e-5);
+  vec3 lobeRGB = max(-hitMin, hitMax);
+  float lobe = max(-0.1875, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0)) * uF[2].y;
+  oC = max((lobe * (L + R + U + D) + e) / (4.0 * lobe + 1.0), vec4(0.0));
+#endif
+}
+)";
+static const int kFsrLigero = [] { const char* e = std::getenv("OBLIVION_FSRLIGERO"); return e ? std::atoi(e) : 7; }();   // 1 = ampliacion, 2 = nitidez, 4 = las dos en una pasada
+GLuint g_fsrUna = 0, g_fsrVerde = 0, g_fsrUp = 0, g_fsrRcas = 0, g_fsrFbo = 0, g_fsrTmp = 0, g_fsrSamp = 0, g_fsrUbo = 0; uint32_t g_fsrW = 0, g_fsrH = 0; bool g_fsrS16 = false, g_fsrF32 = false, g_fsrBad = false;
 static GLuint FsrProg(const char* fs)
 {
-    auto sh = [](GLenum t, const char* src) { GLuint o = glCreateShader(t); glShaderSource(o, 1, &src, nullptr); glCompileShader(o); GLint ok = 0; glGetShaderiv(o, GL_COMPILE_STATUS, &ok); if (!ok) { char lg[1024]; GLsizei n = 0; glGetShaderInfoLog(o, sizeof lg, &n, lg); std::fprintf(stderr, "[fsr] shader: %s\n", lg); return 0u; } return o; };
+    auto sh = [](GLenum t, const char* src) {
+#ifndef __SWITCH__
+        std::string pc(src); pc.insert(pc.find('\n') + 1, "#extension GL_ARB_separate_shader_objects : enable\n"); src = pc.c_str();   // 30CL: en el PC no compilaba y se usaba la ampliacion lineal
+#else
+        // 30CL: esta linea cambia el nombre en la cache de shaders de la consola, para que se compilen otra vez con uam corregido
+        // (patches/uam-textura-sin-doble.patch); los binarios viejos de la cache daban colores malos en la ampliacion en una pasada
+        std::string sw(src); if (t == GL_FRAGMENT_SHADER) sw.insert(sw.find('\n') + 1, "// uam 30CL\n"); src = sw.c_str();
+#endif
+        GLuint o = glCreateShader(t); glShaderSource(o, 1, &src, nullptr); glCompileShader(o); GLint ok = 0; glGetShaderiv(o, GL_COMPILE_STATUS, &ok); if (!ok) { char lg[1024]; GLsizei n = 0; glGetShaderInfoLog(o, sizeof lg, &n, lg); std::fprintf(stderr, "[fsr] shader: %s\n", lg); return 0u; } return o; };
     GLuint v = sh(GL_VERTEX_SHADER, kFsrVS), f = sh(GL_FRAGMENT_SHADER, fs);
     if (!v || !f) return 0;
     GLuint p = glCreateProgram(); glAttachShader(p, v); glAttachShader(p, f); glLinkProgram(p);
@@ -708,7 +791,8 @@ static bool FsrUpscale(GLuint outTex, uint32_t outW, uint32_t outH, int inW, int
     if (!on || g_fsrBad || outW < 256 || outH < 128) return false;
     if (!g_fsrUp)
     {
-        g_fsrUp = FsrProg(kFsrUp); g_fsrRcas = FsrProg(kFsrRcas);
+        g_fsrUp = FsrProg((kFsrLigero & 1) ? kFsrUpL : kFsrUp); g_fsrRcas = FsrProg((kFsrLigero & 2) ? kFsrRcasL : kFsrRcas);
+        if (kFsrLigero & 4) { g_fsrUna = FsrProg(kFsrUna); std::string v(kFsrUna); v.insert(v.find('\n') + 1, "#define VERDE\n"); g_fsrVerde = FsrProg(v.c_str()); }   // 30CL
         if (!g_fsrUp || !g_fsrRcas) { g_fsrBad = true; std::fprintf(stderr, "[fsr] no disponible: se usa el blit lineal\n"); return false; }
         glGenFramebuffers(1, &g_fsrFbo); glGenSamplers(1, &g_fsrSamp);
         glSamplerParameteri(g_fsrSamp, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glSamplerParameteri(g_fsrSamp, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -717,6 +801,8 @@ static bool FsrUpscale(GLuint outTex, uint32_t outW, uint32_t outH, int inW, int
         std::fprintf(stderr, "[fsr] ampliacion Catmull-Rom + RCAS lista (nitidez %.2f)\n", sharp);
         g_gc.prog = ~0u;
     }
+    const int abF = ::g_abFsr.load(std::memory_order_relaxed); const bool una = g_fsrUna && abF != 1;   // 30CL: 0 = una pasada con nitidez por el verde (la normal), 1 = dos pasadas, 2 = una pasada con nitidez por canal
+    if (!una)
     {   // 29FG: una textura intermedia por tamano y formato, creada una vez (el juego alterna copias de 256x256 y 1024x600 en cada
         // fotograma: recrearla cada vez agotaba la memoria de la GPU al rato)
         static std::map<uint64_t, GLuint> tmps;
@@ -725,19 +811,51 @@ static bool FsrUpscale(GLuint outTex, uint32_t outW, uint32_t outH, int inW, int
         if (!t) { glGenTextures(1, &t); glBindTexture(GL_TEXTURE_2D, t); RtTexImage(s16, f32, outW, outH); std::fprintf(stderr, "[fsr] textura intermedia %ux%u (%zu en total)\n", outW, outH, tmps.size()); }
         g_fsrTmp = t;
     }
-    float u[16] = {(float)inW, (float)inH, 1.0f / DimW(FBW, g_outK), 1.0f / DimH(FBH, g_outK), (float)outW, (float)outH, 0, 0, sharp, 0, 0, 0, 0, 0, 0, 0};
+    float u[16] = {(float)inW, (float)inH, 1.0f / DimW(FBW, g_outK), 1.0f / DimH(FBH, g_outK), (float)outW, (float)outH, 0, 0, sharp, sharp * (0.575f + 0.46f * std::max(0.0f, std::min(0.5f, (float)inW / outW - 0.5f))), 0, 0, 0, 0, 0, 0};
     glBindBuffer(GL_UNIFORM_BUFFER, g_fsrUbo); glBufferData(GL_UNIFORM_BUFFER, 256, nullptr, GL_STREAM_DRAW); glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof u, u);   // 29FF: memoria nueva en cada pasada
     glBindBufferRange(GL_UNIFORM_BUFFER, 1, g_fsrUbo, 0, 256);
     ScissorOff(); GcCap(GL_DEPTH_TEST, g_gc.depthTest, false); GcCap(GL_STENCIL_TEST, g_gc.stencilTest, false); GcCap(GL_BLEND, g_gc.blend, false);
     GcColorMask(15); GcClip(false);
     glActiveTexture(GL_TEXTURE0); glBindSampler(0, g_fsrSamp); g_gc.samp[0] = false;
     // 1) Catmull-Rom: destino principal (esquina) -> temporal
-    glBindFramebuffer(GL_FRAMEBUFFER, g_fsrFbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_fsrTmp, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, g_fsrFbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, una ? outTex : g_fsrTmp, 0);
     glViewport(0, 0, (GLsizei)outW, (GLsizei)outH);
-    GcCull(0); DMTAG(0xF5, 1); GcProg(g_fsrUp); glBindTexture(GL_TEXTURE_2D, g_colorTex); glDrawArrays(GL_TRIANGLES, 0, 3);
-    // 2) RCAS: temporal -> textura del resolve
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, outTex, 0);
-    DMTAG(0xF5, 2); GcProg(g_fsrRcas); glBindTexture(GL_TEXTURE_2D, g_fsrTmp); glDrawArrays(GL_TRIANGLES, 0, 3);
+    GcCull(0); DMTAG(0xF5, una ? 3 + abF : 1); GcProg(una ? abF == 2 ? g_fsrUna : g_fsrVerde : g_fsrUp); glBindTexture(GL_TEXTURE_2D, g_colorTex); glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (!una)
+    {   // 2) RCAS: temporal -> textura del resolve
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, outTex, 0);
+        DMTAG(0xF5, 2); GcProg(g_fsrRcas); glBindTexture(GL_TEXTURE_2D, g_fsrTmp); glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+    {   // (diagnostico 30CL) OBLIVION_FSRDIAG=1: cada paso de la ampliacion en una pasada (media y cuatro pixeles), cada 900 fotogramas
+        static const bool dg = std::getenv("OBLIVION_FSRDIAG") != nullptr; static uint32_t lf = 0; static GLuint pr[20] = {}, tx = 0;
+        if (dg && outW >= 1920 && g_frameNo - lf >= 900)
+        {
+            lf = g_frameNo; struct Cs { const char *n, *sal, *de, *a; int src; };
+            static const Cs cs[20] = {{"final", 0, 0, 0, 0}, {"e", "e", 0, 0, 0}, {"S/4", "(L + R + U + D) * 0.25", 0, 0, 0}, {"uF2", "uF[2] * 0.5", 0, 0, 0}, {"mn", "vec4(mn4, 1.0)", 0, 0, 0}, {"mx", "vec4(mx4, 1.0)", 0, 0, 0},
+                {"hitMin", "vec4(hitMin, 1.0)", 0, 0, 0}, {"-hitMax", "vec4(-hitMax, 1.0)", 0, 0, 0}, {"-lobeRGB", "vec4(-lobeRGB, 1.0)", 0, 0, 0}, {"-lobe sin u", "vec4(-max(-0.1875, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0)))", 0, 0, 0},
+                {"-lobe", "vec4(-lobe)", 0, 0, 0}, {"1+4lobe", "vec4(4.0 * lobe + 1.0)", 0, 0, 0}, {"final lobe fijo", "max((-0.08 * (L + R + U + D) + e) / 0.68, vec4(0.0))", 0, 0, 0}, {"final uF2.x", 0, "uF[2].y", "uF[2].x", 0},
+                {"final verde", 0, 0, 0, 1}, {"verde -lobe", "vec4(-lobe)", 0, 0, 1}, {"final precise", 0, "float lobe", "precise float lobe", 0}, {"final sin max", "(lobe * (L + R + U + D) + e) / (4.0 * lobe + 1.0)", 0, 0, 0}, {"dos: ampliar", 0, 0, 0, 2}, {"dos: nitidez", 0, 0, 0, 3}};
+            if (!tx) { glGenTextures(1, &tx); glBindTexture(GL_TEXTURE_2D, tx); RtTexImage(s16, f32, outW, outH); }
+            std::vector<float> px((size_t)outW * outH * 4);
+            std::fprintf(stderr, "[fsrdiag] f%u u = %.4f %.4f %.6f %.6f | %.1f %.1f %.1f %.1f | %.5f %.5f %.5f %.5f, s16 %d f32 %d\n", g_frameNo, u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], s16, f32);
+            for (int k = 0; k < 20; k++)
+            {
+                const Cs& c = cs[k];
+                if (!pr[k])
+                {
+                    std::string q(c.src < 2 ? kFsrUna : c.src == 2 ? kFsrUpL : kFsrRcasL); if (c.src == 1) q.insert(q.find('\n') + 1, "#define VERDE\n");
+                    if (c.de) { size_t z = 0; while ((z = q.find(c.de, z)) != std::string::npos) { q.replace(z, std::strlen(c.de), c.a); z += std::strlen(c.a); } }
+                    if (c.sal) q.insert(q.rfind('}'), std::string("  oC = ") + c.sal + ";\n"); pr[k] = FsrProg(q.c_str());
+                }
+                glBindFramebuffer(GL_FRAMEBUFFER, g_fsrFbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, k == 19 ? outTex : tx, 0); GcProg(pr[k]); glBindTexture(GL_TEXTURE_2D, k == 19 ? tx : g_colorTex); glDrawArrays(GL_TRIANGLES, 0, 3);
+                glReadPixels(0, 0, (GLsizei)outW, (GLsizei)outH, 0x1908, 0x1406, px.data());
+                double m[4] = {}; for (size_t q = 0; q < px.size(); q++) if (std::isfinite(px[q])) m[q & 3] += px[q];
+                const double np = px.size() / 4.0; char t[300]; int tn = 0; static const int pp[4][2] = {{600, 500}, {1200, 400}, {900, 800}, {1500, 300}};
+                for (auto& w : pp) { const float* v = &px[((size_t)w[1] * outW + w[0]) * 4]; tn += std::snprintf(t + tn, sizeof t - tn, " | %.4f %.4f %.4f", v[0], v[1], v[2]); }
+                std::fprintf(stderr, "[fsrdiag] f%u %-16s media %.5f %.5f %.5f %.5f%s\n", g_frameNo, c.n, m[0] / np, m[1] / np, m[2] / np, m[3] / np, t);
+            }
+        }
+    }
     glBindBufferBase(GL_UNIFORM_BUFFER, 1, g_uboCode);   // (el bloque 1 vuelve a ser el del interprete)
     static int nl = 0; if (nl++ < 3) std::fprintf(stderr, "[fsr] %dx%d -> %ux%u\n", inW, inH, outW, outH);
     return true;
@@ -774,7 +892,7 @@ static bool EsCara(uint32_t dst, uint32_t pitch, uint32_t height, uint32_t fmt)
 static const bool kCarasLog = std::getenv("OBLIVION_CARASLOG") != nullptr; static std::map<uint32_t, uint32_t> g_caraRng;   // 30BH (medida)
 void ResolveRT(uint32_t dst, uint32_t pitch, uint32_t height, uint32_t fmt, uint32_t info, bool fromShadow = false)
 {
-    auto tr0 = std::chrono::steady_clock::now();
+    auto tr0 = RClk::now();
     bool s16 = Is16(fmt), f32 = IsF32(fmt);
     const bool cara = !fromShadow && EsCara(dst, pitch, height, fmt);   // 30BH
     if (!fromShadow) PcHaz();
@@ -782,14 +900,19 @@ void ResolveRT(uint32_t dst, uint32_t pitch, uint32_t height, uint32_t fmt, uint
     if (kCaraProt) CaraProt(dst, false);
     RT& r = g_rt[dst];
     const float k = fromShadow ? 1.0f : g_segK; const uint32_t tw = (uint32_t)DimW((int)pitch, k), th = (uint32_t)DimH((int)height, k);   // 30AW
-    if (!r.tex || r.w != pitch || r.h != height || r.s16 != s16 || r.f32 != f32 || r.k != k)
+    // 30CN: la escena HDR (16_16_16_16_FLOAT) que se amplia a la salida va en 11-11-10 (4 bytes por pixel en vez de 8): la mitad de memoria
+    // para la ampliacion, el HDR, el brillo y el desenfoque, que la leen a la resolucion de salida. Sin alfa (esos shaders no lo leen).
+    // OBLIVION_R11=0 lo quita; A/B con OBLIVION_AB_PRUEBA=r11.
+    static const bool kR11 = [] { const char* e = std::getenv("OBLIVION_R11"); return !(e && std::atoi(e) == 0); }();
+    const bool r11 = kR11 && fmt == 32 && g_hdr && !fromShadow && k != 1.0f && pitch >= 640 && !::g_abR11.load(std::memory_order_relaxed);
+    if (!r.tex || r.w != pitch || r.h != height || r.s16 != s16 || r.f32 != f32 || r.k != k || r.r11 != r11)
     {
         if (r.tex) { FlushRT(dst, r); FreeRT(r); }
         glGenTextures(1, &r.tex); glBindTexture(GL_TEXTURE_2D, r.tex);
-        RtTexImage(s16, f32, tw, th);
+        RtTexImage(s16, f32, tw, th, r11);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         RtSwapRB(fmt);
-        r.w = pitch; r.h = height; r.s16 = s16; r.f32 = f32; r.k = k;
+        r.w = pitch; r.h = height; r.s16 = s16; r.f32 = f32; r.k = k; r.r11 = r11;
     }
     if (!g_rtFbo) glGenFramebuffers(1, &g_rtFbo);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, fromShadow && g_shFbo ? g_shFbo : g_fbo);
@@ -846,7 +969,7 @@ void ResolveRT(uint32_t dst, uint32_t pitch, uint32_t height, uint32_t fmt, uint
             if (kCarasLog && pitch == 256 && height == 256) { g_caraRng[dst] = r.bytes; static int nc = 0; if (nc++ < 60) std::fprintf(stderr, "[caralog] volcada %08X formato %u info %08X, fotograma %u\n", dst, fmt, info, g_frameNo); }
         }
     }
-    g_msResolve += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tr0).count();
+    g_msResolve += std::chrono::duration<double, std::milli>(RClk::now() - tr0).count();
 }
 // Si hay un resolve vivo en la GPU para esta textura, devuelve su textura (o 0 para usar la memoria).
 long g_nDropSize = 0, g_nDropHash = 0;
@@ -1010,16 +1133,16 @@ bool PresentAsync(uint32_t addr, uint32_t w, uint32_t h, std::vector<uint32_t>& 
     ow = oh = 0;
     RT* r = FrontRT(addr, w, h);
     if (!r) return false;
-    auto t0 = std::chrono::steady_clock::now();
+    auto t0 = RClk::now();
     static const int lag = [] { const char* e = std::getenv("OBLIVION_PRESENTLAG"); int v = e ? std::atoi(e) : 1; return v == 2 ? 2 : 1; }();
     const int k = g_pboCur, j = lag == 1 ? (k ^ 1) : (k + 1) % kPbo;
     const size_t bytes = (size_t)w * h * 4;
     if (!g_pbo[k]) glGenBuffers(1, &g_pbo[k]);
     glBindBuffer(GL_PIXEL_PACK_BUFFER, g_pbo[k]);
     if (g_pboBytes[k] != bytes) { glBufferData(GL_PIXEL_PACK_BUFFER, (GLsizeiptr)bytes, nullptr, GL_STREAM_READ); g_pboBytes[k] = bytes; }
-    auto tr0 = std::chrono::steady_clock::now();
+    auto tr0 = RClk::now();
     QBegin(); ReadRTPixels(*r, w, h, nullptr, true); QEnd(0xFB000000u, 0);
-    g_msPresRead += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tr0).count();
+    g_msPresRead += std::chrono::duration<double, std::milli>(RClk::now() - tr0).count();
     if (g_pboFence[k]) glDeleteSync(g_pboFence[k]);
     g_pboFence[k] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     g_pboW[k] = w; g_pboH[k] = h;
@@ -1027,27 +1150,27 @@ bool PresentAsync(uint32_t addr, uint32_t w, uint32_t h, std::vector<uint32_t>& 
     if (g_pboFence[j])
     {
         glBindBuffer(GL_PIXEL_PACK_BUFFER, g_pbo[j]);
-        auto tw0 = std::chrono::steady_clock::now();
+        auto tw0 = RClk::now();
         glClientWaitSync(g_pboFence[j], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
-        g_msPresWait += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tw0).count();
+        g_msPresWait += std::chrono::duration<double, std::milli>(RClk::now() - tw0).count();
         glDeleteSync(g_pboFence[j]); g_pboFence[j] = nullptr;
         const size_t n = (size_t)g_pboW[j] * g_pboH[j];
-        auto tm0 = std::chrono::steady_clock::now();
+        auto tm0 = RClk::now();
         const void* p = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, (GLsizeiptr)(n * 4), GL_MAP_READ_BIT);
-        g_msPresMap += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tm0).count();
+        g_msPresMap += std::chrono::duration<double, std::milli>(RClk::now() - tm0).count();
         if (p)
         {
-            auto tc0 = std::chrono::steady_clock::now();
+            auto tc0 = RClk::now();
             out.resize(n); ow = g_pboW[j]; oh = g_pboH[j];
             const uint32_t* src = (const uint32_t*)p; uint32_t* dstp = out.data();
             for (size_t i = 0; i < n; i++) { uint32_t v = src[i]; dstp[i] = (v & 0xFF00FF00u) | ((v & 0xFFu) << 16) | ((v >> 16) & 0xFFu); }   // RGBA -> ARGB
-            g_msPresCopy += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tc0).count();
+            g_msPresCopy += std::chrono::duration<double, std::milli>(RClk::now() - tc0).count();
             glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
         }
     }
     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     g_pboCur = j;
-    g_msFlush += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    g_msFlush += std::chrono::duration<double, std::milli>(RClk::now() - t0).count();
     return true;
 }
 
@@ -1078,12 +1201,23 @@ bool PresentDirect(uint32_t addr, uint32_t w, uint32_t h)
         DisplaySetDirect(1);
         std::fprintf(stderr, "[gl] presentacion directa en la ventana activada\n");
     }
-    auto t0 = std::chrono::steady_clock::now();
+    auto t0 = RClk::now();
     int ww = 1280, wh = 720;
     if (p_eglQuerySurface) { p_eglQuerySurface(g_eglDpy, g_eglWin, 0x3057, &ww); p_eglQuerySurface(g_eglDpy, g_eglWin, 0x3056, &wh); }
     if (ww <= 0 || wh <= 0) { ww = 1280; wh = 720; }   // 29DG: el EGL de la Switch no da el tamano de la ventana
     if (!g_rtFbo2) glGenFramebuffers(1, &g_rtFbo2);
-    if (g_pp.on && g_pp.dst == addr) { PcHaz(); glBindFramebuffer(GL_READ_FRAMEBUFFER, g_fbo); g_pp.shown = true; g_mnN[4]++; }   // 30BT: directa desde el destino de dibujo
+    if (g_pp.on && g_pp.dst == addr) 
+    {   // 30BT: directa desde el destino de dibujo
+        PcHaz(); glBindFramebuffer(GL_READ_FRAMEBUFFER, g_fbo); g_pp.shown = true; g_mnN[4]++;
+        const int iw = DimW((int)w, r->k), ih = DimH((int)h, r->k);
+        if (iw != ww || ih != wh)
+        {   // 30CK: al estirar (720p: 1024x600 -> 1280x720) el suavizado del borde leia un poco de lo que hay fuera de la imagen en el destino
+            // grande: linea clara de un pixel abajo y a la derecha. Se repiten fuera la ultima columna y la ultima fila.
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_fbo); ScissorOff(); glColorMask(1, 1, 1, 1); g_gc.colorMask = 15;
+            glBlitFramebuffer(iw - 1, 0, iw, ih, iw, 0, iw + 1, ih, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            glBlitFramebuffer(0, ih - 1, iw + 1, ih, 0, ih, iw + 1, ih + 1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        }
+    }
     else
     {
         if (r->falta) PpLeer(*r);
@@ -1101,7 +1235,7 @@ bool PresentDirect(uint32_t addr, uint32_t w, uint32_t h)
     p_eglSwapBuffers(g_eglDpy, g_eglWin);
     PreFeedTick(); TironGl();
     glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
-    g_msFlush += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    g_msFlush += std::chrono::duration<double, std::milli>(RClk::now() - t0).count();
     return true;
 }
 
@@ -1201,7 +1335,7 @@ bool PresentThreaded(uint32_t addr, uint32_t w, uint32_t h)
     for (int i = 0; i < 3; i++) if (g_ps[i].state.load() == 0) { k = i; break; }
     if (k < 0) { g_presDropped++; return true; }   // el hilo de presentacion va atrasado: se descarta este fotograma
     PresSlot& s = g_ps[k];
-    auto t0 = std::chrono::steady_clock::now();
+    auto t0 = RClk::now();
     w = (uint32_t)DimW((int)w, r->k); h = (uint32_t)DimH((int)h, r->k);   // 30AW: (PC) las capturas salen al tamano de verdad
     if (!s.tex || s.tw != w || s.th != h)
     {
@@ -1230,7 +1364,7 @@ bool PresentThreaded(uint32_t addr, uint32_t w, uint32_t h)
         s.seq = ++g_presSeq; s.state = 1;
     }
     g_pcv.notify_one();
-    g_msFlush += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    g_msFlush += std::chrono::duration<double, std::milli>(RClk::now() - t0).count();
     return true;
 }
 
@@ -1566,6 +1700,16 @@ static bool VsAttrOn()
 #endif
     return on;
 }
+static uint32_t ModoSombra()   // 30CI: 2 = tirar triangulos enteros fuera del cono, 1 = recortar con margen (en el emulador: no es seguro que imite el otro)
+{
+    static const uint32_t m = [] { const char* e = std::getenv("OBLIVION_SOMBRACULL"); bool q = true;
+#ifdef __SWITCH__
+        q = ::SwitchEsConsola();
+#endif
+        return (e ? std::atoi(e) != 0 : q) ? 2u : 1u; }();
+    return m;
+}
+const uint32_t kVsSombraHierba = 0x89C0A089u, kPsSombraHierba = 0x522C159Au;   // 30CG
 std::string GenVS(const std::vector<uint32_t>& vs, Gen& g)
 {
     g.vs = true; g.cname = "vC"; g.bname = "vB";
@@ -1619,6 +1763,38 @@ std::string GenVS(const std::vector<uint32_t>& vs, Gen& g)
   gl_ClipDistance[2] = vM.z != 0u ? oP.w - oP.z : 1.0;
 }
 )";
+    if (HashV(vs) == kVsSombraHierba)
+    {   // 30CG: sombra proyectada sobre la hierba: el shader de pixeles descarta todo lo que cae fuera del cono de la luz (u, v en 0..1 y
+        // z >= 0); se recorta antes de pintar, con 128 unidades de margen para no partir ninguna brizna que toque la sombra
+        s.resize(s.rfind('}'));
+        // 30CI: vM.w = 2: las mismas cinco distancias, pero de "cull": la GPU tira triangulos ENTEROS (los tres vertices fuera de un mismo plano) y
+        // no parte ninguno, asi que no hace falta margen (1 unidad, por el redondeo). En la Switch son las distancias 3..7 con su modo cambiado
+        // (dkgl::g_planosCull); en el PC, gl_CullDistance (solo caben 8 entre las dos clases: o unas u otras).
+        std::string t = R"(  if (vM.w == 2u) {
+    float nw = length(vC[6].xyz), nx = length(vC[0].xyz) + nw, ny = length(vC[1].xyz) + nw;
+    gl_ClipDistance[3] = oI[1].z + length(vC[3].xyz);
+    gl_ClipDistance[4] = oI[1].w + oI[1].x + nx; gl_ClipDistance[5] = oI[1].w - oI[1].x + nx;
+    gl_ClipDistance[6] = oI[1].w + oI[1].y + ny; gl_ClipDistance[7] = oI[1].w - oI[1].y + ny;
+  } else )";
+        const std::string uno = "{ gl_ClipDistance[3] = 1.0; gl_ClipDistance[4] = 1.0; gl_ClipDistance[5] = 1.0; gl_ClipDistance[6] = 1.0; gl_ClipDistance[7] = 1.0; }\n";
+#ifndef __SWITCH__
+        if (ModoSombra() == 2 && !std::getenv("OBLIVION_SHDUMP"))
+        {
+            t += uno; for (int k = 3; k < 8; k++) for (size_t q; (q = t.find("gl_ClipDistance[" + std::to_string(k) + "]")) != std::string::npos;) t.replace(q, 18, "gl_CullDistance[" + std::to_string(k - 3) + "]");
+            s += t + "}\n"; s.insert(s.find('\n') + 1, "#extension GL_ARB_cull_distance : enable\n"); return s;
+        }
+#endif
+        s += t;
+        s += R"(  if (vM.w == 1u) {
+    float mw = 128.0 * length(vC[6].xyz), mx = 128.0 * length(vC[0].xyz) + mw, my = 128.0 * length(vC[1].xyz) + mw;
+    gl_ClipDistance[3] = oI[1].z + 128.0 * length(vC[3].xyz);
+    gl_ClipDistance[4] = oI[1].w + oI[1].x + mx; gl_ClipDistance[5] = oI[1].w - oI[1].x + mx;
+    gl_ClipDistance[6] = oI[1].w + oI[1].y + my; gl_ClipDistance[7] = oI[1].w - oI[1].y + my;
+  } else { gl_ClipDistance[3] = 1.0; gl_ClipDistance[4] = 1.0; gl_ClipDistance[5] = 1.0; gl_ClipDistance[6] = 1.0; gl_ClipDistance[7] = 1.0; }
+}
+)";
+    }
+    if (HashV(vs) == kVsSombraHierba) if (const char* e = std::getenv("OBLIVION_SOMBRAMARGEN")) { for (size_t q; (q = s.find("128.0 *")) != std::string::npos;) s.replace(q, 7, std::string(e) + " *"); }   // (prueba)
     return s;
 }
 
@@ -1747,8 +1923,8 @@ bool CreateContext()
     return true;
 }
 
-struct Prog { GLuint id = 0; GLint locSwz = -1, locN = -1; bool bad = false; bool swzSet = false; GLint lastSwz[16] = {}; uint32_t usedTex = 0; bool usedSet = false;   /* 29IR: texturas que lee (UsedTex, una vez) */
-              bool cAll = true; std::vector<std::pair<int, int>> cRanges; uint64_t cMask[4] = {~0ull, ~0ull, ~0ull, ~0ull}; };   // 29CS: constantes de pixeles usadas
+struct Prog { bool kill = false; GLuint id = 0; GLint locSwz = -1, locN = -1; bool bad = false; bool swzSet = false; GLint lastSwz[16] = {}; uint32_t usedTex = 0; bool usedSet = false;   /* 29IR: texturas que lee (UsedTex, una vez) */
+              bool cAll = true; std::vector<std::pair<int, int>> cRanges; uint64_t cMask[4] = {~0ull, ~0ull, ~0ull, ~0ull}; uint64_t cTrozos = ~0ull; };   // 29CS: constantes de pixeles usadas
 std::map<uint64_t, Prog> g_progs;
 GLuint g_vsObj = 0;
 bool g_interp = false;   // OBLIVION_GLINTERP=1: interprete generico en vez de shaders traducidos (lento de compilar, solo para pruebas)
@@ -1782,7 +1958,7 @@ static void ShDump(GLenum type, const std::string& src)
     static bool dumped = false;   // la primera vez, ademas, todos los de pixeles del paquete del juego (las dos variantes)
     if (!dumped)
     {   dumped = true; const auto ps = PackagePS(); const uint32_t keepHash = g_curPsHash;
-        for (int pass = 0; pass < 4; pass++) for (const auto& w : ps) ShDump(GL_FRAGMENT_SHADER, GenFS(w, pass & 1, pass < 2));
+        for (int pass = 0; pass < 5; pass++) for (const auto& w : ps) ShDump(GL_FRAGMENT_SHADER, GenFS(w, pass & 1, pass < 2 || pass == 4, kAlfaPre, pass == 4 ? 25 : 17));
         g_curPsHash = keepHash; std::fprintf(stderr, "[shaders] paquete del juego: %zu shaders de pixeles guardados x2 en %s\n", ps.size(), dir); }
 #else
     (void)type; (void)src;
@@ -1798,8 +1974,8 @@ static void ShDump(GLenum type, const std::string& src)
 // trabajando o esperando a que el juego le mande comandos (si espera, el lento es el hilo del juego). Hasta 300 lineas.
 void TironGl()
 {
-    static auto last = std::chrono::steady_clock::now(); static double l[6] = {}; static long ln = 0, lnd = 0; static uint64_t lb = 0; static int nLog = 0; static uint32_t fr = 0;
-    const auto now = std::chrono::steady_clock::now(); fr++;
+    static auto last = RClk::now(); static double l[6] = {}; static long ln = 0, lnd = 0; static uint64_t lb = 0; static int nLog = 0; static uint32_t fr = 0;
+    const auto now = RClk::now(); fr++;
     const double ms = std::chrono::duration<double, std::milli>(now - last).count(); last = now;
     const double c[6] = {g_tbDxt, g_tbChk, g_tbTexel, g_tbUp, g_sHash, ::GpuRingBusyMsPub()};
     double room = 0, blk = 0; long nb = 0;
@@ -1843,13 +2019,14 @@ void PreFeedTick()
     const uint32_t keepHash = g_curPsHash;
     for (int k = 0; k < 4 && state == 1; k++)
     {
-        const std::string src = GenFS(ps[next], pass & 1, pass < 2);   // 30AN: primero las variantes sin fsw (casi todas), luego las otras
-        fed++;
-        if (++next == ps.size()) { next = 0; if (++pass == 4) state = 2; }
+        const std::string src = GenFS(ps[next], pass & 1, pass < 2 || pass == 4, kAlfaPre, pass == 4 ? 25 : 17);   // 30AN: primero las variantes sin fsw (casi todas), luego las otras
+        fed++; const bool sobra = pass == 4 && src.find("//PROFPRONTO") == std::string::npos;   // 30CH: quinta pasada: los que llevan discard, con la prueba temprana
+        if (++next == ps.size()) { next = 0; if (++pass == 5) state = 2; }
+        if (sobra) continue;
         if (::dkgl::Precompile(GL_FRAGMENT_SHADER, src)) break;
     }
     g_curPsHash = keepHash;
-    if (state == 2 || fed % 100 == 0) ::dkgl::PrecompileReport((int)ps.size() * 4, fed);
+    if (state == 2 || fed % 100 == 0) ::dkgl::PrecompileReport((int)ps.size() * 5, fed);
 #endif
 }
 
@@ -1862,6 +2039,9 @@ VsObj& GetVS(const std::vector<uint32_t>& vs)
     V.key = key; V.hash = HashV(vs);
     Gen g;
     V.src = GenVS(vs, g);
+#ifndef __SWITCH__
+    if (V.hash == 0xC30D4280u) { V.src.insert(V.src.find('\n') + 1, "#extension GL_ARB_gpu_shader5 : enable\ninvariant gl_Position;\n"); for (size_t q = 0; (q = V.src.find("  vec4 oP = ", q)) != std::string::npos; q += 20) V.src.insert(q + 2, "precise "); }   // 30CI: dos programas distintos tienen que dar la misma posicion (en la Switch el de vertices se compila una sola vez)
+#endif
     {   // 29CR: que constantes lee el shader (vC[N]); con direccionamiento relativo (vC[(N+a0)&255]) se copian todas
         bool used[256] = {}; bool rel = false; size_t p = 0;
         while ((p = V.src.find("vC[", p)) != std::string::npos)
@@ -1907,17 +2087,22 @@ VsObj& GetVS(const std::vector<uint32_t>& vs)
     return V;
 }
 
-Prog& GetProg(const std::vector<uint32_t>& ps, VsObj* V = nullptr, bool noAT = false, bool noSw = false)
+static struct { bool noAT, noSw; uint32_t alfa; int capa; Prog* P; } g_ultVar;   // 30CI: variante del ultimo dibujo
+static const Prog* g_capaAct = nullptr;   // 30CG: el dibujo actual usa la variante de capa del suelo
+Prog& GetProg(const std::vector<uint32_t>& ps, VsObj* V = nullptr, bool noAT = false, bool noSw = false, uint32_t alfa = kAlfaGen, int capa = 0)
 {
     uint64_t key = ((uint64_t)HashSh(ps) << 32) | (uint32_t)ps.size();
     if (V) key ^= V->key * 0x9E3779B97F4A7C15ull + 0x5851F42D4C957F2Dull;
     if (noSw) key ^= 0x5E1ECC1070000B5Dull;   // 30AN: variante sin fsw
     if (noAT) key ^= 0xA17E57D15CA2D000ull;   // 29EX: variante sin discard
+    if (alfa != kAlfaGen) key ^= (noAT ? 33 : alfa + 1) * 0xC2B2AE3D27D4EB4Full;   // 30CF: prueba de alfa fija
+    if (capa) key ^= (uint64_t)capa * 0x71C3A55E90D2B64Full;   // 30CG: capas del suelo
     auto it = g_progs.find(key);
     if (it != g_progs.end()) return it->second;
     Prog& P = g_progs[key];
-    auto t0 = std::chrono::steady_clock::now();
-    std::string src = g_interp ? BuildFS() : GenFS(ps, noAT, noSw);
+    auto t0 = RClk::now();
+    std::string src = g_interp ? BuildFS() : GenFS(ps, noAT, noSw, alfa, capa);
+    P.kill = src.find("killed = true") != std::string::npos;
     {   // 29CS: constantes uC[N] que lee el shader de pixeles (con direccionamiento relativo: todas)
         bool used[256] = {}; bool rel = false; size_t p = 0;
         while ((p = src.find("uC[", p)) != std::string::npos)
@@ -1934,6 +2119,7 @@ Prog& GetProg(const std::vector<uint32_t>& ps, VsObj* V = nullptr, bool noAT = f
         {
             P.cAll = false; for (auto& m : P.cMask) m = 0;
             for (int i = 0; i < 256; i++) if (used[i]) P.cMask[i >> 6] |= 1ull << (i & 63);
+            P.cTrozos = 0; for (int i = 0; i < 256; i++) if (used[i]) P.cTrozos |= 1ull << (i >> 2);   // 30CB: en trozos de 4 constantes
             for (int i = 0; i < 256; ) { if (!used[i]) { i++; continue; } int j = i; while (j < 256 && used[j]) j++; P.cRanges.push_back({i, j}); i = j; }
         }
     }
@@ -2004,7 +2190,7 @@ Prog& GetProg(const std::vector<uint32_t>& ps, VsObj* V = nullptr, bool noAT = f
     bi = glGetUniformBlockIndex(prog, "VCB"); if (bi != 0xFFFFFFFFu) glUniformBlockBinding(prog, bi, 2);
     { GLint l = glGetUniformLocation(prog, "uVB"); if (l >= 0) glUniform1i(l, 16); }
     std::fprintf(stderr, "[gl] shader de pixeles %08X (%zu dwords) %s en %.0f ms\n", (unsigned)HashV(ps), ps.size(), fromCache ? "cargado de la cache" : "compilado",
-                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                 std::chrono::duration<double, std::milli>(RClk::now() - t0).count());
     return P;
 }
 
@@ -2192,7 +2378,7 @@ void FrameStart()
         }
     }
     static int frames = 0;
-    static auto tFps = std::chrono::steady_clock::now();
+    static auto tFps = RClk::now();
     static long lvs = 0, lvt = 0;
     static double l0 = 0, l1 = 0, l2 = 0, l3 = 0, l4 = 0, l5 = 0, l6 = 0, l7 = 0; static long ln = 0, lt = 0; static double m0 = 0, m1 = 0, m2 = 0, m3 = 0, m4 = 0, m6 = 0; static long m5 = 0, m7 = 0, m8 = 0;
     QFrame();
@@ -2201,7 +2387,7 @@ void FrameStart()
         QReport(frames ? 120 : 0);
         std::fprintf(stderr, "[gl] ultimos 120 fotogramas, por fotograma: vertices %.1f ms, geometria->bufer %.1f ms, estado/texturas %.1f ms, envio (glDraw) %.1f ms, textura %.1f ms, volcado del frontbuffer %.1f ms, resolves %.1f ms; %ld dibujos, %ld triangulos; %zu texturas (%zu MB); estado desglosado: programa %.1f, constantes %.1f, texturas %.1f (comprobar contenido %.1f ms en %ld texturas, leer registros %.1f), salida %.1f ms; resolves descartados por tamano %ld, por cambio de contenido %ld; %.1f fps; vertices en la GPU en %ld dibujos; planos de video usados %ld\n",
                      (g_msVert - l0) / 120, (g_msGeom - l1) / 120, (g_msState - l2) / 120, (g_msSubmit - l3) / 120, (g_msTex - l4) / 120, (g_msFlush - l5) / 120, (g_msResolve - l6) / 120, (g_nDrawGL - ln) / 120, (g_nTris - lt) / 120, g_tex.size(), g_texMem >> 20, (g_sProg - m0) / 120, (g_sUbo - m1) / 120, (g_sTex - m2) / 120, (g_sHash - m4) / 120, (g_nHash - m5) / 120, (g_sLoad - m6) / 120, (g_sOut - m3) / 120, g_nDropSize - m7, g_nDropHash - m8,
-                     120.0 / std::max(1e-6, std::chrono::duration<double>(std::chrono::steady_clock::now() - tFps).count()), (g_nVsGpu - lvs) / 120, g_nVideoTex - lvt);
+                     120.0 / std::max(1e-6, std::chrono::duration<double>(RClk::now() - tFps).count()), (g_nVsGpu - lvs) / 120, g_nVideoTex - lvt);
         { static double f0 = 0, w0 = 0; static long u0 = 0, h0 = 0, hl0 = 0, mh0 = 0;
           std::fprintf(stderr, "[estado] texturas por fotograma: %.0f usadas, %.0f por la cache (%.0f de la tabla del fotograma), %.0f busquedas del HUD; buscar %.2f ms, modos y uniform %.2f ms\n",
                        (g_nTexUsed - u0) / 120.0, (g_nUnitHit - h0) / 120.0, (g_nMapHit - mh0) / 120.0, (g_nHudLook - hl0) / 120.0, (g_sFind - f0) / 120, (g_sSwz - w0) / 120);
@@ -2210,7 +2396,7 @@ void FrameStart()
         lvs = g_nVsGpu; lvt = g_nVideoTex;
         if (g_idxMap) { static long h0 = 0, m0 = 0; std::fprintf(stderr, "[gl] cache de indices (120 fotogramas): %ld aciertos, %ld guardados; %zu entradas, %zu de %zu MB en la GPU; cambiantes %ld, vaciados %ld, llena %ld\n",
                              g_idxHit - h0, g_idxMiss - m0, g_idxCache.size(), g_idxOff >> 20, g_idxCap >> 20, g_idxDynN, g_idxReset, g_idxFull); h0 = g_idxHit; m0 = g_idxMiss; }
-        tFps = std::chrono::steady_clock::now();
+        tFps = RClk::now();
         m0 = g_sProg; m1 = g_sUbo; m2 = g_sTex; m3 = g_sOut; m4 = g_sHash; m5 = g_nHash; m6 = g_sLoad; m7 = g_nDropSize; m8 = g_nDropHash;
         {   static long a0 = 0, a1 = 0, a2[8] = {}, a3 = 0;
             std::fprintf(stderr, "[vbzona] 120 fotogramas: %ld dibujos con vertices en la GPU, %ld a la zona fija; rechazos: rango %ld, pequenos %ld, memoria %ld, cambiantes %ld, copia de bloqueo encima %ld, llena %ld, otros %ld; cambios de textura de vertices %ld (%.1f por fotograma); total cambios sin bloqueo: %ld vistos por la muestra, %ld no vistos\n",
@@ -2225,7 +2411,7 @@ void FrameStart()
     ++frames;
     {   // 22AM: momento del primer fotograma "de escena" (150 dibujos o mas), para los volcados de diagnostico
         static long lastN = 0;
-        if (g_nDrawGL - lastN >= 150 && g_sceneT0.time_since_epoch().count() == 0) g_sceneT0 = std::chrono::steady_clock::now();
+        if (g_nDrawGL - lastN >= 150 && g_sceneT0.time_since_epoch().count() == 0) g_sceneT0 = RClk::now();
         lastN = g_nDrawGL;
     }
     PcHaz();
@@ -2318,18 +2504,31 @@ static inline uint32_t TexModes(uint32_t sg, uint32_t fmt)
     if (!b8) for (int k = 0; k < 4; k++) if (((sg >> (2 * k)) & 3) == 1) sg &= ~(3u << (2 * k));
     return sg;
 }
+// 30CB (prueba, OBLIVION_CTEVERIF=1): cuando se reutiliza el bloque de constantes ya enlazado, ¿son de verdad las mismas que hay ahora?
+static const bool g_cteVerif = std::getenv("OBLIVION_CTEVERIF") != nullptr; static uint32_t g_cteEnlazadas[1024];
+static void CteVerif(const std::vector<std::pair<int, int>>& rg, bool todas, const uint32_t* c)
+{
+    static long n = 0, mal = 0; n++; bool ok = true;
+    if (todas) ok = std::memcmp(g_cteEnlazadas, c, 4096) == 0;
+    else for (const auto& r : rg) if (std::memcmp(g_cteEnlazadas + 4 * r.first, c + 4 * r.first, (size_t)(r.second - r.first) * 16)) ok = false;
+    if (!ok && mal++ < 20) std::fprintf(stderr, "[cteverif] DISTINTAS en el dibujo %ld\n", n);
+    if (n % 50000 == 1) std::fprintf(stderr, "[cteverif] %ld reutilizaciones comprobadas, %ld malas\n", n, mal);
+}
 static bool PrepState(const uint32_t* regs, const std::vector<uint32_t>& ps, VsObj* V = nullptr)
 {
-    auto t0 = std::chrono::steady_clock::now();
-    struct TS { std::chrono::steady_clock::time_point t; ~TS() { g_msState += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); } } ts{t0};
+    auto t0 = RClk::now();
+    struct TS { RClk::time_point t; ~TS() { g_msState += std::chrono::duration<double, std::milli>(RClk::now() - t).count(); } } ts{t0};
     // shader y constantes
-    auto lp = [&]() { auto n = std::chrono::steady_clock::now(); double d = std::chrono::duration<double, std::milli>(n - t0).count(); t0 = n; return d; };
-    t0 = std::chrono::steady_clock::now();
+    auto lp = [&]() { auto n = RClk::now(); double d = std::chrono::duration<double, std::milli>(n - t0).count(); t0 = n; return d; };
+    t0 = RClk::now();
     // 29EX: prueba de alfa (o alfa a cobertura con umbral) activa en este dibujo: si no, la variante del shader sin discard
     static const bool kAT = [] { const char* e = std::getenv("OBLIVION_ALPHATEST"); return !(e && std::atoi(e) == 0); }();
     static const bool kA2C = [] { const char* e = std::getenv("OBLIVION_A2C"); return !e || std::atof(e) > 0.0; }();
     static const bool kNoDisc = [] { const char* e = std::getenv("OBLIVION_SINDISCARD"); return !(e && std::atoi(e) == 0); }();
-    const bool atOn = kAT && ((regs[0x2202] & 8u) || ((regs[0x2202] & 16u) && kA2C));
+    static const bool kAlfaFija = [] { const char* e = std::getenv("OBLIVION_ALFAFIJA"); return !(e && std::atoi(e) == 0); }();   // 30CF
+    const uint32_t atBits = regs[0x2202] & 31u;
+    const bool atSiempre = kAlfaFija && (atBits & 15u) == 15u;   // comparacion "siempre pasa": como si no hubiera prueba
+    const bool atOn = kAT && (((atBits & 8u) && !atSiempre) || ((atBits & 16u) && kA2C));
     // 30AN: ¿alguna textura de este dibujo lleva modos de lectura (signo/desplazado/gamma)? Si no, la variante sin fsw. En la Switch el
     // orden de canales lo pone el descriptor de la textura; en OpenGL (PC) solo si ademas todas vienen en el orden normal.
     bool noSw = false; static const bool kSwzHw = [] { const char* e = std::getenv("OBLIVION_SWZHW"); return !(e && std::atoi(e) == 0); }();
@@ -2349,7 +2548,23 @@ static bool PrepState(const uint32_t* regs, const std::vector<uint32_t>& ps, VsO
 #endif
         }
     }
-    Prog& P = GetProg(ps, V, kNoDisc && !atOn, noSw);
+    static const bool kCapas = [] { const char* e = std::getenv("OBLIVION_CAPAS"); return !(e && std::atoi(e) == 0); }();   // 30CG
+    int capa = ::g_abHierba.load(std::memory_order_relaxed) == 1 ? 4 : 0; bool esCapa = false;   // 4 = (prueba A/B) sin nada de la 30CG
+    if (!capa && kCapas && !atOn && !g_interp && regs[0x2201] == 0x07060706u)   // mezcla normal: con alfa 0 el destino no cambia
+    {
+        static std::unordered_map<uint64_t, bool> es; const uint64_t k = ((uint64_t)HashSh(ps) << 32) | (uint32_t)ps.size(); const auto f = es.find(k);
+        if (f != es.end()) esCapa = f->second;
+        else { const uint32_t h = g_curPsHash; esCapa = es[k] = GenFS(ps, true, true, kAlfaPre, true).find("float op = ") != std::string::npos; g_curPsHash = h; }
+        if (esCapa) capa = 1;
+    }
+    {   // 30CH: capa += 16: lo nuevo de la 30CH; += 8: el dibujo compara profundidad sin escribirla y sin plantilla (prueba temprana)
+        static const bool kPronto = [] { const char* e = std::getenv("OBLIVION_PROFPRONTO"); return !(e && std::atoi(e) == 0); }();
+        const bool soloLee = !g_noZ && (regs[0x2200] & 7u) == 2u; const int ab = ::g_abHierba.load(std::memory_order_relaxed);
+        if (ab == 0 && !g_interp && (atOn || esCapa)) { if (esCapa ? kPronto && soloLee : true) capa |= 16; if (kPronto && soloLee && !esCapa) capa |= 8; }
+    }
+    if (capa == 4 && !atOn) capa = 0;
+    g_ultVar = {kNoDisc && !atOn, noSw, kAlfaFija && kAT && !g_interp ? atBits : kAlfaGen, capa, nullptr};
+    Prog& P = GetProg(ps, V, kNoDisc && !atOn, noSw, kAlfaFija && kAT && !g_interp ? atBits : kAlfaGen, capa); g_ultVar.P = &P; g_capaAct = esCapa ? &P : nullptr;
     if (P.bad) { g_failWhy = "PrepState#1"; return false; }
     GcProg(P.id);
     if (g_interp)
@@ -2389,8 +2604,42 @@ static bool PrepState(const uint32_t* regs, const std::vector<uint32_t>& ps, VsO
     static uint32_t lastCb[1024 + 12]; static uint64_t lastMask[4]; static uint32_t lastCbFrame = 0xFFFFFFFFu; static GLuint lastCbBuf = 0; static uint64_t nCbSame = 0, nCbTot = 0;
     nCbTot++;
     const bool part = kCMaskP && !P.cAll;
+    size_t ro = SIZE_MAX; bool hecho = false;
+    if (g_rapido && g_rings && kGlCache)
+    {   // 30CB: copia sombra (lastCb) al dia solo en los trozos que el juego ha escrito desde el dibujo anterior; si ninguno de los que lee
+        // el shader ha cambiado de verdad, vale el bloque ya enlazado. Si no, UNA copia de los registros al anillo. Antes: con los shaders de
+        // luces (que leen todas) se copiaban 4 KB tres veces por dibujo.
+        static bool ini = false; static uint64_t viejos = 0;   // viejos: trozos cambiados desde que se escribio el bloque enlazado
+        uint64_t w = ini ? g_cteEscritas[1] : ~0ull; ini = true; g_cteEscritas[1] = 0;
+        for (; w; w &= w - 1)
+        {
+            const int k = __builtin_ctzll(w); uint64_t a[8], b[8]; std::memcpy(a, lastCb + 16 * k, 64); std::memcpy(b, creg + 16 * k, 64);
+            uint64_t x = 0; for (int i = 0; i < 8; i++) x |= a[i] ^ b[i];
+            if (x) { std::memcpy(lastCb + 16 * k, b, 64); viejos |= 1ull << k; }
+        }
+        static uint32_t lastCola[12];
+        bool igual = lastCbFrame == g_frameNo && lastCbBuf == g_ringPcb.Buf() && !(viejos & P.cTrozos) && std::memcmp(lastCola, cbuf + 1024, 48) == 0;
+        for (int k = 0; k < 4 && igual; k++) if (P.cMask[k] & ~lastMask[k]) igual = false;
+        if (igual) { nCbSame++; hecho = true; if (g_cteVerif) CteVerif(P.cRanges, P.cAll, creg); }
+        else
+        {
+            uint8_t* dst = nullptr; ro = g_ringPcb.Reserve(sizeof cbuf, 256, &dst);
+            if (ro != SIZE_MAX)
+            {
+                if (part) { for (const auto& r : P.cRanges) std::memcpy(dst + 16 * r.first, creg + 4 * r.first, (size_t)(r.second - r.first) * 16); std::memcpy(lastMask, P.cMask, sizeof lastMask); }
+                else { std::memcpy(dst, creg, 4096); for (auto& m : lastMask) m = ~0ull; }
+                std::memcpy(dst + 4096, cbuf + 1024, 48); std::memcpy(lastCola, cbuf + 1024, 48);
+                glBindBufferRange(GL_UNIFORM_BUFFER, 0, g_ringPcb.Buf(), (GLintptr)ro, sizeof cbuf);
+                viejos = 0; lastCbFrame = g_frameNo; lastCbBuf = g_ringPcb.Buf(); hecho = true;
+                if (g_cteVerif) std::memcpy(g_cteEnlazadas, creg, 4096);
+            }
+            else lastCbFrame = 0xFFFFFFFFu;   // (anillo lleno: sigue por el camino de antes, que deja lo enlazado sin marcar)
+        }
+    }
+    const bool rapidoFallo = g_rapido && g_rings && kGlCache && !hecho;
+    if (!hecho) {
     if (!part) needFull();
-    bool cbSame = kGlCache && g_rings && lastCbFrame == g_frameNo && lastCbBuf == g_ringPcb.Buf() && std::memcmp(lastCb + 1024, cbuf + 1024, 12 * 4) == 0;
+    bool cbSame = !rapidoFallo && kGlCache && g_rings && lastCbFrame == g_frameNo && lastCbBuf == g_ringPcb.Buf() && std::memcmp(lastCb + 1024, cbuf + 1024, 12 * 4) == 0;
     if (cbSame)
     {
         for (int k = 0; k < 4; k++) if (P.cMask[k] & ~lastMask[k]) cbSame = false;   // el rango enlazado no tiene todas las que hacen falta
@@ -2398,9 +2647,8 @@ static bool PrepState(const uint32_t* regs, const std::vector<uint32_t>& ps, VsO
         else if (cbSame) for (const auto& r : P.cRanges) if (std::memcmp(lastCb + 4 * r.first, creg + 4 * r.first, (size_t)(r.second - r.first) * 16) != 0) { cbSame = false; break; }
     }
     if ((nCbTot & ((1u << 17) - 1)) == 0) std::fprintf(stderr, "[gl] constantes de pixeles reutilizadas en %llu de %llu dibujos\n", (unsigned long long)nCbSame, (unsigned long long)nCbTot);
-    size_t ro = SIZE_MAX;
     if (cbSame) { nCbSame++; ro = SIZE_MAX - 1; }
-    else if (g_rings)
+    else if (g_rings && !rapidoFallo)
     {
         if (part)
         {
@@ -2431,6 +2679,7 @@ static bool PrepState(const uint32_t* regs, const std::vector<uint32_t>& ps, VsO
         glBindBufferRange(GL_UNIFORM_BUFFER, 0, g_ubo, (GLintptr)g_uboOff, sizeof cbuf);
         g_uboOff += kUboStep; lastCbFrame = 0xFFFFFFFFu;
     }
+    }
     g_sUbo += lp();
     // texturas
     // 29IR: antes se recorria el shader entero en cada dibujo; el programa depende del shader de pixeles, asi que se guarda en el.
@@ -2460,9 +2709,9 @@ static bool PrepState(const uint32_t* regs, const std::vector<uint32_t>& ps, VsO
         if (uhit) { t = g_uc[i].t; okT = true; g_nUnitHit++; }
         else
         {
-        auto tl0 = std::chrono::steady_clock::now();
+        auto tl0 = RClk::now();
         okT = LoadTex(regs, i, t);
-        g_sLoad += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tl0).count();
+        g_sLoad += std::chrono::duration<double, std::milli>(RClk::now() - tl0).count();
         }
         {   // 24CM diagnostico: OBLIVION_TEXBINDLOG=<hash ps>: cada 120 fotogramas, como se resuelve cada textura de ese shader
             static const char* tb = std::getenv("OBLIVION_TEXBINDLOG");
@@ -2484,7 +2733,7 @@ static bool PrepState(const uint32_t* regs, const std::vector<uint32_t>& ps, VsO
                 if (it != g_caraRng.begin()) { --it; if (pa < it->first + it->second) { static std::map<uint64_t, int> vis; const uint32_t hp = HashV(ps); if (vis[((uint64_t)pa << 32) | hp]++ == 0) std::fprintf(stderr, "[caralog] LEIDA %08X (volcada %08X) %ux%u formato %u dim %u ranura %d ps %08X fotograma %u\n", pa, it->first, t.w, t.h, t.format, (fcw[5] >> 9) & 3, i, hp, g_frameNo); } }
             }
             GLuint id; bool mips = false;
-            auto tf0 = std::chrono::steady_clock::now();
+            auto tf0 = RClk::now();
             if (uhit && V && V->hash == 0x9B2CC948u)
             {   // 29GI: en los dibujos del HUD se busca siempre la textura y se compara con la de la cache por unidad
                 g_nHudLook++;
@@ -2501,7 +2750,7 @@ static bool PrepState(const uint32_t* regs, const std::vector<uint32_t>& ps, VsO
             if (kUnitCache) { UnitCache& uc = g_uc[i]; std::memcpy(uc.fc, fcw, sizeof uc.fc); uc.frame = g_frameNo; uc.gen = g_texGen; uc.id = id; uc.mips = mips; uc.t = t; uc.ok = true;
                               if (kTexMapa) { if (g_fcMapFrame != g_frameNo || g_fcMapGen != g_texGen) { g_fcMap.clear(); g_fcMapFrame = g_frameNo; g_fcMapGen = g_texGen; } g_fcMap[FcKey(fcw)] = uc; } }
             }
-            g_sFind += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf0).count(); g_nTexUsed++;
+            g_sFind += std::chrono::duration<double, std::milli>(RClk::now() - tf0).count(); g_nTexUsed++;
             glBindTexture(GL_TEXTURE_2D, id);
             // el estado de muestreo va en un "sampler" por unidad (varias unidades pueden compartir la misma textura)
             key = 0x80000000u | (t.magFilter == 0 ? 0 : 1) | ((t.clampX > 1 ? 2 : t.clampX) << 1) | ((t.clampY > 1 ? 2 : t.clampY) << 3) | (mips ? 0x20 : 0);
@@ -2536,7 +2785,7 @@ static bool PrepState(const uint32_t* regs, const std::vector<uint32_t>& ps, VsO
             if (!kGlCache || !g_gc.samp[i]) { glBindSampler(i, g_samp[i]); g_gc.samp[i] = true; }
         }
     }
-    auto tsw0 = std::chrono::steady_clock::now();
+    auto tsw0 = RClk::now();
     {   // 29ET: cuantas texturas usadas leen con el orden normal sin modos (esas se saltan fsw en el shader)
         static long nId = 0, nAll = 0;
         for (int i = 0; i < 16; i++) if (used & (1u << i)) { nAll++; if (swz[i] == 1672) nId++; }
@@ -2560,7 +2809,7 @@ static bool PrepState(const uint32_t* regs, const std::vector<uint32_t>& ps, VsO
     {
         glUniform1iv(P.locSwz, 16, swz); std::memcpy(P.lastSwz, swz, sizeof swz); P.swzSet = true;
     }
-    g_sSwz += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tsw0).count();
+    g_sSwz += std::chrono::duration<double, std::milli>(RClk::now() - tsw0).count();
     g_sTex += lp();
     // estado de salida
     BindTarget(regs);
@@ -2745,8 +2994,8 @@ bool Draw(const uint32_t* regs, const std::vector<uint32_t>& ps, const std::vect
 {
     const float tgtH = IsShadowTarget(regs) ? (float)kShH : (float)FBH;
     if (!g_ok || ps.size() > 4096 || v3.empty()) return false;
-    auto t0 = std::chrono::steady_clock::now();
-    auto lap = [&]() { auto n = std::chrono::steady_clock::now(); double d = std::chrono::duration<double, std::milli>(n - t0).count(); t0 = n; return d; };
+    auto t0 = RClk::now();
+    auto lap = [&]() { auto n = RClk::now(); double d = std::chrono::duration<double, std::milli>(n - t0).count(); t0 = n; return d; };
     // geometria
     const int stride = 4 + 4 * kMaxAttr;
     g_vb.resize(v3.size() * stride);
@@ -2829,8 +3078,8 @@ bool DrawIdx(const uint32_t* regs, const std::vector<uint32_t>& ps, const Vtx* u
 {
     const float tgtH = IsShadowTarget(regs) ? (float)kShH : (float)FBH;
     if (!g_ok || ps.size() > 4096 || !nu || el.size() < 3) { g_failWhy = "DrawIdx#1"; return false; }
-    auto t0 = std::chrono::steady_clock::now();
-    auto lap = [&]() { auto n = std::chrono::steady_clock::now(); double d = std::chrono::duration<double, std::milli>(n - t0).count(); t0 = n; return d; };
+    auto t0 = RClk::now();
+    auto lap = [&]() { auto n = RClk::now(); double d = std::chrono::duration<double, std::milli>(n - t0).count(); t0 = n; return d; };
     const int stride = 4 + 4 * ni;
     g_vb.resize(nu * stride);
     std::vector<uint8_t> bad(nu, 0);
@@ -2855,7 +3104,7 @@ bool DrawIdx(const uint32_t* regs, const std::vector<uint32_t>& ps, const Vtx* u
         if (x0 <= 0.0f && y0 <= 0.0f && x1 >= g_pc.gx && y1 >= g_pc.gy && g_ib.size() == 6 && (regs[0x2082] & 0x7FFF) >= 1024 && ((regs[0x2082] >> 16) & 0x7FFF) >= 600 && !(regs[0x2081] & 0x7FFF7FFFu)) { g_pc.on = false; g_mnN[1]++; }
     }
     if (!PrepState(regs, ps)) { g_failWhy = "DrawIdx#2"; return false; }
-    t0 = std::chrono::steady_clock::now();
+    t0 = RClk::now();
     SetAttribs(stride, ni); GcClip(false);
     QBegin();
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(nu * stride * 4), g_vb.data(), GL_STREAM_DRAW);
@@ -3014,10 +3263,13 @@ static inline void VbRecorta(int64_t& lo, int64_t& hi, uint32_t fc1)
 }
 static bool PrepVS(const uint32_t* regs, VsObj& V, uint32_t minIdx, uint32_t maxIdx, bool clip, VcbData& d)
 {
-    auto pv0 = std::chrono::steady_clock::now();
-    auto pvLap = [&](int k) { auto n = std::chrono::steady_clock::now(); g_pvT[k] += std::chrono::duration<double, std::milli>(n - pv0).count(); pv0 = n; };
+    auto pv0 = RClk::now();
+    auto pvLap = [&](int k) { auto n = RClk::now(); g_pvT[k] += std::chrono::duration<double, std::milli>(n - pv0).count(); pv0 = n; };
     static const bool kCMask = [] { const char* e = std::getenv("OBLIVION_CMASK"); return !(e && std::atoi(e) == 0); }();
-    if (!kCMask || V.cAll) { std::memcpy(d.c, regs + 0x4000, 1024 * 4); g_pvCB += 4096; }
+    // 30CB: las constantes ya no pasan por d.c: BindVS las copia de los registros al anillo (una copia en vez de dos)
+    static const bool kDc = !g_rapido || std::getenv("OBLIVION_HUDGEO");
+    if (!kDc && g_rings) {}
+    else if (!kCMask || V.cAll) { std::memcpy(d.c, regs + 0x4000, 1024 * 4); g_pvCB += 4096; }
     else for (const auto& r : V.cRanges) { std::memcpy(d.c + 4 * r.first, regs + 0x4000 + 4 * r.first, (size_t)(r.second - r.first) * 16); g_pvCB += (r.second - r.first) * 16; }
     std::memcpy(d.b, regs + 0x4900, 8 * 4);
     d.p0[0] = F(regs[0x210F]); d.p0[1] = F(regs[0x2110]); d.p0[2] = F(regs[0x2111]); d.p0[3] = F(regs[0x2112]);
@@ -3030,7 +3282,8 @@ static bool PrepVS(const uint32_t* regs, VsObj& V, uint32_t minIdx, uint32_t max
         const bool realClip = (vte & 0x400) && !(vte & 0x100) && !(vte & 0x200);
         d.m[2] = (zc && realClip && !(regs[0x2204] & 0x10000u)) ? 1u : 0u;
     }
-    std::memset(d.sl, 0, sizeof d.sl);
+    if (!kDc && g_rings) { for (const VSlot& sl : V.slots) if (sl.k < 96) std::memset(&d.sl[4 * sl.k], 0, 16); }   // 30CB: solo las que lee el shader
+    else std::memset(d.sl, 0, sizeof d.sl);
     if (maxIdx >= g_zeroN)
     {   // bufer de ceros para el atributo ficticio: un vec4 por indice posible
         if (maxIdx >= (1u << 22)) { g_failWhy = "PrepVS:indice"; return false; }
@@ -3344,12 +3597,26 @@ retry:
     return true;
 }
 static uint32_t g_maxIdx = 0;   // 30AO: mayor indice del dibujo actual
-static void BindVS(const VcbData& d, const VsObj* V = nullptr)
+static void BindVS(VcbData& d, const VsObj* V, const uint32_t* regs)
 {
     InitRings();
     static const bool kCMask = [] { const char* e = std::getenv("OBLIVION_CMASK"); return !(e && std::atoi(e) == 0); }();
     size_t ro = SIZE_MAX;
-    if (g_rings && kCMask && V && !V->cAll)
+    static const bool kDc = !g_rapido || std::getenv("OBLIVION_HUDGEO");
+    if (!kDc && g_rings)
+    {   // 30CB: de los registros al anillo, y del resto solo lo que lee el shader
+        uint8_t* dst = nullptr; ro = g_ringVcb.Reserve(sizeof d, 256, &dst);
+        const uint32_t* rc = regs + 0x4000;
+        if (ro != SIZE_MAX)
+        {
+            if (!kCMask || V->cAll) { std::memcpy(dst, rc, 4096); g_pvCB += 4096; }
+            else for (const auto& r : V->cRanges) { std::memcpy(dst + 16 * r.first, rc + 4 * r.first, (size_t)(r.second - r.first) * 16); g_pvCB += (r.second - r.first) * 16; }
+            std::memcpy(dst + offsetof(VcbData, b), (const uint8_t*)&d + offsetof(VcbData, b), offsetof(VcbData, sl) - offsetof(VcbData, b));
+            for (const VSlot& sl : V->slots) if (sl.k < 96) std::memcpy(dst + offsetof(VcbData, sl) + 16 * sl.k, &d.sl[4 * sl.k], 16);
+        }
+        else std::memcpy(d.c, rc, 4096);   // anillo lleno o sin mapear: por el camino de antes
+    }
+    else if (g_rings && kCMask && V && !V->cAll)
     {   // 29CR: solo las constantes que lee el shader y el resto de campos (el resto del bloque se queda sin escribir: no se lee)
         uint8_t* dst = nullptr; ro = g_ringVcb.Reserve(sizeof d, 256, &dst);
         if (ro != SIZE_MAX)
@@ -3611,11 +3878,115 @@ static void HudGeoCheck(const uint32_t* regs, const VsObj& V, const std::vector<
     if (g_frameNo - lclean >= 600) { lclean = g_frameNo; for (auto it = hist.begin(); it != hist.end();) { if (g_frameNo - it->second.s[0].f > 300) it = hist.erase(it); else ++it; } }
 }
 
+// 30CG: capas del suelo: lista de indices sin los triangulos en los que la capa vale 0 en los tres vertices (no pintan nada: ver GenFS). En el
+// bosque son ~3 de cada 4. Se hace una vez por trozo de terreno y capa. Valida mientras sigan siendo los mismos indices (posicion en la zona
+// fija de indices) y los mismos vertices (posicion en la zona fija de vertices, que cambia si el juego los toca: PrepVS).
+// 30CG: ¿se puede recortar este dibujo al cono de la luz? Solo la sombra sobre la hierba, con las constantes y la prueba de alfa esperadas
+static bool RecorteSombra(const uint32_t* regs, const VsObj& V, const std::vector<uint32_t>& ps)
+{
+    if (V.hash != kVsSombraHierba) return false;
+    static const bool on = [] { const char* e = std::getenv("OBLIVION_SOMBRACLIP"); return !(e && std::atoi(e) == 0); }();
+    if (!on || ::g_abHierba.load(std::memory_order_relaxed) || HashV(ps) != kPsSombraHierba) return false;
+    const float* v = (const float*)(regs + 0x4000); const float* c = (const float*)(regs + 0x4400); float ref; std::memcpy(&ref, &regs[0x210E], 4);
+    if ((regs[0x2202] & 15u) != 12u || !(ref >= 0.0f)) return false;   // alfa > ref: fuera del cono el alfa es 0
+    if (c[254 * 4] != 0.5f || c[255 * 4] != 0.0f || c[255 * 4 + 1] != 1.0f) return false;
+    // z >= 0 tiene que implicar w > 0: z = k*w - algo positivo
+    const float *a = v + 12, *w = v + 24; const float ww = w[0] * w[0] + w[1] * w[1] + w[2] * w[2]; if (!(ww > 1e-6f)) return false;
+    const float k = (a[0] * w[0] + a[1] * w[1] + a[2] * w[2]) / ww; if (!(k > 0.5f)) return false;
+    for (int i = 0; i < 3; i++) if (std::fabs(a[i] - k * w[i]) > 1e-3f * k) return false;
+    return true;
+}
+// 30CI: hierba ordenada: cada dibujo lleva hasta ~230 matas mezcladas, cercanas y lejanas. Con los indices de cada una se hace una lista nueva:
+// 1) matas opacas (aun no se desvanecen: VS, distancia < vC[5].z) de cerca a lejos; 2) las que se desvanecen, en su orden; las ya invisibles
+// (distancia > vC[5].z + vC[5].w: alfa 0, el shader las descarta enteras) no se mandan.
+// Las opacas admiten ademas dos pasadas: ~8 briznas tapadas por punto visible y, como el shader descarta (huecos), la GPU las ilumina todas. Primero
+// solo profundidad (una textura) y despues el color con profundidad IGUAL probada antes del shader: solo lo que se ve.
+// OBLIVION_HIERBA2P: 0 = como siempre, 1 = solo ordenar y quitar, 2 = y dos pasadas.
+struct Hierba { int modo = 0; size_t cerca = 0, lejos = 0; std::vector<uint16_t> idx; };
+static bool OrdenaHierba(const uint32_t* regs, const VsObj& V, const std::vector<uint32_t>& ps, const IdxSrc* in, const std::vector<uint32_t>& el, uint32_t minIdx, uint32_t maxIdx, Hierba& h)
+{
+    h.modo = 0; if (V.hash != 0xC30D4280u) return false;
+    static const int kM = [] { const char* e = std::getenv("OBLIVION_HIERBA2P"); if (e) return std::atoi(e);
+#ifdef __SWITCH__
+        return 2;
+#else
+        return 1;   // (PC, D3D12 de Intel: con el color apagado el controlador no escribe la profundidad de un shader que descarta y la hierba desaparece)
+#endif
+    }();
+    const int ab = ::g_abOrden.load(std::memory_order_relaxed), modo = ab == 1 ? 1 : ab == 2 ? 0 : kM;
+    if (!modo || ::g_abHierba.load(std::memory_order_relaxed) || ::g_abVar.load(std::memory_order_relaxed) || HashV(ps) != 0x952F506Cu || maxIdx >= 65536) return false;
+    if ((regs[0x2200] & 0x77u) != 0x66u || (regs[0x2202] & 15u) != 12u || regs[0x2201] != 0x07060706u || !g_ultVar.P || g_ultVar.P->kill || g_noZ) return false;   // GEQUAL escribiendo, sin plantilla
+    const float* v = (const float*)(regs + 0x4000); const float per = v[7 * 4 + 1], ini = v[5 * 4 + 2], lar = v[5 * 4 + 3]; if (!(per >= 1.0f) || v[5 * 4] != 0.0f || v[5 * 4 + 1] != 0.0f || !(lar > 0.0f)) return false;
+    const uint32_t a = (uint32_t)(minIdx / per), b = (uint32_t)(maxIdx / per); if (b > 235 || b < a) return false;
+    static const float kMar = [] { const char* e = std::getenv("OBLIVION_HIERBAMARGEN"); return e ? (float)std::atof(e) : 150.0f; }();   // (tamano de una mata; con 100 cambian ya pixeles en la cuarta cifra)
+    float di[236]; uint8_t cl[236]; uint32_t ord[236]; int nc = 0;
+    for (uint32_t i = a; i <= b; i++)
+    {
+        const float* q = v + 4 * (16 + i); float d = 0; for (int r = 9; r <= 12; r++) { const float* m = v + 4 * r; const float c = m[0] * q[0] + m[1] * q[1] + m[2] * q[2] + m[3]; d += c * c; }
+        di[i] = std::sqrt(d); cl[i] = di[i] + kMar < ini ? 0 : di[i] - kMar > ini + lar ? 2 : 1; if (!cl[i]) ord[nc++] = i;
+    }
+    std::sort(ord, ord + nc, [&](uint32_t x, uint32_t y) { return di[x] < di[y]; });
+    static std::vector<uint16_t> src, f; static std::vector<uint16_t> t[236]; static uint16_t mata[65536]; static float perT = 0;
+    if (perT != per) { perT = per; for (uint32_t k = 0; k < 65536; k++) mata[k] = (uint16_t)std::min(65535.0f, k / per); }
+    const size_t n = in ? in->n : el.size(); src.resize(n); f.clear(); h.idx.clear();
+    if (!in) for (size_t k = 0; k < n; k++) src[k] = (uint16_t)el[k];
+    else if (!g_idxMap) return false;
+    else if (in->u16) std::memcpy(src.data(), g_idxMap + in->off, n * 2);
+    else for (size_t k = 0; k < n; k++) { uint32_t w; std::memcpy(&w, g_idxMap + in->off + k * 4, 4); src[k] = (uint16_t)w; }
+    for (int k = 0; k < nc; k++) t[ord[k]].clear();
+    for (size_t k = 0; k + 2 < n; k += 3)
+    {
+        const uint32_t m = mata[src[k]]; if (m != mata[src[k + 1]] || m != mata[src[k + 2]] || m < a || m > b) return false;
+        if (cl[m] == 2) continue; auto& o = cl[m] ? f : t[m]; o.insert(o.end(), &src[k], &src[k] + 3);
+    }
+    for (int k = 0; k < nc; k++) h.idx.insert(h.idx.end(), t[ord[k]].begin(), t[ord[k]].end());
+    h.cerca = h.idx.size(); h.idx.insert(h.idx.end(), f.begin(), f.end()); h.lejos = f.size(); h.modo = modo;
+    static long nd = 0, nt = 0, nC = 0, nL = 0; static uint32_t lf = 0; nd++; nt += (long)n / 3; nC += (long)h.cerca / 3; nL += (long)h.lejos / 3;
+    if (g_frameNo - lf >= 1800) { std::fprintf(stderr, "[hierba] 1800 fotogramas: %ld dibujos, %ld mil triangulos: %ld mil opacos, %ld mil se desvanecen, el resto invisibles\n", nd, nt / 1000, nC / 1000, nL / 1000); lf = g_frameNo; nd = nt = nC = nL = 0; }
+    return true;
+}
+static bool FiltraCapa(const uint32_t* regs, const VsObj& V, const IdxSrc& in, uint32_t minIdx, uint32_t maxIdx, IdxSrc& out, bool& vacio)
+{
+    static const bool on = [] { const char* e = std::getenv("OBLIVION_CAPASTRI"); return !(e && std::atoi(e) == 0); }();
+    if (!on || V.hash != 0x73424226u || !g_vbUseArena || !in.u16 || V.slots.size() != 1 || !g_idxMap || ::g_abHierba.load(std::memory_order_relaxed) == 1) return false;
+    uint32_t m = 0; for (int i = 0; i < 8; i++) if (regs[0x4400 + 12 + i] & 0x7FFFFFFFu) m |= 1u << i;   // selector: constantes 3 y 4
+    const VSlot& sl = V.slots[0]; const uint32_t fc0 = regs[0x4800 + 2 * sl.k], fc1 = regs[0x4801 + 2 * sl.k];
+    int64_t lo = (int64_t)minIdx * sl.stride + sl.lo, hi = (int64_t)maxIdx * sl.stride + sl.hi; VbRecorta(lo, hi, fc1);
+    const uint32_t a = Phys(fc0 & ~3u) + (uint32_t)lo * 4, n = (uint32_t)(hi - lo);
+    const auto pv = g_vbPers.find(((uint64_t)a << 32) | ((uint64_t)n << 2) | (fc1 & 3)); if (pv == g_vbPers.end() || pv->second.off == ~0u || pv->second.dyn || sl.stride != 26) return false;
+    struct E { uint32_t off, n; }; static std::unordered_map<uint64_t, E> c; static long rI = -1, rV = -1; static uint32_t fr = 0; static int enF = 0;
+    static long dib = 0, tri = 0, triQ = 0, vac = 0, hechos = 0; static uint32_t lf = 0;
+    if (rI != g_idxReset || rV != g_vbPReset) { c.clear(); rI = g_idxReset; rV = g_vbPReset; }
+    if (g_frameNo - lf >= 1800) { if (dib) std::fprintf(stderr, "[capas] 1800 fotogramas: %ld dibujos de capa, %ld mil triangulos, %ld mil quitados, %ld dibujos enteros de mas; %ld listas hechas, %zu guardadas\n", dib, tri / 1000, triQ / 1000, vac, hechos, c.size()); dib = tri = triQ = vac = 0; lf = g_frameNo; }
+    const uint64_t k = ((uint64_t)in.off << 34) ^ ((uint64_t)pv->second.off << 8) ^ m ^ ((uint64_t)minIdx * 0x9E3779B97F4A7C15ull);
+    auto it = c.find(k);
+    if (it == c.end())
+    {
+        if (fr != g_frameNo) { fr = g_frameNo; enF = 0; }
+        const size_t o = (g_idxOff + 3) & ~(size_t)3;
+        if (enF >= 12 || o + in.n * 2 > g_idxCap || GpuShadowOverlaps(a, n * 4)) return false;   // (pocas por fotograma: sin tirones; las demas, enteras de momento)
+        enF++; hechos++;
+        static std::vector<uint16_t> src, dst; static std::vector<uint8_t> pinta; src.resize(in.n); dst.clear(); std::memcpy(src.data(), g_idxMap + in.off, in.n * 2);
+        const uint32_t* v0 = (const uint32_t*)(g_base + Phys(fc0 & ~3u)); pinta.assign(maxIdx - minIdx + 1, 0);
+        for (uint32_t i = minIdx; i <= maxIdx; i++)
+        {
+            if (((int64_t)i + 1) * 26 > hi) { pinta[i - minIdx] = 1; continue; }   // (fuera del bufer: no se quita)
+            uint32_t w = 0; for (int q = 0; q < 8; q++) if (m >> q & 1) { uint32_t x; std::memcpy(&x, v0 + (size_t)i * 26 + 18 + q, 4); w |= x & 0xFFFFFF7Fu; }   // (orden de bytes de la Xbox: el signo es el bit 7)
+            pinta[i - minIdx] = w != 0;
+        }
+        for (size_t i = 0; i + 2 < src.size(); i += 3) if (pinta[src[i] - minIdx] | pinta[src[i + 1] - minIdx] | pinta[src[i + 2] - minIdx]) { dst.push_back(src[i]); dst.push_back(src[i + 1]); dst.push_back(src[i + 2]); }
+        std::memcpy(g_idxMap + o, dst.data(), dst.size() * 2); g_idxOff = o + dst.size() * 2;
+        it = c.emplace(k, E{(uint32_t)o, (uint32_t)dst.size()}).first;
+    }
+    dib++; tri += (long)(in.n / 3); triQ += (long)((in.n - it->second.n) / 3); vacio = !it->second.n; vac += vacio;
+    out = {in.buf, it->second.off, it->second.n, true}; return true;
+}
+
 bool DrawVS(const uint32_t* regs, const std::vector<uint32_t>& vs, const std::vector<uint32_t>& ps, const std::vector<uint32_t>& el,
             uint32_t minIdx, uint32_t maxIdx, bool clip, float halfOff = 0.0f)
 {
     const IdxSrc* isrc = g_idxSrc; g_idxSrc = nullptr;
-    const size_t nEl = isrc ? isrc->n : el.size();
+    size_t nEl = isrc ? isrc->n : el.size();
     if (!g_ok || !g_uboV || ps.size() > 4096 || nEl < 3) { g_failWhy = "DrawVS#1"; return false; }
     VsObj& V = GetVS(vs);
     if (V.bad) { g_failWhy = "DrawVS#2"; return false; }
@@ -3623,21 +3994,26 @@ bool DrawVS(const uint32_t* regs, const std::vector<uint32_t>& vs, const std::ve
         static const std::string skip = [] { const char* e = std::getenv("OBLIVION_GPUVS_SKIP"); return std::string(e ? e : ""); }();
         if (!skip.empty()) { char hx[16]; std::snprintf(hx, sizeof hx, "%08X", V.hash); if (skip.find(hx) != std::string::npos) { g_failWhy = "DrawVS#3"; return false; } }
     }
-    auto t0 = std::chrono::steady_clock::now();
-    auto lap = [&]() { auto n = std::chrono::steady_clock::now(); double dd = std::chrono::duration<double, std::milli>(n - t0).count(); t0 = n; return dd; };
+    auto t0 = RClk::now();
+    auto lap = [&]() { auto n = RClk::now(); double dd = std::chrono::duration<double, std::milli>(n - t0).count(); t0 = n; return dd; };
     static VcbData d;
     if (!PrepVS(regs, V, minIdx, maxIdx, clip, d)) { if (!g_failWhy || std::strncmp(g_failWhy, "PrepVS", 6)) g_failWhy = "DrawVS#4"; return false; }
-    { auto h0 = std::chrono::steady_clock::now(); HudGeoCheck(regs, V, ps, el, isrc, minIdx, maxIdx, d); g_pvT[3] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - h0).count(); }   // 29IF
+    { auto h0 = RClk::now(); HudGeoCheck(regs, V, ps, el, isrc, minIdx, maxIdx, d); g_pvT[3] += std::chrono::duration<double, std::milli>(RClk::now() - h0).count(); }   // 29IF
     d.p1[2] = halfOff;   // desplazamiento de medio pixel (D3D9) en pixeles
     d.p1[3] = IsShadowTarget(regs) && g_shFbo ? (float)kShH : 720.0f;   // alto del destino (23AV)
     g_msGeom += lap();
     if (!PrepState(regs, ps, &V)) { g_failWhy = "DrawVS#5"; return false; }
-    t0 = std::chrono::steady_clock::now();
-    g_maxIdx = maxIdx; BindVS(d, &V);
+    t0 = RClk::now();
+    const uint32_t mS = ::g_abVar.load(std::memory_order_relaxed) ? 1u : ModoSombra(); d.m[3] = RecorteSombra(regs, V, ps) ? mS : 0u;   // 30CG, 30CI
+    g_maxIdx = maxIdx; BindVS(d, &V, regs);
     {
         static const bool check = std::getenv("OBLIVION_GPUVS_CHECK") != nullptr;
         if (check && !isrc) { GLint cur = 0; glGetIntegerv(0x8B8D /*GL_CURRENT_PROGRAM*/, &cur); CheckVS(regs, vs, V, el, clip); glUseProgram((GLuint)cur); }
     }
+    const IdxSrc* entera = isrc; static const bool kDiag = std::getenv("OBLIVION_DIBLOG") != nullptr;
+    IdxSrc filt; if (isrc && g_capaAct) { bool vacio = false; if (FiltraCapa(regs, V, *isrc, minIdx, maxIdx, filt, vacio)) { if (vacio && !kDiag) return true; isrc = &filt; nEl = filt.n; } }   // 30CG
+    static Hierba hb; size_t hbOff = 0; const bool hbOk = OrdenaHierba(regs, V, ps, isrc, el, minIdx, maxIdx, hb) && (hb.idx.empty() || (g_rings && (hbOff = g_ringIdx.Put(hb.idx.data(), hb.idx.size() * 2, 4)) != SIZE_MAX));   // 30CI
+    if (hbOk && hb.idx.empty() && !kDiag) return true;
     size_t io; GLenum itype = GL_UNSIGNED_INT;
     if (isrc) { glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, isrc->buf); io = isrc->off; if (isrc->u16) itype = GL_UNSIGNED_SHORT; }
     else
@@ -3647,6 +4023,11 @@ bool DrawVS(const uint32_t* regs, const std::vector<uint32_t>& vs, const std::ve
         else { glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_ibo); glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(el.size() * 4), el.data(), GL_STREAM_DRAW); io = 0; }
     }
     GcClip(true);
+#ifdef __SWITCH__
+    ::dkgl::g_planosCull = d.m[3] == 2;
+#else
+    const bool clipS = d.m[3] != 0; if (clipS && mS == 1) for (int k = 3; k < 8; k++) glEnable(GL_CLIP_DISTANCE0 + k);   // (deko3d tiene activas siempre las 8)
+#endif
     QBegin();
 #ifndef __SWITCH__
     GpuCopyDrain();   // 29HS: en OpenGL el controlador puede leer el bufer en cuanto se pide el dibujo
@@ -3664,7 +4045,148 @@ bool DrawVS(const uint32_t* regs, const std::vector<uint32_t>& vs, const std::ve
         static std::map<uint32_t, std::pair<long, long>> m; static uint32_t lf = 0; auto& e = m[regs[0x2205] & 7]; e.first++; e.second += (long)(nEl / 3);
         if (g_frameNo - lf >= 1800) { lf = g_frameNo; for (auto& k : m) std::fprintf(stderr, "[caras] modo %u: %ld dibujos, %ld mil triangulos\n", k.first, k.second.first, k.second.second / 1000); m.clear(); }
     }
+#ifndef __SWITCH__
+    // 30CF (medida, solo PC): OBLIVION_DIBLOG=<fotograma>: estado de cada dibujo de ese fotograma, pixeles calculados y pixeles que pasan
+    static const uint32_t kDibLog = [] { const char* e = std::getenv("OBLIVION_DIBLOG"); return e ? (uint32_t)std::atoi(e) : 0u; }();
+    static uint32_t dFr = 0; static int dVisto = 0;   // (OBLIVION_DIBLOG=1: en el fotograma siguiente a cada "foto" del mando de pruebas)
+    if (kDibLog == 1) { const int d = g_fotoN.load(); if (d != dVisto) { dVisto = d; dFr = g_frameNo + 2; std::fprintf(stderr, "[diblog] === foto %d\n", d); } }
+    const bool dlog = kDibLog && g_frameNo == (kDibLog == 1 ? dFr : kDibLog); GLuint dq[2] = {0, 0};
+    if (kDibLog && g_frameNo >= kDibLog && g_frameNo < kDibLog + 60 && (regs[0x2202] & 8u))
+    {   // ALFAFIJA: el mismo dibujo con la prueba de alfa general y con la fija, sin escribir nada: ¿pasan los mismos pixeles?
+        bool noSw = true; for (uint32_t u = UsedTex(ps) & 0xFFFF; u && noSw; u &= u - 1) { const uint32_t* c = regs + 0x4800 + 6 * __builtin_ctz(u); if (TexModes((c[0] >> 2) & 0xFF, c[1] & 0x3F) || ((c[3] >> 1) & 0xFFF) != 0x688) noSw = false; }
+        if (noSw)
+        {
+            GLint cur = 0; glGetIntegerv(0x8B8D, &cur); GLint dm = 0; glGetIntegerv(0x0B72, &dm); GLint cm[4]; glGetIntegerv(0x0C23, cm);
+            Prog* pp[2] = {&GetProg(ps, &V, false, true, kAlfaGen), &GetProg(ps, &V, false, true, regs[0x2202] & 31u)}; uint64_t n[2] = {0, 0};
+            glDepthMask(GL_FALSE); glColorMask(0, 0, 0, 0);
+            for (int k = 0; k < 2; k++) { GLuint q; glGenQueries(1, &q); glUseProgram(pp[k]->id); glBeginQuery(GL_SAMPLES_PASSED, q); glDrawElements(GL_TRIANGLES, (GLsizei)nEl, itype, (const void*)(uintptr_t)io); glEndQuery(GL_SAMPLES_PASSED); glGetQueryObjectui64v(q, GL_QUERY_RESULT, &n[k]); }
+            glDepthMask(dm != 0); glColorMask(cm[0] != 0, cm[1] != 0, cm[2] != 0, cm[3] != 0); glUseProgram((GLuint)cur); g_gc.prog = (GLuint)cur;
+            static long nd = 0, nm = 0, np = 0; nd++; np += (long)n[0]; if (n[0] != n[1] && nm++ < 20) std::fprintf(stderr, "[alfafija] DISTINTO vs %08X ps %08X: %llu / %llu\n", V.hash, HashV(ps), (unsigned long long)n[0], (unsigned long long)n[1]);
+            if (nd % 500 == 0) std::fprintf(stderr, "[alfafija] %ld dibujos comparados, %ld distintos, %ld pixeles\n", nd, nm, np);
+        }
+    }
+    if (dlog && (regs[0x2202] & 8u) && regs[0x2201] == 0x07060706u)
+    {   // ALFAPRONTO: el mismo dibujo con el shader general y con el de ahora, sin mezcla ni profundidad: ¿mismos colores? (ensucia ese fotograma)
+        GLint cur = 0, vp[4], dm = 0; glGetIntegerv(0x8B8D, &cur); glGetIntegerv(0x0BA2, vp); glGetIntegerv(0x0B72, &dm); GLint tab[16] = {}; { const GLint l = glGetUniformLocation((GLuint)cur, "uSwz"); for (int i = 0; i < 16; i++) tab[i] = 1672; (void)l; }
+        static std::vector<float> A, B; A.resize((size_t)vp[2] * vp[3] * 4); B.resize(A.size()); Prog* pp[2] = {&GetProg(ps, &V, false, true, kAlfaGen), &GetProg(ps, &V, false, true, regs[0x2202] & 31u)}; uint64_t n[2];
+        glDisable(GL_BLEND); glDepthMask(GL_FALSE);
+        for (int k = 0; k < 2; k++) { GLuint q; glGenQueries(1, &q); glUseProgram(pp[k]->id); glBeginQuery(GL_SAMPLES_PASSED, q); glDrawElements(GL_TRIANGLES, (GLsizei)nEl, itype, (const void*)(uintptr_t)io); glEndQuery(GL_SAMPLES_PASSED); glGetQueryObjectui64v(q, GL_QUERY_RESULT, &n[k]); glReadPixels(vp[0], vp[1], vp[2], vp[3], 0x1908, 0x1406, (k ? B : A).data()); }
+        glEnable(GL_BLEND); glDepthMask(dm != 0); glUseProgram((GLuint)cur); g_gc.prog = (GLuint)cur; size_t dif = 0; float mx = 0; for (size_t i = 0; i < A.size(); i++) if (A[i] != B[i]) { dif++; mx = std::max(mx, std::fabs(A[i] - B[i])); }
+        std::fprintf(stderr, "[alfapronto] ps %08X pasan %llu / %llu, valores distintos %zu, diferencia maxima %.5f\n", HashV(ps), (unsigned long long)n[0], (unsigned long long)n[1], dif, mx);
+    }
+    if (dlog && !clipS && (regs[0x2202] & 8u) && (regs[0x2200] & 7u) == 2u)
+    {   // PROFPRONTO: el mismo dibujo con el shader sin la prueba temprana y con el de ahora, sin mezcla: ¿mismos pixeles y colores? (ensucia)
+        bool noSw = true; for (uint32_t u = UsedTex(ps) & 0xFFFF; u && noSw; u &= u - 1) { const uint32_t* c = regs + 0x4800 + 6 * __builtin_ctz(u); if (TexModes((c[0] >> 2) & 0xFF, c[1] & 0x3F) || ((c[3] >> 1) & 0xFFF) != 0x688) noSw = false; }
+        if (noSw)
+        {
+            GLint cur = 0, vp[4]; glGetIntegerv(0x8B8D, &cur); glGetIntegerv(0x0BA2, vp); static std::vector<float> A, B; A.resize((size_t)vp[2] * vp[3] * 4); B.resize(A.size()); const bool mz = g_gc.blend == 1; glDisable(GL_BLEND);
+            const GLuint pp[2] = {GetProg(ps, &V, false, true, regs[0x2202] & 31u).id, (GLuint)cur}; uint64_t n[2], c[2];
+            for (int k = 0; k < 2; k++) { glUseProgram(pp[k]); GLuint q[2]; glGenQueries(2, q); glBeginQuery(GL_SAMPLES_PASSED, q[0]); glBeginQuery(0x82F4, q[1]); glDrawElements(GL_TRIANGLES, (GLsizei)nEl, itype, (const void*)(uintptr_t)io); glEndQuery(GL_SAMPLES_PASSED); glEndQuery(0x82F4);
+                glGetQueryObjectui64v(q[0], GL_QUERY_RESULT, &n[k]); glGetQueryObjectui64v(q[1], GL_QUERY_RESULT, &c[k]); glReadPixels(vp[0], vp[1], vp[2], vp[3], 0x1908, 0x1406, (k ? B : A).data()); }
+            if (mz) glEnable(GL_BLEND); glUseProgram((GLuint)cur); size_t dif = 0; for (size_t i = 0; i < A.size(); i++) dif += std::memcmp(&A[i], &B[i], 4) != 0;
+            static long nd = 0, tn = 0, tm = 0; nd++; tn += (long)n[0]; tm += n[0] != n[1] || dif;   // (con la prueba temprana, "pasan" cuenta antes del discard segun el controlador: mandan los colores)
+            std::fprintf(stderr, "[profpronto] vs %08X ps %08X distinto %d calculados %llu -> %llu, pasan %llu / %llu, valores distintos %zu; total %ld dibujos, %ld pixeles, %ld distintos\n", V.hash, HashV(ps), (int)(pp[0] != pp[1]), (unsigned long long)c[0], (unsigned long long)c[1], (unsigned long long)n[0], (unsigned long long)n[1], dif, nd, tn, tm);
+        }
+    }
+    if (dlog && clipS)
+    {   // SOMBRACLIP: el mismo dibujo entero y recortado, sin mezcla: ¿mismos pixeles y colores? (ensucia ese fotograma)
+        // se repite moviendo la luz por encima de la hierba (rejilla de 7 x 7 x 4, cada 350-400 unidades), para que el cono toque de verdad
+        GLint vp[4]; glGetIntegerv(0x0BA2, vp); static std::vector<float> A, B; A.resize((size_t)vp[2] * vp[3] * 4); B.resize(A.size()); glDisable(GL_BLEND);
+        static std::vector<uint32_t> R2; R2.assign(regs, regs + 0x5000); { const float g = 1e9f; std::memcpy(&R2[0x4400 + 253 * 4 + 1], &g, 4); }   // todo el cono en sombra: pasan los pixeles de la hierba que caen dentro
+        PrepState(R2.data(), ps, &V); glDisable(GL_BLEND); GLint pNue = 0; glGetIntegerv(0x8B8D, &pNue); const GLuint pVie = GetProg(ps, &V, false, true, regs[0x2202] & 31u).id;   // 30CH: tambien el shader de antes contra el de ahora
+        for (int mv = 0; mv < 197; mv++) {
+        uint64_t n[2], c[2]; const int m1 = mv - 1; const float dx = mv ? (m1 % 7 - 3) * 350.0f : 0.0f, dy = mv ? (m1 / 7 % 7 - 3) * 350.0f : 0.0f, dz = mv ? (m1 / 49) * 400.0f : 0.0f;
+        for (int r : {0, 1, 3, 6}) { float v[4]; std::memcpy(v, regs + 0x4000 + 4 * r, 16); v[3] -= v[0] * dx + v[1] * dy + v[2] * dz; std::memcpy(&R2[0x4000 + 4 * r], v, 16); }
+        static const bool sinZ = std::getenv("OBLIVION_SOMBRASINZ") != nullptr; if (sinZ) glDisable(GL_DEPTH_TEST);
+        if (!RecorteSombra(R2.data(), V, ps)) { std::fprintf(stderr, "[sombraclip] no se recorta\n"); continue; }
+        for (int k = 0; k < 2; k++) { glUseProgram(k ? (GLuint)pNue : pVie); d.m[3] = k ? mS : 0u; BindVS(d, &V, R2.data()); GLuint q[2]; glGenQueries(2, q); glBeginQuery(GL_SAMPLES_PASSED, q[0]); glBeginQuery(0x82F4, q[1]); glDrawElements(GL_TRIANGLES, (GLsizei)nEl, itype, (const void*)(uintptr_t)io); glEndQuery(GL_SAMPLES_PASSED); glEndQuery(0x82F4);
+            glGetQueryObjectui64v(q[0], GL_QUERY_RESULT, &n[k]); glGetQueryObjectui64v(q[1], GL_QUERY_RESULT, &c[k]); glReadPixels(vp[0], vp[1], vp[2], vp[3], 0x1908, 0x1406, (k ? B : A).data()); }
+        size_t dif = 0; for (size_t i = 0; i < A.size(); i++) if (A[i] != B[i]) { dif++; if (dif < 13) std::fprintf(stderr, "[sombraclip] pixel %zu,%zu canal %zu: %.6f / %.6f\n", i / 4 % vp[2], i / 4 / vp[2], i & 3, A[i], B[i]); } static long tn = 0, tm = 0, nd = 0; nd++; tn += (long)n[0]; tm += n[0] != n[1] || dif;
+        std::fprintf(stderr, "[sombraclip] calculados %llu -> %llu, pasan %llu / %llu, valores distintos %zu; total %ld dibujos, %ld pixeles, %ld dibujos distintos\n", (unsigned long long)c[0], (unsigned long long)c[1], (unsigned long long)n[0], (unsigned long long)n[1], dif, nd, tn, tm); }
+        glUseProgram((GLuint)pNue); glEnable(GL_BLEND); glEnable(GL_DEPTH_TEST); PrepState(regs, ps, &V); d.m[3] = mS; BindVS(d, &V, regs);
+    }
+    if (dlog && g_capaAct && entera && isrc == &filt)
+    {   // el filtro de triangulos: con la lista entera y con la filtrada, ¿pasan los mismos pixeles con opacidad?
+        uint64_t n[2]; glColorMask(0, 0, 0, 0);
+        for (int k = 0; k < 2; k++) { GLuint q; glGenQueries(1, &q); glBeginQuery(GL_SAMPLES_PASSED, q); glDrawElements(GL_TRIANGLES, (GLsizei)(k ? filt.n : entera->n), itype, (const void*)(uintptr_t)(k ? filt.off : entera->off)); glEndQuery(GL_SAMPLES_PASSED); glGetQueryObjectui64v(q, GL_QUERY_RESULT, &n[k]); }
+        const uint32_t cm = regs[0x2104] & 15; glColorMask(cm & 1, (cm >> 1) & 1, (cm >> 2) & 1, (cm >> 3) & 1);
+        static long nd = 0, mal = 0, px = 0, ti = 0, tf = 0; nd++; mal += n[0] != n[1]; px += (long)n[0]; ti += (long)entera->n / 3; tf += (long)filt.n / 3;
+        std::fprintf(stderr, "[capastri] dibujo %ld: %llu pixeles con la lista entera, %llu con la filtrada; total %ld distintos, %ld pixeles, triangulos %ld -> %ld\n", nd, (unsigned long long)n[0], (unsigned long long)n[1], mal, px, ti, tf);
+    }
+    if (dlog && g_capaAct)
+    {   // CAPAS: se pintan SOLO los pixeles que se saltarian, con el shader entero: ¿cambia algo el destino?
+        GLint cur = 0, vp[4]; glGetIntegerv(0x8B8D, &cur); glGetIntegerv(0x0BA2, vp);
+        std::vector<float> A((size_t)vp[2] * vp[3] * 4), B(A.size()); while (glGetError()) {}
+        Prog& Q = GetProg(ps, &V, true, false, kAlfaGen, 2); const Prog& P0 = *g_capaAct;
+        glReadPixels(vp[0], vp[1], vp[2], vp[3], 0x1908, 0x1406, A.data()); const GLenum e1 = glGetError();
+        glUseProgram(Q.id); if (Q.locSwz >= 0) glUniform1iv(Q.locSwz, 16, P0.lastSwz); GLuint q; glGenQueries(1, &q); glBeginQuery(GL_SAMPLES_PASSED, q);
+        glDrawElements(GL_TRIANGLES, (GLsizei)nEl, itype, (const void*)(uintptr_t)io); glEndQuery(GL_SAMPLES_PASSED); uint64_t n = 0; glGetQueryObjectui64v(q, GL_QUERY_RESULT, &n);
+        glReadPixels(vp[0], vp[1], vp[2], vp[3], 0x1908, 0x1406, B.data()); glUseProgram((GLuint)cur); g_gc.prog = (GLuint)cur;
+        size_t dif = 0, nn = 0; for (size_t i = 0; i < A.size(); i++) { dif += std::memcmp(&A[i], &B[i], 4) != 0; nn += A[i] != 0.0f; }
+        static long td = 0, tp = 0, tc = 0; td++; tp += (long)n; tc += (long)dif; std::fprintf(stderr, "[capas] dibujo %ld: %llu pixeles transparentes pintados, %zu valores distintos (de %zu, %zu no nulos, err %X); total %ld pixeles, %ld distintos\n", td, (unsigned long long)n, dif, A.size(), nn, e1, tp, tc);
+    }
+    if (dlog) { glGenQueries(2, dq); glBeginQuery(GL_SAMPLES_PASSED, dq[0]); glBeginQuery(0x82F4, dq[1]); }
+#endif
+    if (hbOk)
+    {   // 30CI
+        const GLuint ibV = isrc ? isrc->buf : io != SIZE_MAX && g_rings ? g_ringIdx.Buf() : g_ibo; (void)ibV; glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_ringIdx.Buf());
+        Prog& B = *g_ultVar.P; const bool dos = hb.modo == 2 && hb.cerca; Prog& Z = dos ? GetProg(ps, &V, g_ultVar.noAT, g_ultVar.noSw, g_ultVar.alfa, g_ultVar.capa | 32) : B; Prog& C = dos ? GetProg(ps, &V, g_ultVar.noAT, g_ultVar.noSw, g_ultVar.alfa, g_ultVar.capa | 8) : B;
+        auto pon = [&](Prog& Q) { GcProg(Q.id); if (&Q != &B && Q.locSwz >= 0 && (!Q.swzSet || std::memcmp(Q.lastSwz, B.lastSwz, sizeof Q.lastSwz))) { glUniform1iv(Q.locSwz, 16, B.lastSwz); std::memcpy(Q.lastSwz, B.lastSwz, sizeof Q.lastSwz); Q.swzSet = true; } };
+        auto pinta = [&](size_t o, size_t n) { if (n) glDrawElements(GL_TRIANGLES, (GLsizei)n, GL_UNSIGNED_SHORT, (const void*)(uintptr_t)(hbOff + o * 2)); };
+        auto todo = [&] {
+            if (dos)
+            {
+                
+#ifdef __SWITCH__
+                pon(Z); GcColorMask(0);
+#else
+                pon(B);   // (para comprobarlo en el PC: la primera pasada con el dibujo normal; si alguna mata no fuese opaca se mezclaria dos veces y se veria)
+#endif
+                pinta(0, hb.cerca);
+                pon(C); GcColorMask(regs[0x2104] & 15); glDepthFunc(GL_EQUAL); g_gc.depthFunc = GL_EQUAL; GcDepthMask(false); pinta(0, hb.cerca);
+                pon(B); glDepthFunc(GL_GEQUAL); g_gc.depthFunc = GL_GEQUAL; GcDepthMask(true); pinta(hb.cerca, hb.lejos);
+            }
+            else pinta(0, hb.cerca + hb.lejos);
+        };
+#ifndef __SWITCH__
+        if (dlog)
+        {   // ¿pinta lo mismo? El dibujo entero como siempre y ordenado, cada uno desde la misma profundidad (copiada) y el mismo color
+            glEndQuery(GL_SAMPLES_PASSED); glEndQuery(0x82F4);   // (las de "diblog": no se pueden anidar)
+            GLint vp[4], fb = 0; glGetIntegerv(0x0BA2, vp); glGetIntegerv(0x8CA6, &fb); const size_t np = (size_t)vp[2] * vp[3]; static std::vector<float> A[3]; static std::vector<float> D[3]; GLuint q[2]; glGenQueries(2, q); uint64_t c[2] = {0, 0};
+            static GLuint cf = 0, cr = 0; static int cw = 0, ch = 0;
+            if (cw != vp[2] || ch != vp[3])
+            {
+                if (!cf) { glGenFramebuffers(1, &cf); glGenTextures(1, &cr); } cw = vp[2]; ch = vp[3]; GLint at = 0; glActiveTexture(0x84C0); glGetIntegerv(0x8069, &at); glBindTexture(GL_TEXTURE_2D, cr);
+                if (kStencil) glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH32F_STENCIL8, cw, ch, 0, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, nullptr); else glTexImage2D(GL_TEXTURE_2D, 0, 0x8CAC, cw, ch, 0, 0x1902, 0x1406, nullptr);
+                glBindTexture(GL_TEXTURE_2D, (GLuint)at); glBindFramebuffer(0x8D40, cf); glFramebufferTexture2D(0x8D40, kStencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, cr, 0); glBindFramebuffer(0x8D40, (GLuint)fb);
+            }
+            auto copia = [&](GLuint de, GLuint a, bool ida) { glBindFramebuffer(0x8CA8, de); glBindFramebuffer(0x8CA9, a); if (ida) glBlitFramebuffer(vp[0], vp[1], vp[0] + cw, vp[1] + ch, 0, 0, cw, ch, 0x100, 0x2600); else glBlitFramebuffer(0, 0, cw, ch, vp[0], vp[1], vp[0] + cw, vp[1] + ch, 0x100, 0x2600); glBindFramebuffer(0x8D40, (GLuint)fb); };
+            ScissorOff(); glClearColor(0.25f, 0.25f, 0.25f, 1); copia((GLuint)fb, cf, true);
+            for (int k = 0; k < 3; k++)
+            {   // 0 = como siempre, 1 = ordenado, 2 = fondo sin dibujar
+                copia(cf, (GLuint)fb, false); glColorMask(1, 1, 1, 1); glClear(0x4000); g_gc.colorMask = ~0u; pon(B); GcColorMask(regs[0x2104] & 15);
+                if (k < 2) { glBeginQuery(0x82F4, q[k]); if (!k) { glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibV); glDrawElements(GL_TRIANGLES, (GLsizei)nEl, itype, (const void*)(uintptr_t)io); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_ringIdx.Buf()); } else todo(); glEndQuery(0x82F4); glGetQueryObjectui64v(q[k], GL_QUERY_RESULT, &c[k]); }
+                A[k].resize(np * 4); D[k].resize(np); glReadPixels(vp[0], vp[1], vp[2], vp[3], 0x1908, 0x1406, A[k].data()); glReadPixels(vp[0], vp[1], vp[2], vp[3], 0x1902, 0x1406, D[k].data());
+            }
+            copia(cf, (GLuint)fb, false); size_t px = 0, dc = 0, dz = 0, vis = 0; float mx = 0; for (size_t i = 0; i < np; i++) { px += D[0][i] != D[2][i]; dz += D[0][i] != D[1][i]; float m = 0; for (int j = 0; j < 3; j++) m = std::max(m, std::fabs(A[0][i * 4 + j] - A[1][i * 4 + j])); dc += m != 0; vis += m > 1.0f / 64; mx = std::max(mx, m); }
+            std::fprintf(stderr, "[hierba2p] modo %d tri %zu -> %zu + %zu; calculados %llu -> %llu; cubiertos %zu, color distinto %zu (se nota %zu, maxima %.4f), profundidad distinta %zu\n", hb.modo, nEl / 3, hb.cerca / 3, hb.lejos / 3, (unsigned long long)c[0], (unsigned long long)c[1], px, dc, vis, mx, dz);
+            pon(B); glBeginQuery(GL_SAMPLES_PASSED, dq[0]); glBeginQuery(0x82F4, dq[1]);
+        }
+#endif
+        todo();
+    }
+    else
     glDrawElements(GL_TRIANGLES, (GLsizei)nEl, itype, (const void*)(uintptr_t)io);
+#ifndef __SWITCH__
+    if (clipS) for (int k = 3; k < 8; k++) glDisable(GL_CLIP_DISTANCE0 + k);
+    if (dlog)
+    {
+        glEndQuery(GL_SAMPLES_PASSED); glEndQuery(0x82F4); uint64_t r[2] = {0, 0}; glGetQueryObjectui64v(dq[0], GL_QUERY_RESULT, &r[0]); glGetQueryObjectui64v(dq[1], GL_QUERY_RESULT, &r[1]); while (glGetError()) {}
+        static int nd = 0; Tex t; const bool ok = (UsedTex(ps) & 1) && LoadTex(regs, 0, t); if (ok) GetTexture(t); const uint32_t* fc = regs + 0x4800; float ref; std::memcpy(&ref, &regs[0x210E], 4);
+        std::fprintf(stderr, "[diblog] %d vs %08X ps %08X tri %zu calc %llu pasan %llu prof %08X mezcla %08X alfa %08X ref %.3f mask %X modo %08X destino %08X tex0 %08X %ux%u f%u mips %d/%u fc3 %08X fc4 %08X\n", nd++, V.hash, HashV(ps), nEl / 3, (unsigned long long)r[1], (unsigned long long)r[0],
+                     regs[0x2200], regs[0x2201], regs[0x2202], ref, regs[0x2104] & 15, regs[0x2205], regs[0x2001], ok ? t.base : 0u, ok ? t.w : 0u, ok ? t.h : 0u, ok ? (unsigned)t.format : 0u, ok ? (int)g_lastMips : -1, ok ? (unsigned)t.mipMax : 0u, fc[3], fc[4]);
+    }
+#endif
     if (g_gpuTime) { static const bool porVs = [] { const char* e = std::getenv("OBLIVION_GPUTIME"); return e && !std::strcmp(e, "vs"); }(); QEnd(porVs ? V.hash : PsKey(ps), (uint32_t)(nEl / 3)); }   // 29HB: OBLIVION_GPUTIME=vs agrupa por shader de vertices
     if (!kGlCache) GcClip(false);   // 29CS: se deja activo; los dibujos de la CPU lo apagan
     {
@@ -3686,8 +4208,8 @@ bool DrawVS(const uint32_t* regs, const std::vector<uint32_t>& vs, const std::ve
 void Readback(uint32_t w, uint32_t h)
 {
     if (!g_ok || g_fb.empty()) return;
-    auto tr0 = std::chrono::steady_clock::now();
-    struct TR { std::chrono::steady_clock::time_point t; ~TR() { g_msRead += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); } } tr{tr0};
+    auto tr0 = RClk::now();
+    struct TR { RClk::time_point t; ~TR() { g_msRead += std::chrono::duration<double, std::milli>(RClk::now() - t).count(); } } tr{tr0};
     w = std::min<uint32_t>(w, FBW); h = std::min<uint32_t>(h, FBH);
     static std::vector<float> tmp;
     tmp.resize((size_t)w * h * 4);

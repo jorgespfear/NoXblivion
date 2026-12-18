@@ -33,6 +33,7 @@ uint32_t g_w = 0, g_h = 0;
 std::atomic<uint32_t> g_frames{0};
 std::atomic<bool> g_started{false};
 }  // namespace
+std::atomic<int> g_fotoN{0};   // fotos pedidas en total (kernel_xam.cpp)
 std::atomic<int> g_dumpRequest{0};   // fotos pedidas por OBLIVION_PADFILE
 // 23AX: presentacion directa: el hilo de la GPU dibuja en la ventana con su propio contexto EGL
 namespace { std::atomic<unsigned long> g_xwin{0}; std::atomic<int> g_direct{0}; }

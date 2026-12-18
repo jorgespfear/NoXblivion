@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Construye uam (compilador de shaders de deko3d) como libreria para la Switch (<trabajo>/switch/libuam.a) y la herramienta para
 # el PC (<trabajo>/uam/build-host/uam), desde la fuente oficial (github devkitPro/uam, licencia zlib + Mesa MIT) con el parche
-# patches/uam-dksh-memoria.patch.
+# patches/uam-dksh-memoria.patch y patches/uam-textura-sin-doble.patch (30CL).
 # Necesita meson, bison, flex y python3-mako: sin permisos de administrador se pueden descargar con
 #   apt-get download bison flex meson python3-mako python3-markupsafe m4 libfl2 && for d in *.deb; do dpkg -x $d ~/local/root; done
 # uso: tools/build_uam_switch.sh [trabajo]
@@ -11,7 +11,7 @@ L=$HOME/local/root
 [ -d "$L/usr/bin" ] && export PATH=$L/usr/bin:$PATH PYTHONPATH=$L/usr/lib/python3/dist-packages BISON_PKGDATADIR=$L/usr/share/bison M4=$L/usr/bin/m4 LD_LIBRARY_PATH=$L/usr/lib/x86_64-linux-gnu
 U=$WORK/uam; COMMIT=5a5afc2
 [ -d $U ] || git clone -q https://github.com/devkitPro/uam.git $U
-cd $U && git checkout -q -- . && git checkout -q $COMMIT && git apply $HERE/patches/uam-dksh-memoria.patch
+cd $U && git checkout -q -- . && git checkout -q $COMMIT && git apply $HERE/patches/uam-dksh-memoria.patch && git apply $HERE/patches/uam-textura-sin-doble.patch
 cat > cross-switch.txt <<'X'
 [binaries]
 c = '/opt/devkitpro/devkitA64/bin/aarch64-none-elf-gcc'

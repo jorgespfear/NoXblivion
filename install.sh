@@ -110,7 +110,7 @@ else
   echo "$GENID" > "$W/generado"
 fi
 echo "4/5  Building for the Switch (10-30 minutes the first time)"
-UAMID=$(cat "$SRC"/tools/build_uam_switch.sh "$SRC"/patches/uam-dksh-memoria.patch "$SRC"/runtime/switch_uam* | sha256sum | cut -d' ' -f1)
+UAMID=$(cat "$SRC"/tools/build_uam_switch.sh "$SRC"/patches/uam-*.patch "$SRC"/runtime/switch_uam* | sha256sum | cut -d' ' -f1)
 if [ ! -f "$W/switch/libuam.a" ] || [ "$(cat "$W/uam_hecho" 2>/dev/null)" != "$UAMID" ]; then
   paso bash "$SRC/tools/build_uam_switch.sh" "$W"; [ -f "$W/switch/libuam.a" ] || mal "could not build uam (log: $LOG)"; echo "$UAMID" > "$W/uam_hecho"
 fi
@@ -153,14 +153,16 @@ precache() {
     pkg=$(find "$c" -maxdepth 3 -ipath '*/data/shaders/shaderpackage.sdp' -type f 2>/dev/null | head -1); [ -n "$pkg" ] && break
   done
   [ -n "$pkg" ] || { echo "     (shaders: data/Shaders/shaderpackage.sdp not found; the console will prepare them while you play)"; return 0; }
-  [ -x "$DEVKITPRO/tools/bin/uam" ] || { echo "     (shaders: uam is not installed; the console will prepare them while you play)"; return 0; }
+  # 1.2: the uam built here carries our patches (patches/uam-*.patch, among them a fix for wrong colours); devkitPro's is the fallback
+  local U="$W/uam/build-host/uam"; [ -x "$U" ] || U="$DEVKITPRO/tools/bin/uam"
+  [ -x "$U" ] || { echo "     (shaders: uam is not installed; the console will prepare them while you play)"; return 0; }
   local t0=$SECONDS g="$W/shaders_glsl" out="$SD/oblivion/cache/dksh"
   clang++ -std=c++20 -O1 -o "$W/shader_cache" "$SRC/tools/shader_cache.cpp" >> "$LOG" 2>&1 || { echo "     (shaders: the tool did not build; see $LOG)"; return 0; }
   rm -rf "$g"; mkdir -p "$g" "$out"
   "$W/shader_cache" "$pkg" "$g" >> "$LOG" 2>&1 || { echo "     (shaders: could not read $pkg; see $LOG)"; return 0; }
   ls "$g" | sed -n 's/\.frag$//p' | while read -r k; do [ -f "$out/$k.dksh" ] || echo "$k"; done > "$g/lista"
   local n; n=$(wc -l < "$g/lista")
-  xargs -P"$JOBS" -I@ sh -c '"$1" -s frag -o "$3/@.dksh.parte" "$2/@.frag" >/dev/null 2>&1 && mv "$3/@.dksh.parte" "$3/@.dksh"; rm -f "$3/@.dksh.parte"' _ "$DEVKITPRO/tools/bin/uam" "$g" "$out" < "$g/lista" || true
+  xargs -P"$JOBS" -I@ sh -c '"$1" -s frag -o "$3/@.dksh.parte" "$2/@.frag" >/dev/null 2>&1 && mv "$3/@.dksh.parte" "$3/@.dksh"; rm -f "$3/@.dksh.parte"' _ "$U" "$g" "$out" < "$g/lista" || true
   local hechos=0 k; while read -r k; do [ -f "$out/$k.dksh" ] && hechos=$((hechos + 1)); done < "$g/lista"
   echo "     shaders: $hechos of $n new ones prepared for the SD card ($(( SECONDS - t0 )) s; $(ls "$out" | grep -c '\.dksh$') in oblivion/cache/dksh)"
 }

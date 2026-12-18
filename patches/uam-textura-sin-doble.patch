@@ -1,0 +1,15 @@
+diff --git a/mesa-imported/codegen/nv50_ir_target_gm107.cpp b/mesa-imported/codegen/nv50_ir_target_gm107.cpp
+index 50d0e80..906698d 100644
+--- a/mesa-imported/codegen/nv50_ir_target_gm107.cpp
++++ b/mesa-imported/codegen/nv50_ir_target_gm107.cpp
+@@ -293,6 +293,10 @@ TargetGM107::canDualIssue(const Instruction *a, const Instruction *b) const
+ {
+    if (!a->canCommuteDefDef(b) || !a->canCommuteDefSrc(b))
+       return false;
++   // NoXblivion: en la Switch, emitir a la vez una instruccion y una lectura de textura (TEXS) da resultados malos (comprobado en
++   // consola: la instruccion de antes leia un registro que la textura sobrescribe y la comprobacion de arriba no lo ve)
++   if (b->asTex())
++      return false;
+ 
+    DualIssueClass ac = getDualIssueClass(a);
+    DualIssueClass bc = getDualIssueClass(b);

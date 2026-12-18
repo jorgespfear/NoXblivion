@@ -257,6 +257,11 @@ static void StallDetectorStart()
 // estado. Para medir cambios pequenos quieto en el mismo sitio (el recorrido cambia los fps mucho mas que el codigo).
 std::atomic<bool> g_abSinAtajos{false}, g_abSinInd{false};
 std::atomic<int> g_abEscala{0};   // 29HT: resolucion fija de la prueba A/B (0 = la normal)
+std::atomic<int> g_abVar{0};   // 30CI: 1 = sombra de la hierba como en la KD
+std::atomic<int> g_abFsr{0};   // 30CL: 1 = ampliacion en dos pasadas
+std::atomic<int> g_abR11{0};   // 30CN: 1 = escena HDR ampliada en 16 bits (como antes)
+std::atomic<int> g_abOrden{0};   // 30CI: hierba: 1 = solo ordenada, 2 = como antes
+std::atomic<int> g_abHierba{0};  // 30CG: prueba A/B del suelo y la hierba (1 = como antes, 2 = sin el filtro de triangulos)
 std::atomic<int> g_abCaras{0};   // 30AN: prueba A/B de las caras traseras (1 = con todas, 2 = sin pintar pixeles)
 static inline const uint8_t* base_ab() { return g_base; }
 static void SinPoseStart(bool forzar)
@@ -298,18 +303,18 @@ static void AbStart()
     // 29HP: OBLIVION_AB_PRUEBA=fp (por defecto): modos de coma flotante 0 / 1 / 2 (g_fpModo); =atajos: la de la 29HN;
     // 29HS: =hilo: copias de vertices con / sin el hilo ayudante
     const char* pr = std::getenv("OBLIVION_AB_PRUEBA");
-    const int modo = pr && !std::strcmp(pr, "atajos") ? 1 : pr && !std::strcmp(pr, "hilo") ? 2 : pr && !std::strcmp(pr, "escala") ? 3 : pr && !std::strcmp(pr, "caras") ? 4 : 0;
-    static const char* desc[5] = {"coma flotante: modo 0 / 1 / 2", "todo / sin atajos / sin indices", "copias con / sin hilo ayudante", "resolucion fija 50 / 75 / 100 %", "sin caras traseras (100) / con todas (75) / sin pintar pixeles (50)"};
+    const int modo = pr && !std::strcmp(pr, "atajos") ? 1 : pr && !std::strcmp(pr, "hilo") ? 2 : pr && !std::strcmp(pr, "escala") ? 3 : pr && !std::strcmp(pr, "caras") ? 4 : pr && !std::strcmp(pr, "hierba") ? 5 : pr && !std::strcmp(pr, "cull") ? 6 : pr && !std::strcmp(pr, "orden") ? 7 : pr && !std::strcmp(pr, "fsr") ? 8 : pr && !std::strcmp(pr, "r11") ? 9 : 0;
+    static const char* desc[10] = {"coma flotante: modo 0 / 1 / 2", "todo / sin atajos / sin indices", "copias con / sin hilo ayudante", "resolucion fija 50 / 75 / 100 %", "sin caras traseras (100) / con todas (75) / sin pintar pixeles (50)", "suelo y hierba: nuevo / como antes / sin filtro de triangulos", "sombra de la hierba: triangulos enteros / recorte con margen (KD)", "hierba: ordenada y en dos pasadas / solo ordenada / como antes", "ampliacion: una pasada / dos pasadas", "escena HDR ampliada: 11-11-10 (nuevo) / 16 bits (antes)"};
     std::fprintf(stderr, "[ab] prueba A/B activa: tramos de %d s (%s)\n", seg, desc[modo]);
     std::thread([seg, modo] {
         extern int g_fpModo; extern std::atomic<bool> g_abSinHilo;
         static const char* nmA[3] = {"todo", "sin-atajos", "sin-indices"}; static const char* nmF[3] = {"fpmodo0", "fpmodo1", "fpmodo2"}; static const char* nmH[3] = {"con-hilo", "sin-hilo", "-"}; static const char* nmE[3] = {"escala50", "escala75", "escala100"};
-        static const char* nmC[3] = {"sin-traseras", "con-todas", "sin-pixeles"}; const char* const* nm = modo == 4 ? nmC : modo == 0 ? nmF : modo == 1 ? nmA : modo == 2 ? nmH : nmE;
-        const int ns = modo == 2 ? 2 : 3;
+        static const char* nmC[3] = {"sin-traseras", "con-todas", "sin-pixeles"}; static const char* nmG[3] = {"nuevo", "como-antes", "como-KB"}; static const char* nmUp[3] = {"una-verde", "dos-pasadas", "una-rgb"}; static const char* nmR[3] = {"r11-nuevo", "fp16-antes", "-"}; static const char* nmO[3] = {"dos-pasadas", "ordenada", "como-antes"}; static const char* nmV[3] = {"nuevo", "como-KD", "-"}; const char* const* nm = modo == 9 ? nmR : modo == 8 ? nmUp : modo == 7 ? nmO : modo == 6 ? nmV : modo == 5 ? nmG : modo == 4 ? nmC : modo == 0 ? nmF : modo == 1 ? nmA : modo == 2 ? nmH : nmE;
+        const int ns = modo == 2 || modo == 6 || modo == 9 ? 2 : 3;
         double sumF[3] = {}, sumS[3] = {}; int st = 0;
         for (int k = 0;; k++, st = (st + 1) % ns)
         {
-            if (modo == 0) g_fpModo = st; else if (modo == 1) { g_abSinAtajos = st == 1; g_abSinInd = st == 2; } else if (modo == 2) g_abSinHilo = st == 1; else if (modo == 4) { g_abEscala = 100; g_abCaras = st; } else g_abEscala = st == 0 ? 50 : st == 1 ? 75 : 100;
+            if (modo == 0) g_fpModo = st; else if (modo == 1) { g_abSinAtajos = st == 1; g_abSinInd = st == 2; } else if (modo == 2) g_abSinHilo = st == 1; else if (modo == 4) { g_abEscala = 100; g_abCaras = st; } else if (modo == 5) g_abHierba = st; else if (modo == 6) g_abVar = st; else if (modo == 7) g_abOrden = st; else if (modo == 8) g_abFsr = st; else if (modo == 9) g_abR11 = st; else g_abEscala = st == 0 ? 50 : st == 1 ? 75 : 100;
             std::this_thread::sleep_for(std::chrono::seconds(2));
             const uint32_t f0 = GpuSwapCount(); const auto t0 = std::chrono::steady_clock::now();
             std::this_thread::sleep_for(std::chrono::seconds(seg - 2));
@@ -1698,6 +1703,51 @@ PPC_FUNC(sub_825A6360)
     }
     GuestPutF(base + d, o, 3);
 }
+// 30CD: transformaciones (rotacion 3x3 por filas, traslacion + escala) por filas enteras. En la rotacion o[i][j] = suma de A[k][j]*B[i][k] con
+// k = 0, 1, 2, pero el original no suma todos los elementos en el mismo orden (y eso cambia el ultimo digito): cada terno de vectores lleva
+// el orden de su elemento. fmuls redondea y fmadds redondea una vez el total (en el PC, en doble, como el codigo generado).
+typedef float F4 __attribute__((vector_size(16)));
+typedef uint8_t B16 __attribute__((vector_size(16)));
+static inline F4 F4Lee(const uint8_t* p) { B16 v; std::memcpy(&v, p, 16); v = __builtin_shufflevector(v, v, 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12); return (F4)v; }
+static inline void F4Pon(uint8_t* p, F4 f) { B16 v = (B16)f; v = __builtin_shufflevector(v, v, 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12); std::memcpy(p, &v, 16); }
+static inline void F4Pon3(uint8_t* p, F4 f) { B16 v = (B16)f; v = __builtin_shufflevector(v, v, 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12); std::memcpy(p, &v, 12); }
+#if defined(__aarch64__)
+static inline F4 F4Por(F4 a, F4 b) { F4 r = a * b; __asm__("" : "+w"(r)); return r; }   // (la barrera impide fundirlo con la suma de despues)
+static inline F4 F4Fma(F4 a, F4 b, F4 c) { return (F4)vfmaq_f32((float32x4_t)c, (float32x4_t)a, (float32x4_t)b); }
+#else
+static inline F4 F4Por(F4 a, F4 b) { return a * b; }
+static inline F4 F4Fma(F4 a, F4 b, F4 c) { F4 r; for (int i = 0; i < 4; i++) r[i] = (float)((double)a[i] * (double)b[i] + (double)c[i]); return r; }
+#endif
+static inline F4 F4Igual(float k) { return F4{k, k, k, k}; }
+struct TrLado { F4 a1, a2, a3, b2, b3, v1, v2, v3, t; };   // lado izquierdo (A) con sus filas repartidas segun el orden de cada elemento
+static inline TrLado TrPrepara(F4 r0, F4 r1, F4 r2, F4 t)
+{
+    TrLado L;
+    L.a1 = __builtin_shufflevector(r1, r0, 0, 1, 6, 7); L.a2 = __builtin_shufflevector(r2, r1, 0, 1, 6, 7); L.a3 = __builtin_shufflevector(r0, r2, 0, 1, 6, 7);
+    const F4 x = __builtin_shufflevector(r1, r0, 1, 1, 6, 7), y = __builtin_shufflevector(r2, r1, 1, 1, 6, 7);
+    L.b2 = __builtin_shufflevector(r2, x, 0, 5, 6, 7); L.b3 = __builtin_shufflevector(r1, y, 0, 5, 6, 7);
+    L.v1 = __builtin_shufflevector(r2, r1, 0, 5, 6, 7); L.v2 = __builtin_shufflevector(r1, r0, 0, 5, 6, 7); L.v3 = __builtin_shufflevector(r0, r2, 0, 5, 6, 7);
+    L.t = t; return L;
+}
+static inline F4 TrFila0(const TrLado& L, F4 b)
+{
+    const F4 q1 = __builtin_shufflevector(b, b, 0, 0, 2, 3), q2 = __builtin_shufflevector(b, b, 2, 1, 0, 3), q3 = __builtin_shufflevector(b, b, 1, 2, 1, 3);
+    return F4Fma(L.b3, q3, F4Fma(L.b2, q2, L.a3 * q1));
+}
+static inline F4 TrFila12(const TrLado& L, F4 b)
+{
+    const F4 q1 = __builtin_shufflevector(b, b, 1, 1, 0, 3), q2 = __builtin_shufflevector(b, b, 2, 2, 1, 3), q3 = __builtin_shufflevector(b, b, 0, 0, 2, 3);
+    return F4Fma(L.a3, q3, F4Fma(L.a2, q2, L.a1 * q1));
+}
+static inline void TrMul(const TrLado& L, const F4* b, float cero, F4* o)   // o = A * B
+{
+    const float s = L.t[3], bs = b[3][3]; const F4 v = b[3];
+    const F4 f0 = TrFila0(L, b[0]), f1 = TrFila12(L, b[1]), f2 = TrFila12(L, b[2]);
+    const F4 q1 = __builtin_shufflevector(v, v, 2, 1, 1, 3), q2 = __builtin_shufflevector(v, v, 1, 0, 0, 3), q3 = __builtin_shufflevector(v, v, 0, 2, 2, 3);
+    const F4 m = F4Fma(L.v3, q3, F4Fma(L.v2, q2, L.v1 * q1));
+    F4 t = L.t + F4Por(m, F4Igual(s)); t[3] = bs * s;
+    o[0] = f0; o[1] = f1; o[2] = f2; o[3] = t; o[0][3] = cero; o[1][3] = cero; o[2][3] = cero;
+}
 // 29HM: sub_8229DDA0(dst r3, A r4, B r5) = NiTransform dst = A * B (rotacion A.rot*B.rot, traslacion A.t + A.rot*B.t*A.s, escala
 // A.s*B.s; 64 bytes). ~1,2 % del hilo del juego (sobre todo entrada y salida de la funcion y las copias por la pila). Si dst se solapa
 // con A o B el original escribe la escala antes de leer A: se usa el original. Devuelve dst en r3, como el original.
@@ -1709,28 +1759,152 @@ PPC_FUNC(sub_8229DDA0)
     if (!kAtajos || (d < a + 64 && a < d + 64) || (d < b + 64 && b < d + 64)) { if (kAtajos) g_atTrSol++; __imp__sub_8229DDA0(ctx, base); return; }
     ctx.fpscr.disableFlushMode();
     const float kZero = GuestF(base + 0x82083468ull, 0);
-    float o[16];
-    Mat33(base + a, base + b, kZero, o);                    // 0..11 (3, 7 y 11 = la constante, como las escribe el original)
-    o[15] = (float)((double)GuestF(base + b, 60) * (double)GuestF(base + a, 60));   // fmuls f12, f0 (B.s), f13 (A.s)
-    FpBarrera(o[15]);
-    float v[3]; MatVec(base + a, base + b + 48, v);
-    const double s = GuestF(base + a, 60);
-    // fmuls y luego fadds, cada uno redondeado: en ARM el compilador fundia los dos en un fmadd de precision simple (sin el redondeo
-    // de en medio; el original no lo hace porque guarda el producto en el contexto). La barrera vacia lo impide.
-    float t[3];
-    for (int i = 0; i < 3; i++) { t[i] = (float)((double)v[i] * s); FpBarrera(t[i]); }
-    o[12] = (float)((double)GuestF(base + a, 48) + (double)t[0]);
-    o[13] = (float)((double)GuestF(base + a, 52) + (double)t[1]);
-    o[14] = (float)((double)GuestF(base + a, 56) + (double)t[2]);
+    F4 bb[4], r[4]; for (int i = 0; i < 4; i++) bb[i] = F4Lee(base + b + 16 * i);
+    TrMul(TrPrepara(F4Lee(base + a), F4Lee(base + a + 16), F4Lee(base + a + 32), F4Lee(base + a + 48)), bb, kZero, r);
     if (kAtajoVerif)
     {
         __imp__sub_8229DDA0(ctx, base);
-        const long n = ++g_atTrN; if (!AtajoCompara("8229DDA0", o, base + d, 16)) g_atTrMal++;
+        const long n = ++g_atTrN; if (!AtajoCompara("8229DDA0", (const float*)r, base + d, 16)) g_atTrMal++;
         if (n % 200000 == 0) std::fprintf(stderr, "[atajos] 8229DDA0: %ld comprobadas, %ld distintas, %ld solapadas (original)\n", n, g_atTrMal.load(), g_atTrSol.load());
         return;
     }
-    GuestPutF(base + d, o, 16);
+    for (int i = 0; i < 4; i++) F4Pon(base + d + 16 * i, r[i]);
     ctx.r3.u64 = d;
+}
+// 30CC: multiplicar matrices de 4x4 (fila por columna): sub_82499490(dst r3, A r4, B r5) = A*B y sub_824997C0 = lo mismo traspuesto. Varias por
+// dibujo (constantes de los shaders). El original lo hace con las instrucciones vectoriales de la Xbox imitadas una a una (16 productos
+// escalares, 16 escrituras sueltas). Aqui por filas. Cada elemento es (x+y)+(z+w), como vmsum4fp128 en el codigo generado, con los
+// denormales a cero y sin fundir producto y suma: sale identico bit a bit (OBLIVION_ATAJOVERIF=1 lo comprueba). Todo se lee antes de
+// escribir, asi que dst puede ser A o B.
+#if defined(__aarch64__)
+#include <arm_neon.h>
+using M4F = float32x4_t;
+static inline M4F M4Lee(const uint8_t* p) { return vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(p))); }
+static inline void M4Pon(uint8_t* p, M4F v) { vst1q_u8(p, vrev32q_u8(vreinterpretq_u8_f32(v))); }
+static inline M4F M4Por(M4F v, float k) { M4F r = vmulq_n_f32(v, k); __asm__("" : "+w"(r)); return r; }   // (la barrera impide el fmla)
+static inline M4F M4Mas(M4F a, M4F b) { return vaddq_f32(a, b); }
+static inline void M4Tras(M4F* r)
+{
+    const M4F a = vzip1q_f32(r[0], r[2]), b = vzip2q_f32(r[0], r[2]), c = vzip1q_f32(r[1], r[3]), d = vzip2q_f32(r[1], r[3]);
+    r[0] = vzip1q_f32(a, c); r[1] = vzip2q_f32(a, c); r[2] = vzip1q_f32(b, d); r[3] = vzip2q_f32(b, d);
+}
+#else
+#include <immintrin.h>
+using M4F = __m128;
+static inline __m128i M4Gira(__m128i v) { v = _mm_or_si128(_mm_slli_epi16(v, 8), _mm_srli_epi16(v, 8)); return _mm_shufflehi_epi16(_mm_shufflelo_epi16(v, 0xB1), 0xB1); }
+static inline M4F M4Lee(const uint8_t* p) { return _mm_castsi128_ps(M4Gira(_mm_loadu_si128((const __m128i*)p))); }
+static inline void M4Pon(uint8_t* p, M4F v) { _mm_storeu_si128((__m128i*)p, M4Gira(_mm_castps_si128(v))); }
+static inline M4F M4Por(M4F v, float k) { return _mm_mul_ps(v, _mm_set1_ps(k)); }
+static inline M4F M4Mas(M4F a, M4F b) { return _mm_add_ps(a, b); }
+static inline void M4Tras(M4F* r) { _MM_TRANSPOSE4_PS(r[0], r[1], r[2], r[3]); }
+#endif
+static std::atomic<long> g_atM4N{0}, g_atM4Mal{0}, g_atExN{0}, g_atExVacia{0}, g_atExMal{0};
+static inline void M4Mul(const uint8_t* pa, const uint8_t* pb, bool tras, M4F* r)
+{
+    const M4F b0 = M4Lee(pb), b1 = M4Lee(pb + 16), b2 = M4Lee(pb + 32), b3 = M4Lee(pb + 48);
+    for (int i = 0; i < 4; i++)
+    {
+        const uint8_t* f = pa + 16 * i;
+        r[i] = M4Mas(M4Mas(M4Por(b0, GuestF(f, 0)), M4Por(b1, GuestF(f, 4))), M4Mas(M4Por(b2, GuestF(f, 8)), M4Por(b3, GuestF(f, 12))));
+    }
+    if (tras) M4Tras(r);
+}
+extern "C" PPC_FUNC(__imp__sub_82499490);
+extern "C" PPC_FUNC(__imp__sub_824997C0);
+static inline void M4Atajo(PPCContext& ctx, uint8_t* base, bool tras)
+{
+    if (!kAtajos || (ctx.r3.u32 & 3)) { if (tras) __imp__sub_824997C0(ctx, base); else __imp__sub_82499490(ctx, base); return; }
+    const uint32_t d = ctx.r3.u32; ctx.fpscr.enableFlushMode();
+    M4F r[4]; M4Mul(base + ctx.r4.u32, base + ctx.r5.u32, tras, r);
+    if (kAtajoVerif)
+    {
+        if (tras) __imp__sub_824997C0(ctx, base); else __imp__sub_82499490(ctx, base);
+        const long n = ++g_atM4N; if (!AtajoCompara(tras ? "824997C0" : "82499490", (const float*)r, base + d, 16)) g_atM4Mal++;
+        if (n % 200000 == 0) std::fprintf(stderr, "[atajos] matrices 4x4: %ld comprobadas, %ld distintas\n", n, g_atM4Mal.load());
+        return;
+    }
+    for (int i = 0; i < 4; i++) M4Pon(base + d + 16 * i, r[i]);
+}
+PPC_FUNC(sub_82499490) { M4Atajo(ctx, base, false); }
+PPC_FUNC(sub_824997C0) { M4Atajo(ctx, base, true); }
+// 30CC: sub_82593360(objeto r3, nombre r4) = NiObjectNET::GetExtraData: busca por nombre en la lista ordenada del objeto (+16 punteros, +20
+// cuantos) dentro de un cerrojo (+128). Se llama varias veces por dibujo y casi siempre la lista esta vacia: entonces la respuesta es 0 y
+// no hace falta ni el cerrojo (es una sola lectura de 16 bits, que vale lo mismo antes que despues de cogerlo). Con algo, el original.
+extern "C" PPC_FUNC(__imp__sub_82593360);
+PPC_FUNC(sub_82593360)
+{
+    const uint32_t o = ctx.r3.u32;
+    uint16_t c; std::memcpy(&c, base + o + 20, 2); const bool vacia = !ctx.r4.u32 || (int16_t)(__builtin_bswap16(c) - 1) < 0;
+    if (kAtajoVerif)
+    {
+        __imp__sub_82593360(ctx, base);
+        const long n = ++g_atExN; if (vacia) { g_atExVacia++; if (ctx.r3.u32) g_atExMal++; }
+        if (n % 200000 == 0) std::fprintf(stderr, "[atajos] datos extra: %ld busquedas, %ld en lista vacia (%.1f %%), %ld distintas\n", n, g_atExVacia.load(), 100.0 * g_atExVacia / n, g_atExMal.load());
+        return;
+    }
+    if (kAtajos && vacia) { ctx.r3.u64 = 0; return; }
+    __imp__sub_82593360(ctx, base);
+}
+// 30CD: sub_8278D790 (dibujante r3, piel r4, transformacion r5, r6 = traspuesta, r7 = filas por hueso, r8 = sin multiplicar por la raiz) =
+// matrices de los huesos de una malla con esqueleto para el shader, una vez por fotograma y malla. El original hace por hueso dos
+// sub_8229DDA0 con copias por la pila y escribe los numeros de uno en uno. Aqui igual, pero por filas. Si hay que reservar memoria (la
+// primera vez, o si cambia el numero de huesos), el original. OBLIVION_HUESOS=0 lo quita; OBLIVION_ATAJOVERIF=1 lo compara.
+static std::atomic<long> g_huN{0}, g_huMal{0}, g_huHuesos{0};
+extern "C" PPC_FUNC(__imp__sub_8278D790);
+PPC_FUNC(sub_8278B798);
+static const bool kHuesos = [] { const char* e = std::getenv("OBLIVION_HUESOS"); return !e || std::atoi(e) != 0; }();
+PPC_FUNC(sub_8278D790)
+{
+    const uint32_t dib = ctx.r3.u32, piel = ctx.r4.u32, mundo = ctx.r5.u32, filas = ctx.r7.u32; const bool suelta = (ctx.r8.u32 & 0xFF) != 0;
+    const uint32_t fot = GLoad32(GLoad32(dib + 2060) + 60);
+    if (GLoad32(piel + 24) == fot) return;
+    const uint32_t datos = GLoad32(piel + 8), n = GLoad32(datos + 80), sal = GLoad32(piel + 32), raiz = GLoad32(piel + 40);
+    if (!kHuesos || !kAtajos || n > GLoad32(piel + 28) || filas != GLoad32(piel + 36) || (suelta && !raiz)) { __imp__sub_8278D790(ctx, base); return; }
+    const bool tras = filas == 3 || (ctx.r6.u32 & 0xFF) != 0;
+    const PPCContext antes = ctx;
+    // raiz: transformacion del mundo * (piel * inversa de la raiz)
+    ctx.r1.u64 = ctx.r1.u32 - 464; ctx.r3.u64 = piel; ctx.r4.u64 = ctx.r1.u32 + 208; const uint32_t tmp = ctx.r4.u32;
+    sub_8278B798(ctx, base); ctx.r1 = antes.r1;
+    ctx.fpscr.disableFlushMode();
+    const float hi = GuestF(base + 0x820B3F64ull, 0), lo = GuestF(base + 0x8203AC4Cull, 0), cero = GuestF(base + 0x82083468ull, 0);
+    auto lee = [&](uint32_t d, F4* f) { for (int i = 0; i < 4; i++) f[i] = F4Lee(base + d + 16 * i); };
+    F4 a[4], b[4], R[4]; lee(mundo, a); lee(tmp, b);
+    TrMul(TrPrepara(a[0], a[1], a[2], a[3]), b, cero, R);
+    bool marca = b[3][3] < hi && b[3][3] > lo;
+    static thread_local std::vector<uint8_t> vbuf; uint8_t vr[64]; uint8_t* pr = base + raiz; uint8_t* ps = base + sal;
+    const uint32_t paso = filas == 4 ? 64 : 48;
+    if (kAtajoVerif) { vbuf.assign(ps, ps + n * paso); ps = vbuf.data(); if (suelta) { std::memcpy(vr, base + raiz, 64); pr = vr; } }
+    if (suelta) { const F4 k = F4Igual(R[3][3]); for (int i = 0; i < 3; i++) F4Pon3(pr + 16 * i, R[i] * k); F4Pon3(pr + 48, R[3]); }
+    const TrLado LR = TrPrepara(R[0], R[1], R[2], R[3]);
+    const uint32_t lista = GLoad32(piel + 20), bind = GLoad32(datos + 84); F4 org = F4Lee(base + 0x82A9662Cull); org[3] = 0;
+    for (uint32_t h = 0; h < n; h++)
+    {
+        const uint32_t hueso = GLoad32(lista + 4 * h); F4 T[4]; lee(hueso + 352, a); lee(bind + 96 * h, b);
+        TrMul(TrPrepara(a[0], a[1], a[2], a[3]), b, cero, T);
+        if (a[3][3] < hi && a[3][3] > lo) marca = true;
+        if (!suelta) { F4 U[4]; TrMul(LR, T, cero, U); T[0] = U[0]; T[1] = U[1]; T[2] = U[2]; T[3] = U[3]; }
+        const F4 k = F4Igual(T[3][3]), m0 = F4Por(T[0], k), m1 = F4Por(T[1], k), m2 = F4Por(T[2], k), d = T[3] - org; uint8_t* q = ps + paso * h;
+        if (filas == 4 && !tras) { F4Pon3(q, m0); F4Pon3(q + 16, m1); F4Pon3(q + 32, m2); F4Pon3(q + 48, d); continue; }
+        const F4 x0 = __builtin_shufflevector(m0, m1, 0, 4, 1, 5), x1 = __builtin_shufflevector(m2, d, 0, 4, 1, 5);
+        const F4 y0 = __builtin_shufflevector(m0, m1, 2, 6, 3, 7), y1 = __builtin_shufflevector(m2, d, 2, 6, 3, 7);
+        F4Pon(q, __builtin_shufflevector(x0, x1, 0, 1, 4, 5)); F4Pon(q + 16, __builtin_shufflevector(x0, x1, 2, 3, 6, 7)); F4Pon(q + 32, __builtin_shufflevector(y0, y1, 0, 1, 4, 5));
+    }
+    const uint32_t aviso = GLoad32(dib + 2056) + 3777;
+    if (kAtajoVerif)
+    {
+        ctx = antes; __imp__sub_8278D790(ctx, base);
+        const bool mal = std::memcmp(vbuf.data(), base + sal, n * paso) != 0 || (suelta && std::memcmp(vr, base + raiz, 64) != 0) || base[aviso] != (uint8_t)marca;
+        if (mal && g_huMal++ < 12)
+        {
+            uint32_t i = 0; while (i < n * paso && vbuf[i] == base[sal + i]) i++;
+            i &= ~3u; std::fprintf(stderr, "[huesos] DISTINTO: %u huesos, filas %u, tras %d, suelta %d, marca %d/%d, primero en +%u: nativo %08X original %08X\n", n, filas, tras, suelta, marca, base[aviso], i,
+                                   i < n * paso ? __builtin_bswap32(*(uint32_t*)&vbuf[i]) : 0u, i < n * paso ? GLoad32(sal + i) : 0u);
+        }
+        g_huHuesos += n; const long c = ++g_huN;
+        if (c % 5000 == 0) std::fprintf(stderr, "[huesos] %ld mallas, %.1f huesos de media, %ld distintas\n", c, (double)g_huHuesos / c, g_huMal.load());
+        return;
+    }
+    base[aviso] = marca; GStore32(piel + 24, fot);
 }
 // 29HQ: sub_825ADBC0(this r3, otra r4) = NiBound::Merge: une la esfera envolvente de this {x, y, z, r} con otra (~1 % del hilo del juego
 // en la escena quieta de la partida 29). Mismas operaciones, redondeos y comparaciones (con NaN incluidos) que el codigo generado;
@@ -1999,16 +2173,33 @@ inline void FiltroEtapa(uint32_t& w3, uint32_t& w4, uint32_t v, uint32_t tabla, 
     w4 = ((Rotl(q, 13) & 0xFFFu & m) + (aux & ~m)) & 3u | (w4 & ~3u);
 }
 std::atomic<long> g_etN{0}, g_etIgual{0}, g_etMal{0};
+const int kEtapas = [] { const char* e = std::getenv("OBLIVION_ETAPAS"); return e ? std::atoi(e) : 1; }();
+// 30CD: ultima llamada de cada etapa en la que no cambio nada: mismos ajustes pedidos, mismas palabras del dispositivo y mismas tablas =
+// otra vez nada que cambiar, sin repetir las cuentas (el resultado solo depende de esto). Bytes tal cual (big-endian).
+struct EtapaMemo { uint8_t g[25]; uint8_t t0, t1; uint32_t a0, a3, a4; uint32_t dev; };
+EtapaMemo g_etMemo[26]; std::atomic<long> g_etMemoN{0}, g_etMemoMal{0};
+inline void EtapaClave(EtapaMemo& m, const uint8_t* base, uint32_t grp, uint32_t dev, uint32_t st, uint32_t a0, uint32_t a3, uint32_t a4)
+{ std::memcpy(m.g, base + grp + 64, 25); m.t0 = base[dev + 12020 + st]; m.t1 = base[dev + 12098 + st]; m.a0 = a0; m.a3 = a3; m.a4 = a4; m.dev = dev; }
+inline bool EtapaMisma(const EtapaMemo& m, const uint8_t* base, uint32_t grp, uint32_t dev, uint32_t st, uint32_t a0, uint32_t a3, uint32_t a4)
+{
+    return m.dev == dev && m.a0 == a0 && m.a3 == a3 && m.a4 == a4 && m.t0 == base[dev + 12020 + st] && m.t1 == base[dev + 12098 + st] && std::memcmp(m.g, base + grp + 64, 25) == 0;
+}
 }
 extern "C" PPC_FUNC(__imp__sub_827CA990);
 PPC_FUNC(sub_827CA990)
 {
-    static const int modo = [] { const char* e = std::getenv("OBLIVION_ETAPAS"); return e ? std::atoi(e) : 1; }();
+    const int modo = kEtapas;   // (30CD: constante de fichero; como static local costaba una comprobacion por llamada)
     const uint32_t grp = ctx.r3.u32, st = ctx.r4.u32, rs = GLoad32(0x82B00000u + 1908u);   // (lis r29,-32080)
     const uint32_t dev = rs ? GLoad32(rs + 3780) : 0;
     if (!modo || st >= 26 || !dev || !kAtajos || GLoad32(dev + 488) != 0x82563688u || GLoad32(dev + 508) != 0x82563218u) { __imp__sub_827CA990(ctx, base); return; }
     const uint32_t fc = dev + (48 + st) * 24, cu = rs + st * 40 + 3404;
     const uint32_t a0 = GLoad32(fc), a3 = GLoad32(fc + 12), a4 = GLoad32(fc + 16); uint32_t w0 = a0, w3 = a3, w4 = a4, v[5]; bool hay[5];
+    const bool misma = EtapaMisma(g_etMemo[st], base, grp, dev, st, a0, a3, a4);
+    if (misma && modo != 2)
+    {
+        for (int i = 0; i < 5; i++) if (base[grp + 84 + i]) std::memcpy(base + cu + 8 * i, base + grp + 64 + 4 * i, 4);
+        ctx.r3.u64 = 0; return;
+    }
     for (int i = 0; i < 5; i++) { hay[i] = base[grp + 84 + i] != 0; v[i] = GLoad32(grp + 64 + 4 * i); }
     if (hay[0]) w0 = Rlwimi(w0, v[0], 10, 19, 21);
     if (hay[1]) w0 = Rlwimi(w0, v[1], 13, 16, 18);
@@ -2020,13 +2211,15 @@ PPC_FUNC(sub_827CA990)
     }
     if (hay[4]) w3 = Rlwimi(w3, v[4], 23, 7, 8);
     const bool igual = w0 == a0 && w3 == a3 && w4 == a4;
+    if (modo == 2 && misma) { g_etMemoN++; if (!igual && g_etMemoMal++ < 10) std::fprintf(stderr, "[etapas] MEMO DISTINTO etapa %u\n", st); }
+    if (igual) EtapaClave(g_etMemo[st], base, grp, dev, st, a0, a3, a4);
     if (modo == 2)
     {
         __imp__sub_827CA990(ctx, base);
         const uint32_t b0 = GLoad32(fc), b3 = GLoad32(fc + 12), b4 = GLoad32(fc + 16);
         if ((b0 != w0 || b3 != w3 || b4 != w4) && g_etMal++ < 10) std::fprintf(stderr, "[etapas] DISTINTO etapa %u: nativo %08X %08X %08X original %08X %08X %08X (antes %08X %08X %08X)\n", st, w0, w3, w4, b0, b3, b4, a0, a3, a4);
         if (igual) g_etIgual++;
-        const long n = ++g_etN; if (n % 200000 == 0) std::fprintf(stderr, "[etapas] %ld llamadas, %ld sin cambios (%.1f %%), %ld distintas del original\n", n, g_etIgual.load(), 100.0 * g_etIgual / n, g_etMal.load());
+        const long n = ++g_etN; if (n % 200000 == 0) std::fprintf(stderr, "[etapas] %ld llamadas, %ld sin cambios (%.1f %%), %ld distintas del original; %ld ya sabidas, %ld mal\n", n, g_etIgual.load(), 100.0 * g_etIgual / n, g_etMal.load(), g_etMemoN.load(), g_etMemoMal.load());
         return;
     }
     for (int i = 0; i < 5; i++) if (hay[i]) GStore32(cu + 8 * i, v[i]);
@@ -2036,6 +2229,32 @@ PPC_FUNC(sub_827CA990)
         uint64_t m; std::memcpy(&m, base + dev + 32, 8); m = __builtin_bswap64(m) | (0x8000000000000000ull >> st); m = __builtin_bswap64(m); std::memcpy(base + dev + 32, &m, 8);
     }
     ctx.r3.u64 = 0;
+}
+// 30CD: sub_82760160(pasada r3) = poner las texturas de una pasada: estados de la pasada (+48) y despues, por cada etapa (+36 punteros, +42
+// cuantas), ajustes de muestreo y textura (sub_827C9E58). El original suma uno al contador de referencias de cada textura y lo resta acto
+// seguido, solo para mirar si hay textura: dos operaciones atomicas que se anulan (el puntero esta en la etapa, asi que el contador nunca
+// llega a cero ahi). Lo demas, igual y en el mismo orden. OBLIVION_PASADATEX=0 lo quita.
+extern "C" PPC_FUNC(__imp__sub_82760160);
+PPC_FUNC(sub_827C8070);
+PPC_FUNC(sub_827C9BC8);
+static const bool kPasadaTex = [] { const char* e = std::getenv("OBLIVION_PASADATEX"); return !e || std::atoi(e) != 0; }();
+PPC_FUNC(sub_82760160)
+{
+    if (!kPasadaTex || !kAtajos) { __imp__sub_82760160(ctx, base); return; }
+    const uint32_t p = ctx.r3.u32; uint64_t ult = 0;
+    if (const uint32_t est = GLoad32(p + 48)) { ctx.r3.u64 = est; sub_827C8070(ctx, base); }
+    uint16_t n; std::memcpy(&n, base + p + 42, 2); n = __builtin_bswap16(n);
+    for (uint32_t i = 0; i < n; i++)
+    {
+        const uint32_t e = GLoad32(GLoad32(p + 36) + 4 * i);
+        if (!e) break;
+        if (!GLoad32(e + 4)) continue;
+        ctx.r4.u64 = GLoad32(e); ctx.r3.u64 = GLoad32(e + 12);   // sub_827C9E58(e), en linea
+        sub_827CA990(ctx, base);
+        if (ctx.r3.u32) { ult = 0; continue; }
+        ctx.r3.u64 = e; sub_827C9BC8(ctx, base); ult = 1;
+    }
+    ctx.r3.u64 = ult;
 }
 // 30BG: sub_82112350(cabeza r3) = ordenar por direccion la lista de huecos libres de un monton de bloques pequenos (nodo: +0 anterior,
 // +4 siguiente); devuelve la cabeza nueva. Lo llama sub_82112238 para los 129 montones cada vez que se cambia de zona andando: es una

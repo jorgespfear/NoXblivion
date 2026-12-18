@@ -47,7 +47,7 @@ OPT=${OPT:--O2 -fno-strict-aliasing -ffunction-sections}
 ORDENF="$HERE/switch/orden_codigo.ld"; ORDENL=""; if [ "${ORDEN:-si}" != no ] && [ -f "$ORDENF" ] && [[ "$("$DEVKITPRO/devkitA64/bin/aarch64-none-elf-ld" --help 2>/dev/null)" == *section-ordering-file* ]]; then ORDENL="-Wl,--section-ordering-file=$ORDENF"; fi   # (binutils antiguos no lo tienen)
 [ "${SWITCH_VOLATILE:-0}" = 1 ] && DEFS="$DEFS -DPPC_ACCESS_VOLATILE"   # 29FP: accesos a la memoria del juego con volatile (como antes)
 NOFOLD="-DPPC_NOFOLD"; [ "${SWITCH_FOLD:-0}" = 1 ] && NOFOLD=""   # 29GT: codigo del juego sin plegar direcciones (switch_compat.h)
-CXXF="$ARCH $DEFS -std=gnu++20 -w -include $HERE/runtime/switch_compat.h $INC"
+CXXF="$ARCH $DEFS -std=gnu++20 -w ${EXTRA:-} -include $HERE/runtime/switch_compat.h $INC"
 
 # Copia del codigo generado para la Switch (tools/switch_fold.py): accesos a memoria con alias por software (PPC_FOLD) y
 # __rdtsc con CNTPCT_EL0 escalado a 50 MHz (CNTVCT_EL0 no se puede leer en Horizon). El codigo del PC no se toca.

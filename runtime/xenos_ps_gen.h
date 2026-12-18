@@ -2,6 +2,9 @@
 // tools/shader_cache.cpp (el instalador, en el PC) genere exactamente el mismo GLSL que el juego. Se incluye dentro de namespace glr.
 // Ojo: cualquier cambio aqui cambia los nombres de la cache de shaders de la SD (se recompilan solos en la consola).
 
+// 30CF: la prueba de alfa general decide en CADA pixel que comparacion toca (~66 de las ~88 instrucciones de las hojas de los arboles), y
+// es la misma para todo el dibujo. Con alfa = los 5 bits bajos de RB_COLORCONTROL el compilador la deja en una comparacion. kAlfaGen = general.
+constexpr uint32_t kAlfaGen = 0x100, kAlfaPre = 0x0C;   // Pre: la unica que usa el juego (pasa si alfa > referencia), para la precarga
 const char* kGenHead = R"(#version 330 core
 in vec4 vI[15];
 layout(location=0) out vec4 oC;
@@ -606,7 +609,18 @@ void UniformGrad(std::string& body)
 // noSwz (30AN): variante para dibujos cuyas texturas no llevan modos de lectura (signo, desplazado, gamma): el orden de los canales lo
 // pone la GPU al leer (descriptor de la textura en deko3d) y el shader no lleva fsw, que aunque no se ejecutara ocupaba hasta el 90 %
 // del codigo y, cuando se ejecutaba, costaba mas que el resto del shader.
-std::string GenFS(const std::vector<uint32_t>& ps, bool noAlphaTest = false, bool noSwz = false)
+// 30CG: ¿es un shader de capa del suelo? (alfa de salida = reparto de capas de los vertices por el selector de las constantes 3 y 4, con r5 y r6 sin tocar antes)
+inline bool EsCapa(const std::string& b)
+{
+    const size_t i = b.find("vec4 a = uC[3].xyzw;\n    vec4 b = r5.xyzw;\n    vec4 res = vec4(0.0);\n    res = vec4(dp4f(a, b));\n    r1.y = res.y;");
+    const size_t j = b.find("vec4 a = uC[4].xyzw;\n    vec4 b = r6.xyzw;\n    vec4 res = vec4(0.0);\n    res = vec4(dp4f(a, b));\n    r1.x = res.x;");
+    const size_t k = b.find("vec4 a = r1.yyyy;\n    vec4 b = r1.xxxx;\n    vec4 res = vec4(0.0);\n    res = a + b;\n    O0.w = res.w;");
+    if (i == std::string::npos || j == std::string::npos || k == std::string::npos || i > j || j > k) return false;
+    if (b.find("r5.x = ") < j || b.find("r5.y") < i || b.find(" r5 = ") < j || b.find(" r6 = ") < j) return false;
+    for (const char* r : {"    r5.", "    r6."}) { const size_t q = b.find(r); if (q < j) return false; }
+    return b.find("O0.w = ", k + 120) == std::string::npos && b.find("killed = true") == std::string::npos && b.find("gl_FragDepth") == std::string::npos;
+}
+std::string GenFS(const std::vector<uint32_t>& ps, bool noAlphaTest = false, bool noSwz = false, uint32_t alfa = kAlfaGen, int capa = 0)
 {
     Gen g;
     { uint32_t h = 2166136261u; for (uint32_t x : ps) { h ^= x; h *= 16777619u; } g_curPsHash = h; }
@@ -645,6 +659,16 @@ std::string GenFS(const std::vector<uint32_t>& ps, bool noAlphaTest = false, boo
     }
     s += "void main() {\n  vec4 O0 = vec4(0.0); bool pred = false; int a0 = 0; float prevS = 0.0; bool killed = false;\n";
     for (int r : g.regs) s += "  vec4 r" + std::to_string(r) + (r < 15 ? " = vI[" + std::to_string(r) + "];\n" : " = vec4(0.0);\n");
+    // 30CG: capas del suelo (terreno): la opacidad de la capa es dot(uC[3], vI[5]) + dot(uC[4], vI[6]) y en buena parte de cada trozo vale 0.
+    // Con la mezcla normal (alfa, 1 - alfa) esos pixeles dejan el destino igual: se sale antes de leer las 4 texturas y hacer la luz. Se exige 0
+    // en los vecinos del grupo de 2x2 (derivadas) para no estropear el nivel de detalle de las texturas en el borde.
+    bool pronto = (capa & 8) != 0;   // 30CH: prueba de profundidad temprana forzada (ver el final)
+    if ((capa & 3) && EsCapa(g.body))
+    {
+        if ((capa & 19) == 17) pronto = true;
+        static const int kMide = [] { const char* e = std::getenv("OBLIVION_CAPAS"); return e ? std::atoi(e) : 2; }();   // 2 = discard (no pasa por la mezcla; no escribe profundidad, asi que no estorba a la prueba temprana), 1 = salir con alfa 0
+        s += std::string("  { float op = dot(uC[3], vI[5]) + dot(uC[4], vI[6]); if (abs(op) + abs(dFdx(op)) + abs(dFdy(op)) == 0.0) { ") + ((capa & 3) == 2 ? "} else { discard;" : kMide == 2 ? "discard;" : "oC = vec4(0.0); return;") + " } }\n";
+    }
     if (g.usesDbg) s += "  vec4 dbgV = vec4(0.0);\n";
     {   // 29EW: en shaders sin saltos ni bucles (sin la maquina de estados "pc"), las lecturas que no estan dentro de una condicion usan
         // texture() con las derivadas implicitas (las mismas, calculadas por la GPU) en vez de textureGrad, mas lento en Maxwell.
@@ -659,6 +683,31 @@ std::string GenFS(const std::vector<uint32_t>& ps, bool noAlphaTest = false, boo
         static const bool gradU = [] { const char* e = std::getenv("OBLIVION_GRADUNIF"); return !(e && std::atoi(e) == 0); }();
         if (!flow && !gradAll && gradU && g.body.find("textureGrad(") != std::string::npos) UniformGrad(g.body);
         if (g.usesGrad && g.body.find("textureGrad(") != std::string::npos) s += "  vec4 gX[15]; vec4 gY[15]; for (int k = 0; k < 15; k++) { gX[k] = dFdx(vI[k]); gY[k] = dFdy(vI[k]); }\n";
+    }
+    // 30CG: hierba: el alfa solo depende de la primera textura (brizna o hueco), pero la prueba iba al final, tras leer otras dos y hacer la luz. El
+    // ~85 % de los pixeles son huecos: la misma prueba, con la misma cuenta, se adelanta a la primera lectura.
+    static const bool kAlfaPronto = [] { const char* e = std::getenv("OBLIVION_ALFAPRONTO"); return !(e && std::atoi(e) == 0); }();
+    if (kAlfaPronto && !(capa & 4) && !noAlphaTest && alfa != kAlfaGen)
+    {
+        const std::string& b = g.body; const size_t f = b.find("  }\n"), w = b.find("    r0.w = t.w;\n"), t = b.find("texture(");
+        const size_t c = b.find("vec4 a = r0.wwww;\n    vec4 b = uC[3].xxxx;\n"), r = c == std::string::npos ? c : b.find("res = vec4(greaterThan(a, b));\n    r2.w = res.w;", c);
+        const size_t o = r == std::string::npos ? r : b.find("vec4 a = r2.wwww;\n    vec4 b = r4.wwww;\n    vec4 res = vec4(0.0);\n    res = mulf4(a, b);\n    O0.w = res.w;", r);
+        if (f != std::string::npos && w < f && t < w && o != std::string::npos && r - c < 250 && b.find("\n    r0.w = ", w + 5) > c && b.find("    r4.") > o && b.find("\n    r2.w = ", r + 45) > o && b.find("O0.w = ", o + 130) == std::string::npos)
+            g.body.insert(f + 4, std::string("  if (alphaFails(mulf4(vec4(greaterThan(r0.wwww, uC[3].xxxx)), r4.wwww).w)) discard;   // ALFAPRONTO\n")
+                                 + ((capa & 32) ? "  oC = vec4(0.0); return;   // HIERBA2P\n" : ""));   // 30CI: primera pasada de la hierba: solo profundidad
+    }
+    static const bool kSombraPronto = [] { const char* e = std::getenv("OBLIVION_SOMBRAPRONTO"); return !(e && std::atoi(e) == 0); }();
+    if (kSombraPronto && (capa & 16) && !noAlphaTest && alfa != kAlfaGen && (alfa & 15u) == 12u && g.body.find("alphaFails") == std::string::npos)
+    {   // 30CH: sombra sobre la hierba (522C159A): el alfa final es min(.., 0) = 0 si el pixel cae fuera del cono de la luz o si la brizna es
+        // hueca ahi, pero se sabia tras 10 lecturas de textura. Se mira al empezar: fuera del cono el grupo entero de 2x2 (derivadas), con
+        // margen; y el hueco nada mas leer la brizna. "alphaFails(0.0)": solo si un alfa de 0 no pasa la prueba de este dibujo.
+        uint32_t h = 2166136261u; for (uint32_t x : ps) { h ^= x; h *= 16777619u; }
+        const std::string lee = "    r4.y = t.w;\n  }\n"; const size_t f = h == 0x522C159Au ? g.body.find(lee) : std::string::npos;
+        if (f != std::string::npos)
+        {
+            g.body.insert(f + lee.size(), "  if (!(r4.y > uC[3].x) && alphaFails(0.0)) discard;   // SOMBRAPRONTO\n");
+            s += "  { float aw = 1.0001 * abs(vI[1].w), fu = max(-vI[1].z, max(abs(vI[1].x) - aw, abs(vI[1].y) - aw)); if (fu - abs(dFdx(fu)) - abs(dFdy(fu)) > 0.0 && alphaFails(0.0)) discard; }\n";
+        }
     }
     s += g.body;
     {   // 24BO: intensidad del bloom en el tono final del HDR (shader 81DB2866: O0 = escena*exposicion + r1.xzy, r1 = bloom).
@@ -705,7 +754,19 @@ std::string GenFS(const std::vector<uint32_t>& ps, bool noAlphaTest = false, boo
     // profundidad temprana (con un discard posible la desactiva y sombrea tambien lo que esta tapado, incluidas las pasadas de luz
     // con profundidad IGUAL que no coinciden). Como en NXOblivion.
     if (noAlphaTest && g.body.find("killed = true") == std::string::npos) s += "  oC = O0;\n}\n";
+    else if (noAlphaTest && alfa != kAlfaGen) s += "  if (killed) discard;\n  oC = O0;\n}\n";
     else s += "  if (killed || alphaFails(O0.w)) discard;\n  oC = O0;\n}\n";
+    // 30CH: con un discard posible la GPU deja la prueba de profundidad para el final, aunque el dibujo no escriba profundidad. Si no la escribe
+    // (ni usa la plantilla), hacerla antes da el mismo resultado y ahorra sombrear lo tapado. DkAdaptGlsl pone la orden en la Switch.
+    if (pronto && s.find("discard") != std::string::npos)
+    {
+        std::string m = "//PROFPRONTO\n";
+#ifndef __SWITCH__
+        static const bool dump = std::getenv("OBLIVION_SHDUMP") != nullptr; if (!dump) m = "#extension GL_ARB_shader_image_load_store : enable\nlayout(early_fragment_tests) in;\n";
+#endif
+        s.insert(s.find('\n') + 1, m);
+    }
+    if (!noAlphaTest && alfa != kAlfaGen) { const std::string q = "uint cc = uAT.x;"; const size_t i = s.find(q); if (i != std::string::npos) s.replace(i, q.size(), "const uint cc = " + std::to_string(alfa & 31u) + "u;"); }
     return s;
 }
 

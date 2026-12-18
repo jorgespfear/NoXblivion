@@ -24,7 +24,8 @@ bool g_trace = false;
 
 // Páginas ya comprometidas (1 bit por página de 4 KB, 4 GB = 1M páginas). Comprometer de nuevo una
 // página ya en uso NO debe borrar su contenido (igual que en Windows/Xbox).
-static std::vector<uint8_t> g_committed(1u << 17, 0);
+static uint8_t g_committed[1u << 17];   // (a cero; 30CB: fijo, para consultarlo en linea)
+uint8_t* const g_committedBits = g_committed;
 static std::mutex g_commitMutex;
 
 // La memoria física de la consola (512 MB) se ve desde varias direcciones (alias) que apuntan a los MISMOS bytes:
@@ -220,12 +221,6 @@ void GuestMemReport()
     std::fprintf(stderr, "[memoria] Switch: %llu objetos compartidos (%llu MB); proceso usa %llu de %llu MB\n", (unsigned long long)g_swObjs,
                  (unsigned long long)(g_swBytes >> 20), (unsigned long long)(used >> 20), (unsigned long long)(tot >> 20));
 #endif
-}
-
-bool GuestIsCommitted(uint32_t addr)
-{
-    uint64_t pg = addr >> 12;
-    return (g_committed[pg >> 3] >> (pg & 7)) & 1;
 }
 
 void GuestCommit(uint64_t guestAddr, uint64_t size)

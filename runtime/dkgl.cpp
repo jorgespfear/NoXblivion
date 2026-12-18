@@ -43,6 +43,7 @@ bool SwHeapTight();                                 // switch_platform.cpp (29GN
 extern void (*g_lowMemEvict)(size_t, uint32_t);     // gpu_soft.cpp (29GN)
 namespace dkgl
 {
+bool g_planosCull = false;   // 30CI: las distancias 3..7 del dibujo siguiente tiran triangulos enteros en vez de recortar
 static int g_dbgN = 0;
 static const bool g_dbgOn = std::getenv("OBLIVION_DKTRAZA") != nullptr;
 // 29EC: Dbg es una macro: apagado no cuesta ni la llamada ni la evaluacion de sus argumentos
@@ -69,13 +70,27 @@ struct Tex
     int maxLevel = 1000; int desc = -1; bool descDirty = true; std::vector<std::pair<uint16_t, int>> alt;   // 30AN: descriptores con otro orden de canales
     bool isBuf = false; GLuint tboBuf = 0;
 };
-struct Smp { GLint minF = 0x2702 /*GL_NEAREST_MIPMAP_LINEAR*/, magF = GL_LINEAR, wrapS = GL_REPEAT, wrapT = GL_REPEAT; };
+struct Smp { int idx = -1; /* 30CB: descriptor ya buscado */ GLint minF = 0x2702 /*GL_NEAREST_MIPMAP_LINEAR*/, magF = GL_LINEAR, wrapS = GL_REPEAT, wrapT = GL_REPEAT; };
 struct Fbo { GLuint color = 0, depth = 0; };
 struct Shd { GLenum type = 0; std::string src, log; bool ok = false, pend = false, bad = false; dk::Shader sh{}; uint32_t io = 0; };   // 29HZ: pend = compilandose en segundo plano
 struct Prg { std::vector<GLuint> sh; GLuint vs = 0, fs = 0; bool ok = false; GLint swz[16] = {}; uint32_t swzVer = 1; bool hw = false, ioVisto = false; GLuint fs2 = 0; };   // fs2: variante del de pixeles para esta pareja (30AO)   // 30AN: hw = el shader no lleva fsw: el orden de canales va en los descriptores
 
-std::unordered_map<GLuint, Buf> g_buf; std::unordered_map<GLuint, Tex> g_tex; std::unordered_map<GLuint, Smp> g_smp;
-std::unordered_map<GLuint, Fbo> g_fbo; std::unordered_map<GLuint, Shd> g_shd; std::unordered_map<GLuint, Prg> g_prg;
+// 30CB: tabla con un atajo de 256 casillas por delante: cada dibujo hacia ~45 busquedas en las tablas (17 texturas, 16 muestreadores,
+// buferes, programas). Los elementos no se mueven de sitio al crecer la tabla; al borrar uno hay que llamar a Suelta.
+template <class T> struct Tabla : std::unordered_map<GLuint, T>
+{
+    T* p[256] = {}; GLuint id[256] = {};
+    T* Busca(GLuint k)
+    {
+        if (!k) return nullptr;
+        const uint32_t h = k & 255; if (id[h] == k && p[h]) return p[h];
+        auto it = this->find(k); if (it == this->end()) return nullptr;
+        id[h] = k; p[h] = &it->second; return p[h];
+    }
+    void Suelta(GLuint k) { p[k & 255] = nullptr; }
+};
+Tabla<Buf> g_buf; Tabla<Tex> g_tex; Tabla<Smp> g_smp;
+std::unordered_map<GLuint, Fbo> g_fbo; std::unordered_map<GLuint, Shd> g_shd; Tabla<Prg> g_prg;
 GLuint g_nextId = 1;
 GLuint NewId() { return g_nextId++; }
 
@@ -218,6 +233,7 @@ DkImageFormat MapFmt(GLenum ifmt, GLenum fmt, GLenum type)
         case GL_RGBA8: return DkImageFormat_RGBA8_Unorm;
         case GL_RGBA16: return DkImageFormat_RGBA16_Unorm;
         case GL_RGBA16F: return DkImageFormat_RGBA16_Float;
+        case 0x8C3A /*GL_R11F_G11F_B10F*/: return DkImageFormat_RG11B10_Float;   // 30CN
         case GL_RGBA32F: return DkImageFormat_RGBA32_Float;
         case GL_R32F: return DkImageFormat_R32_Float;
         case GL_R8: return DkImageFormat_R8_Unorm;
@@ -324,12 +340,12 @@ void Upload(Tex& t, uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32_t
         r0 += rows;
     }
 }
-Tex* BoundTex() { auto it = g_tex.find(g_unitTex[g_unit]); return it == g_tex.end() ? nullptr : &it->second; }
+Tex* BoundTex() { return g_tex.Busca(g_unitTex[g_unit]); }
 Buf* BoundBuf(GLenum target)
 {
     GLuint id = target == GL_ARRAY_BUFFER ? g_bArray : target == GL_ELEMENT_ARRAY_BUFFER ? g_bElement : target == GL_UNIFORM_BUFFER ? g_bUniform
               : target == GL_TEXTURE_BUFFER ? g_bTexBuf : target == GL_PIXEL_PACK_BUFFER ? g_bPack : g_bOther;
-    auto it = g_buf.find(id); return it == g_buf.end() ? nullptr : &it->second;
+    return g_buf.Busca(id);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -337,6 +353,34 @@ Buf* BoundBuf(GLenum target)
 std::string Adapt(const std::string& in, GLenum type) { return DkAdaptGlsl(in, type == GL_VERTEX_SHADER); }   // 29IJ: en dk_adapt.h (el PC tambien la usa)
 uint64_t Fnv(const std::string& s) { uint64_t h = 1469598103934665603ull; for (unsigned char c : s) { h ^= c; h *= 1099511628211ull; } return h; }
 struct DkshHeader { uint32_t magic, header_sz, control_sz, code_sz, programs_off, num_programs; };
+// 30CM: binarios de la cache compilados con uam sin patches/uam-textura-sin-doble.patch: una instruccion emitida a la vez (espera 0 +
+// "yield") con la lectura de textura siguiente da resultados malos en la Switch (30CL). Cuenta esos pares en el codigo de cada programa
+// (cabecera de 0x50 bytes en entrypoint; grupos de 32 bytes: palabra de control con 3 x 21 bits + 3 instrucciones). Opcodes 0xC0-0xDF =
+// familia de texturas (TEX, TEXS, TLD, TLDS, TLD4...); si alguno no lo fuera, solo se compilaria otra vez sin necesidad.
+int DobleTex(const std::vector<unsigned char>& b)
+{
+    if (b.size() < sizeof(DkshHeader)) return 0;
+    DkshHeader h; std::memcpy(&h, b.data(), sizeof h);
+    if ((size_t)h.control_sz + h.code_sz > b.size() || h.num_programs > 8) return 0;
+    int hits = 0;
+    for (uint32_t p = 0; p < h.num_programs; p++)
+    {
+        const size_t ph = h.programs_off + (size_t)p * 64; if (ph + 8 > b.size()) break;
+        uint32_t ep; std::memcpy(&ep, b.data() + ph + 4, 4);
+        uint32_t prevC = 0; bool hay = false;
+        for (size_t g = (size_t)h.control_sz + ep + 0x50; g + 32 <= (size_t)h.control_sz + h.code_sz; g += 32)
+        {
+            uint64_t w[4]; std::memcpy(w, b.data() + g, 32);
+            for (int k = 0; k < 3; k++)
+            {
+                const uint32_t c = (uint32_t)(w[0] >> (21 * k)) & 0x1FFFFF; const uint32_t op = (uint32_t)(w[k + 1] >> 56);
+                if (hay && (prevC & 0x1F) == 0x10 && op >= 0xC0 && op <= 0xDF) hits++;
+                prevC = c; hay = true;
+            }
+        }
+    }
+    return hits;
+}
 uint32_t g_ioMask = 0;   // 30AO: del ultimo LoadDksh: interpolantes que saca (vertices) o lee (pixeles) de verdad el codigo, segun la cabecera SPH
 bool LoadDksh(const std::vector<unsigned char>& b, dk::Shader& out)
 {
@@ -400,7 +444,7 @@ struct PackCab { char m[4]; uint32_t n; }; struct PackE { uint64_t k; uint32_t t
 void* MemThread(void*)
 {
     ::SwitchPinThread(2, "dksh"); svcSetThreadPriority(CUR_THREAD_HANDLE, 0x3E);
-    const auto t0 = std::chrono::steady_clock::now(); long nPack = 0, nSuel = 0, mal = 0; size_t tot = 0;
+    const auto t0 = std::chrono::steady_clock::now(); long nPack = 0, nSuel = 0, mal = 0, nViejo = 0; size_t tot = 0;
     {
         std::vector<unsigned char> b; PackCab c;
         if (ReadFile(kPack, b) && b.size() >= sizeof c && (std::memcpy(&c, b.data(), sizeof c), !std::memcmp(c.m, "DKP1", 4)) && c.n < 100000)
@@ -412,7 +456,11 @@ void* MemThread(void*)
                 std::memcpy(&e, b.data() + p, sizeof e); p += sizeof e;
                 if (b.size() - p < e.tam) { mal++; break; }
                 if (e.tam && Suma32(b.data() + p, e.tam) == e.suma)
-                { std::vector<unsigned char> v(b.begin() + p, b.begin() + p + e.tam); tot += e.tam; nPack++; std::lock_guard<std::mutex> l(g_memMu); g_memSh.emplace(e.k, std::move(v)); }
+                {
+                    std::vector<unsigned char> v(b.begin() + p, b.begin() + p + e.tam);
+                    if (DobleTex(v)) { nViejo++; mal++; }   // 30CM: compilado con el fallo de uam: fuera (se compila otra vez al usarlo y el paquete se rehace)
+                    else { tot += e.tam; nPack++; std::lock_guard<std::mutex> l(g_memMu); g_memSh.emplace(e.k, std::move(v)); }
+                }
                 else mal++;
                 p += e.tam;
             }
@@ -424,10 +472,11 @@ void* MemThread(void*)
     for (auto& fn : fs)
     {
         if (MemTiene(fn)) continue;
-        std::vector<unsigned char> b; if (ReadFile(fn.c_str(), b)) { nSuel++; tot += b.size(); MemPon(fn, b); }
+        std::vector<unsigned char> b; if (ReadFile(fn.c_str(), b)) { if (DobleTex(b)) nViejo++; else { nSuel++; tot += b.size(); MemPon(fn, b); } }
         svcSleepThread(2000000);   // sin acaparar la SD mientras arranca el juego
     }
     g_memLista = true;
+    if (nViejo) std::fprintf(stderr, "[shaders] %ld con el fallo de uam de 30CL: se compilaran otra vez al usarlos\n", nViejo);
     std::fprintf(stderr, "[shaders] en memoria: %ld del paquete (%.0f ms), %ld sueltos, %.1f MB, %ld estropeados; %.1f s en total\n", nPack, msP, nSuel, tot / 1e6, mal,
                  std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     if (nSuel > 20 || mal)
@@ -480,8 +529,9 @@ void* ShThread(void*)
         }
         ShDone d; d.fn = j.fn; d.pre = j.pre; d.ms = 0;
         struct stat st;
-        if (j.pre && (MemTiene(j.fn) || stat(j.fn.c_str(), &st) == 0)) d.ok = true;   // ya estaba (lo pidio el juego entretanto)
-        else if (!j.pre && LeeSh(j.fn, d.bin)) d.ok = true;
+        std::vector<unsigned char> vj;   // 30CM: un fichero viejo con el fallo de uam no cuenta como hecho: se compila otra vez
+        if (j.pre && (MemTiene(j.fn) || (stat(j.fn.c_str(), &st) == 0 && ReadFile(j.fn.c_str(), vj) && !DobleTex(vj)))) d.ok = true;   // ya estaba (lo pidio el juego entretanto)
+        else if (!j.pre && LeeSh(j.fn, d.bin) && !DobleTex(d.bin)) d.ok = true;
         else
         {
             auto t0 = std::chrono::steady_clock::now();
@@ -550,7 +600,9 @@ bool CompileShd(Shd& s, GLuint id = 0)
         auto t0 = std::chrono::steady_clock::now();
         const bool got = LeeSh(fn, bin);
         g_msLoad += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        if (got && LoadDksh(bin, s.sh)) { s.io = g_ioMask; g_nCached++; return true; }
+        static int nMal = 0;
+        if (got && DobleTex(bin)) { if (++nMal <= 20 || nMal % 50 == 0) std::fprintf(stderr, "[dkgl] shader de la cache con el fallo de uam de 30CL (%d en total): se compila otra vez\n", nMal); }
+        else if (got && LoadDksh(bin, s.sh)) { s.io = g_ioMask; g_nCached++; return true; }
     }
     if (id && ShAsync())
     {
@@ -671,8 +723,8 @@ void ApplyState()
     cmd.setStencil(DkFace_Back, (uint8_t)g_st[1].wmask, (uint8_t)g_st[1].ref, (uint8_t)g_st[1].mask);
     g_stateDirty = false;
 }
-DkGpuAddr BufAddr(GLuint id) { auto it = g_buf.find(id); return it == g_buf.end() ? 0 : it->second.gpu; }
-uint32_t BufSize(GLuint id) { auto it = g_buf.find(id); return it == g_buf.end() ? 0 : it->second.size; }
+DkGpuAddr BufAddr(GLuint id) { const Buf* b = g_buf.Busca(id); return b ? b->gpu : 0; }
+uint32_t BufSize(GLuint id) { const Buf* b = g_buf.Busca(id); return b ? b->size : 0; }
 // 29EA: modo de prueba 1 (foto con L3+R3): cada dibujo se envia y se espera a que la GPU lo termine
 void SerialAfterDraw() { if (DkTestMode() & 1) dkc::WaitSub(dkc::SubNo()); }
 DkGpuAddr g_attrAddr[16] = {}; uint32_t g_attrSize[16] = {};
@@ -682,8 +734,8 @@ void CheckAttrAddrs()
     for (int a = 0; a < 16; a++)
     {
         if (!g_attr[a].on) continue;
-        auto it = g_buf.find(g_attr[a].buf);
-        DkGpuAddr ad = it == g_buf.end() ? 0 : it->second.gpu; uint32_t sz = it == g_buf.end() ? 0 : it->second.size;
+        const Buf* pb = g_buf.Busca(g_attr[a].buf);
+        DkGpuAddr ad = pb ? pb->gpu : 0; uint32_t sz = pb ? pb->size : 0;
         if (ad != g_attrAddr[a] || sz != g_attrSize[a]) { g_attrDirty = true; return; }
     }
 }
@@ -718,9 +770,9 @@ bool ApplyDraw()
     }
     if (!ApplyFb()) return false;
     ApplyVpSc(); ApplyState();
-    auto pit = g_prg.find(g_prog);
-    if (pit == g_prg.end() || !pit->second.ok) return false;
-    Prg& P = pit->second;
+    Prg* pp = g_prg.Busca(g_prog);
+    if (!pp || !pp->ok) return false;
+    Prg& P = *pp;
     if (g_shPendN || g_sjNDone.load(std::memory_order_relaxed))
     {   // 29HZ: algun shader aun se esta compilando en segundo plano: este dibujo se salta
         ShPoll();
@@ -772,7 +824,7 @@ bool ApplyDraw()
             sz = std::min<uint32_t>((sz + 255) & ~255u, 0x10000);
             cmd.bindUniformBuffer(DkStage_Vertex, i, a + g_ubo[i].off, sz);
             cmd.bindUniformBuffer(DkStage_Fragment, i, a + g_ubo[i].off, sz);
-            Buf& ub = g_buf[g_ubo[i].buf];
+            Buf& ub = *g_buf.Busca(g_ubo[i].buf);   // (existe: tiene direccion)
             if (ub.useSub != dkc::SubNo()) { ub.useSub = dkc::SubNo(); ub.used.clear(); }
             ub.used.push_back({(uint32_t)g_ubo[i].off, (uint32_t)g_ubo[i].off + sz});
         }
@@ -780,18 +832,18 @@ bool ApplyDraw()
     }
     if (g_texDirty)
     {
-        DkResHandle hs[16];
+        DkResHandle hs[16]; static Smp sinSmp;
         for (int u = 0; u < 16; u++)
         {
-            auto t = g_tex.find(g_unitTex[u]);
-            int img = t != g_tex.end() ? TexDesc(t->second, g_texSwz[u]) : 0;
-            auto s = g_smp.find(g_unitSmp[u]);
-            int smp = SmpDesc(s != g_smp.end() ? s->second : Smp{});
+            Tex* t = g_tex.Busca(g_unitTex[u]);
+            const int img = !t ? 0 : (g_texSwz[u] == 0x688 && t->has && !t->descDirty && t->desc > 0) ? t->desc : TexDesc(*t, g_texSwz[u]);
+            Smp* s = g_smp.Busca(g_unitSmp[u]); if (!s) s = &sinSmp;
+            if (s->idx < 0) s->idx = SmpDesc(*s);
+            const int smp = s->idx;
             hs[u] = dkMakeTextureHandle(img, smp);
         }
         cmd.bindTextures(DkStage_Fragment, 0, {16, hs});
-        auto tb = g_tex.find(g_unitTex[16]);
-        if (tb != g_tex.end()) { DkResHandle h = dkMakeTextureHandle(TexDesc(tb->second), SmpDesc(Smp{})); cmd.bindTextures(DkStage_Vertex, 16, {1, &h}); }
+        if (Tex* tb = g_tex.Busca(g_unitTex[16])) { if (sinSmp.idx < 0) sinSmp.idx = SmpDesc(sinSmp); DkResHandle h = dkMakeTextureHandle(TexDesc(*tb), sinSmp.idx); cmd.bindTextures(DkStage_Vertex, 16, {1, &h}); }
         g_texDirty = false;
     }
     if (g_vaPend) { ApplyVAttribs(cmd); g_attrDirty = true; }   // (el siguiente dibujo sin atributos propios vuelve a poner los suyos)
@@ -1001,7 +1053,12 @@ void DrawElements(GLenum mode, GLsizei count, GLenum type, const void* off)
     if (!ib) return;
     dk::CmdBuf cmd = dkc::Cmd();
     cmd.bindIdxBuffer(type == GL_UNSIGNED_SHORT ? DkIdxFormat_Uint16 : DkIdxFormat_Uint32, ib + (uintptr_t)off);
+    // 30CI: SET_USER_CLIP_OP (registro 0x1940 del motor 3D, 4 bits por distancia: 0 = recortar, 1 = tirar el triangulo si los 3 vertices quedan fuera).
+    // deko3d no lo expone; se manda a mano alrededor del dibujo (subcanal 0, orden "increasing" de 1 palabra).
+    static const uint32_t kCull[2] = {(1u << 29) | (1u << 16) | (0x1940u >> 2), 0x11111000u}, kClip[2] = {kCull[0], 0u};
+    if (g_planosCull) cmd.replayCmds(dk::detail::ArrayProxy<uint32_t const>(2, kCull));
     cmd.drawIndexed(DkPrimitive_Triangles, (uint32_t)count, 1, 0, 0, 0);
+    if (g_planosCull) cmd.replayCmds(dk::detail::ArrayProxy<uint32_t const>(2, kClip));
     if (dkc::g_dmOn) dkc::DrawMark(0, (uint32_t)count);
     SerialAfterDraw();
 }
@@ -1026,7 +1083,7 @@ void DeleteTextures(GLsizei n, const GLuint* ids)
         dkc::FreeLater(it->second.mem);
         FreeImgDesc(it->second.desc); for (auto& a : it->second.alt) FreeImgDesc(a.second);
         for (auto& u : g_unitTex) if (u == ids[i]) { u = 0; g_texDirty = true; }
-        g_tex.erase(it);
+        g_tex.Suelta(ids[i]); g_tex.erase(it);
         g_fbDirty = true;
     }
 }
@@ -1147,9 +1204,10 @@ void BindSampler(GLuint u, GLuint s) { Dbg("dkgl: BindSampler"); if (u < 32 && g
 void SamplerParameteri(GLuint s, GLenum p, GLint v)
 {
     Dbg("dkgl: SamplerParameteri");
-    Smp& m = g_smp[s];
-    if (p == GL_TEXTURE_MIN_FILTER) m.minF = v; else if (p == GL_TEXTURE_MAG_FILTER) m.magF = v; else if (p == GL_TEXTURE_WRAP_S) m.wrapS = v; else if (p == GL_TEXTURE_WRAP_T) m.wrapT = v;
-    g_texDirty = true;
+    Smp* q = g_smp.Busca(s); Smp& m = q ? *q : g_smp[s];
+    GLint* f = p == GL_TEXTURE_MIN_FILTER ? &m.minF : p == GL_TEXTURE_MAG_FILTER ? &m.magF : p == GL_TEXTURE_WRAP_S ? &m.wrapS : p == GL_TEXTURE_WRAP_T ? &m.wrapT : nullptr;
+    if (!f || *f == v) return;   // 30CB
+    *f = v; m.idx = -1; g_texDirty = true;
 }
 void PixelStorei(GLenum p, GLint v) { Dbg("dkgl: PixelStorei"); if (p == GL_UNPACK_ROW_LENGTH) g_unpackRow = v; else if (p == GL_UNPACK_ALIGNMENT) g_unpackAlign = v; }
 // ---- destinos de dibujo ----
@@ -1295,6 +1353,12 @@ bool ReadImage(dk::Image& img, DkImageFormat f, uint32_t x, uint32_t y, uint32_t
                 case DkImageFormat_RGBA32_Float: std::memcpy(o, s + 16 * i, 16); break;
                 case DkImageFormat_R32_Float: std::memcpy(o, s + 4 * i, 4); o[1] = o[2] = 0; o[3] = 1; break;
                 case DkImageFormat_R8_Unorm: o[0] = o[1] = o[2] = s[i] / 255.0f; o[3] = 1; break;
+                case DkImageFormat_RG11B10_Float:
+                {   // 30CN: 11 + 11 + 10 bits sin signo (5 de exponente, 6/6/5 de mantisa)
+                    uint32_t q; std::memcpy(&q, s + 4 * i, 4);
+                    auto uf = [](uint32_t v, int mb) { const uint32_t e = v >> mb, m = v & ((1u << mb) - 1); if (e == 0) return std::ldexp((float)m, -14 - mb); if (e == 31) return m ? 0.0f : 65504.0f; return std::ldexp((float)(m | (1u << mb)), (int)e - 15 - mb); };
+                    o[0] = uf(q & 0x7FF, 6); o[1] = uf((q >> 11) & 0x7FF, 6); o[2] = uf(q >> 22, 5); o[3] = 1; break;
+                }
                 default: o[0] = o[1] = o[2] = 0; o[3] = 1; break;
             }
     }
@@ -1416,7 +1480,7 @@ bool Precompile(GLenum type, const std::string& glsl)
 struct VAttrib { uint32_t k, stride, off, fmt; bool sgn, integer; int64_t base; };
 void SetVAttribs(const VAttrib* a, int n, GLuint buf, uint32_t maxIdx, uint32_t key)
 {
-    auto it = g_buf.find(buf); if (it == g_buf.end()) return;
+    const Buf* pb = g_buf.Busca(buf); if (!pb) return;
     uint32_t ks[16]; int nb = 0;
     for (int i = 0; i < 16; i++) { g_vaS[i] = DkVtxAttribState{}; g_vaS[i].isFixed = 1; g_vaS[i].size = DkVtxAttribSize_4x32; g_vaS[i].type = DkVtxAttribType_Float; }
     for (int i = 0; i < n && i < 15; i++)
@@ -1426,7 +1490,7 @@ void SetVAttribs(const VAttrib* a, int n, GLuint buf, uint32_t maxIdx, uint32_t 
         if (b < 0)
         {
             b = nb++; ks[b] = x.k; g_vaB[b] = DkVtxBufferState{x.stride, 0};
-            g_vaAddr[b] = it->second.gpu + x.base; g_vaSize[b] = (maxIdx + 2) * x.stride + 64;
+            g_vaAddr[b] = pb->gpu + x.base; g_vaSize[b] = (maxIdx + 2) * x.stride + 64;
         }
         DkVtxAttribState s{}; s.bufferId = (uint32_t)b; s.offset = x.off;
         const DkVtxAttribType nt = x.integer ? (x.sgn ? DkVtxAttribType_Sscaled : DkVtxAttribType_Uscaled) : (x.sgn ? DkVtxAttribType_Snorm : DkVtxAttribType_Unorm);

@@ -19,6 +19,7 @@ std::atomic<uint32_t> g_padButtons{0};
 std::atomic<int> g_padAxis[4] = {};          // LX, LY, RX, RY (-32767..32767, arriba positivo)
 std::atomic<int> g_padTrig[2] = {};          // LT, RT (0..255)
 std::atomic<uint32_t> g_padPacket{0};
+std::atomic<int> g_fotoN{0};   // fotos pedidas en total (kernel_xam.cpp)
 std::atomic<int> g_dumpRequest{0};
 // 29EA: modo de prueba de dkgl (cada foto con L3+R3 pasa al siguiente): bit 1 = la GPU termina cada dibujo antes del siguiente
 // (descarta carreras CPU/GPU y caches), bit 2 = vertices por la CPU (descarta la ruta de vertices en la GPU)

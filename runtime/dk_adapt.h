@@ -10,6 +10,7 @@ inline std::string DkAdaptGlsl(const std::string& in, bool vertex)
     std::string s = in;
     auto rep = [&](const std::string& a, const std::string& b) { size_t p = 0; while ((p = s.find(a, p)) != std::string::npos) { s.replace(p, a.size(), b); p += b.size(); } };
     rep("#version 330 core", "#version 460");
+    rep("//PROFPRONTO", "layout(early_fragment_tests) in;");   // 30CH
     rep("layout(std140) uniform PCB", "layout(std140, binding = 0) uniform PCB");
     rep("layout(std140) uniform CODE", "layout(std140, binding = 1) uniform CODE");
     rep("layout(std140) uniform VCB", "layout(std140, binding = 2) uniform VCB");
@@ -37,7 +38,7 @@ inline std::string DkAdaptGlsl(const std::string& in, bool vertex)
         // mismo grupo sin valor (basura) y recortaba triangulos al azar (rocas con agujeros, agua a trozos, manos con manchas).
         // Se escribe tambien la 3 (y, si escribiera alguna de 4..6, todas hasta la 7).
         size_t p = s.find("gl_ClipDistance[2]");
-        if (p != std::string::npos) { size_t e = s.find(';', p); if (e != std::string::npos) s.insert(e + 1, "\n  gl_ClipDistance[3] = 1.0;"); }
+        if (p != std::string::npos && s.find("gl_ClipDistance[3]") == std::string::npos) { size_t e = s.find(';', p); if (e != std::string::npos) s.insert(e + 1, "\n  gl_ClipDistance[3] = 1.0;"); }
         for (int k = 4; k < 7; k++)
             if (s.find("gl_ClipDistance[" + std::to_string(k) + "]") != std::string::npos && s.find("gl_ClipDistance[7]") == std::string::npos)
             { size_t q = s.rfind('}'); if (q != std::string::npos) s.insert(q, "  for (int k_ = " + std::to_string(k + 1) + "; k_ < 8; k_++) gl_ClipDistance[k_] = 1.0;\n"); break; }

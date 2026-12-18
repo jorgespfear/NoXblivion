@@ -39,7 +39,8 @@ uint32_t GuestVirtualAlloc(uint32_t size, uint32_t align = 0x10000);
 
 // Hace utilizable (lectura/escritura) un rango del espacio reservado.
 void GuestMapPhysicalAliases();
-bool GuestIsCommitted(uint32_t addr);
+extern uint8_t* const g_committedBits;   // 30CB: en linea (se consulta miles de veces por fotograma)
+inline bool GuestIsCommitted(uint32_t addr) { const uint32_t pg = addr >> 12; return (g_committedBits[pg >> 3] >> (pg & 7)) & 1; }
 void GuestDumpStack(const char* tag, PPCContext& ctx);  // diagnóstico: retornos de la pila del hilo actual
 void GuestCommit(uint64_t guestAddr, uint64_t size);
 

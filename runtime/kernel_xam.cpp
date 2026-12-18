@@ -167,6 +167,7 @@ static bool PadFileTake(const char* padFile, char* out, size_t n)
     return true;
 }
 // DWORD XamInputGetState(DWORD user, DWORD flags, XINPUT_STATE* state)
+
 GUEST_IMPORT(XamInputGetState)
 {
     uint32_t user = ctx.r3.u32, state = ctx.r5.u32;
@@ -229,7 +230,7 @@ GUEST_IMPORT(XamInputGetState)
                     for (auto& st : sticks) if (c == st.n) { stickAx = st.ax; stickVal = st.v; stickUntil = now + std::chrono::milliseconds(durMs); std::fprintf(stderr, "[orden] %s\n", c.c_str()); }
                     if (c == "rt") { rtUntil = now + std::chrono::milliseconds(300); std::fprintf(stderr, "[orden] rt\n"); }   // 29GV: golpear
                     if (m) { pressMask = m; pressUntil = now + std::chrono::milliseconds(300); std::fprintf(stderr, "[orden] pulsar %s\n", c.c_str()); }
-                    else if (c == "foto") { extern std::atomic<int> g_dumpRequest; g_dumpRequest++; std::fprintf(stderr, "[orden] foto\n"); }
+                    else if (c == "foto") { extern std::atomic<int> g_dumpRequest; g_dumpRequest++; extern std::atomic<int> g_fotoN; g_fotoN++; std::fprintf(stderr, "[orden] foto\n"); }
                     else if (c == "captura") { void GpuRequestCapture(uint32_t); GpuRequestCapture(3); std::fprintf(stderr, "[orden] captura del fotograma de dentro de 3\n"); }
                 }
             }
