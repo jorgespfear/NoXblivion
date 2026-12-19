@@ -43,7 +43,7 @@ INC="-I$HERE/runtime/switch_inc -I$HERE/runtime -I$GEN -I$R/XenonUtils -I$R/thir
 # y vectores); sin volatile (29FP), GCC los reordenaba por la regla de alias estricto y el juego fallaba al arrancar (E06D7363)
 # 30AR: cada funcion en su seccion, para colocar juntas en memoria las que mas se usan (switch/orden_codigo.ld, hecho con
 # tools/switch_orden.py). ORDEN=no las deja como salen.
-OPT=${OPT:--O2 -fno-strict-aliasing -ffunction-sections}
+OPT=${OPT:--O3 -fno-strict-aliasing -ffunction-sections}   # -O3: ~2 % faster in the Imperial City than -O2; OPT="-O2 ..." to go back
 ORDENF="$HERE/switch/orden_codigo.ld"; ORDENL=""; if [ "${ORDEN:-si}" != no ] && [ -f "$ORDENF" ] && [[ "$("$DEVKITPRO/devkitA64/bin/aarch64-none-elf-ld" --help 2>/dev/null)" == *section-ordering-file* ]]; then ORDENL="-Wl,--section-ordering-file=$ORDENF"; fi   # (binutils antiguos no lo tienen)
 [ "${SWITCH_VOLATILE:-0}" = 1 ] && DEFS="$DEFS -DPPC_ACCESS_VOLATILE"   # 29FP: accesos a la memoria del juego con volatile (como antes)
 NOFOLD="-DPPC_NOFOLD"; [ "${SWITCH_FOLD:-0}" = 1 ] && NOFOLD=""   # 29GT: codigo del juego sin plegar direcciones (switch_compat.h)

@@ -2257,6 +2257,51 @@ PPC_FUNC(sub_82760160)
     }
     ctx.r3.u64 = ult;
 }
+// 30CV: sub_827C9BC8(etapa r3) = poner la textura de una etapa (lo llama 82760160 ~5 veces por dibujo, ~2.600 por fotograma en la
+// ciudad). El original llama a 823A29C8 (no hace nada: li r3,0), pide la textura de Direct3D al gestor de texturas (vt[2] = 8282D578,
+// que en el camino normal llama dos veces a (tex+268)->vt[5], un lector de un campo: 827A2BF8 = +80 u 8282CEE8 = +168, y pone
+// "mas de un nivel" = (+92) > 1), y la pone en el dispositivo (8255B230) solo si cambia, y despues 827C9B08 y 827C9B68. Aqui se hace
+// lo mismo sin las llamadas intermedias; cualquier otro caso (otro gestor u otra clase, textura sin datos, lector que da 0) va entero
+// por el original. OBLIVION_TEXETAPA=0 lo quita; =2 (prueba) calcula la textura, ejecuta el original y compara (linea [atajos]).
+extern "C" PPC_FUNC(__imp__sub_827C9BC8);
+PPC_FUNC(sub_827C9B08);
+PPC_FUNC(sub_827C9B68);
+PPC_FUNC(sub_8255B230);
+static const int kTexEtapa = [] { const char* e = std::getenv("OBLIVION_TEXETAPA"); return e ? std::atoi(e) : 1; }();
+static std::atomic<long> g_teN{0}, g_teMal{0}, g_teLento{0};
+// textura de Direct3D de la etapa e como la daria el original; false = caso no previsto (ir por el original)
+static bool TexEtapa(uint32_t e, uint32_t& tx, uint32_t& varios)
+{
+    tx = 0; varios = 0;
+    const uint32_t t = GLoad32(e + 4);
+    if (!t) return true;
+    const uint32_t ren = GLoad32(0x82B0063Cu), m = ren ? GLoad32(ren + 2068) : 0;
+    if (!m || GLoad32(GLoad32(m) + 8) != 0x8282D578u) return false;
+    const uint32_t d = GLoad32(t + 268);
+    if (!d) return false;
+    const uint32_t g = GLoad32(GLoad32(d) + 20);
+    if (g == 0x827A2BF8u) tx = GLoad32(d + 80); else if (g == 0x8282CEE8u) tx = GLoad32(d + 168); else return false;
+    if (!tx) return false;
+    varios = GLoad32(d + 92) > 1 ? 1 : 0;
+    return true;
+}
+PPC_FUNC(sub_827C9BC8)
+{
+    if (!kTexEtapa || !kAtajos) { __imp__sub_827C9BC8(ctx, base); return; }
+    const uint32_t e = ctx.r3.u32; uint32_t tx, varios;
+    if (!TexEtapa(e, tx, varios)) { g_teLento.fetch_add(1, std::memory_order_relaxed); __imp__sub_827C9BC8(ctx, base); return; }
+    const uint32_t st = GLoad32(e), dev = GLoad32(0x82B00640u), hueco = dev + 4 * (st + 931);
+    if (kTexEtapa == 2)
+    {
+        __imp__sub_827C9BC8(ctx, base);
+        const long n = g_teN.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (GLoad32(hueco) != tx && g_teMal.fetch_add(1) < 20) std::fprintf(stderr, "[atajos] 827C9BC8 DISTINTO: etapa %u nativo %08X original %08X\n", st, tx, GLoad32(hueco));
+        if (n % 500000 == 0) std::fprintf(stderr, "[atajos] 827C9BC8: %ld comprobadas, %ld distintas, %ld por el original\n", n, g_teMal.load(), g_teLento.load());
+        return;
+    }
+    if (GLoad32(hueco) != tx) { GStore32(hueco, tx); ctx.r3.u64 = GLoad32(dev + 3780); ctx.r4.u64 = st; ctx.r5.u64 = tx; sub_8255B230(ctx, base); }
+    if (tx) { ctx.r3.u64 = e; ctx.r4.u64 = varios; ctx.r5.u64 = 1; sub_827C9B08(ctx, base); ctx.r3.u64 = e; sub_827C9B68(ctx, base); }
+}
 // 30BG: sub_82112350(cabeza r3) = ordenar por direccion la lista de huecos libres de un monton de bloques pequenos (nodo: +0 anterior,
 // +4 siguiente); devuelve la cabeza nueva. Lo llama sub_82112238 para los 129 montones cada vez que se cambia de zona andando: es una
 // mezcla de listas enlazadas, log2(n) pasadas saltando por toda la memoria, y causaba los tirones de 150-300 ms jugando (README 30BG).
