@@ -762,8 +762,31 @@ void main() {
 #endif
 }
 )";
-static const int kFsrLigero = [] { const char* e = std::getenv("OBLIVION_FSRLIGERO"); return e ? std::atoi(e) : 7; }();   // 1 = ampliacion, 2 = nitidez, 4 = las dos en una pasada
-GLuint g_fsrUna = 0, g_fsrVerde = 0, g_fsrUp = 0, g_fsrRcas = 0, g_fsrFbo = 0, g_fsrTmp = 0, g_fsrSamp = 0, g_fsrUbo = 0; uint32_t g_fsrW = 0, g_fsrH = 0; bool g_fsrS16 = false, g_fsrF32 = false, g_fsrBad = false;
+// 30CQ: la misma ampliacion en una pasada (nitidez por el verde) con ~107 instrucciones en vez de ~158 (limitada por calculo: 2 millones
+// de pixeles a 1080p). Mismas cuentas reordenadas: posicion con gl_FragCoord (sin interpolar vUV), pesos de Catmull-Rom con q = f(1-f)
+// (w12 = 1 + q/2, w0 = -q(1-f)/2, w3 = -qf/2), sin sujetar por la izquierda/abajo (lo hace el muestreador: lecturas en centros de texel),
+// suma de pesos por w12x + w12y - w12x w12y, la nitidez metida en los pesos de las cuatro lecturas y una sola division. Sin alfa: solo si el
+// destino es 11-11-10. Quitado el max(e, 0) intermedio: con lobe <= 0 y 4 lobe + 1 > 0 el resultado tras el max final es el mismo.
+// uF[0] = (anchoE, altoE, 1/anchoT, 1/altoT), uF[1].zw = entrada/salida, uF[2].z = fuerza, uF[3] = (k/2, (E - 1/2) k), uF[4].xy = 2k.
+const char* kFsrLig = R"(#version 330 core
+layout(std140) uniform CODE { vec4 uF[5]; };
+uniform sampler2D uT0;
+out vec4 oC;
+void main() {
+  vec2 s = gl_FragCoord.xy * uF[1].zw - 0.5; vec2 fl = floor(s); vec2 f = s - fl; vec2 t = fl * uF[0].zw + uF[3].xy;
+  vec2 q = f - f * f; vec2 w12 = q * 0.5 + 1.0, w0 = q * (1.0 - f), w3 = q * f, w2 = f * (q * 1.5 + (f * 0.5 + 0.5));
+  vec2 c = min(t + (w2 / w12) * uF[0].zw, uF[3].zw), a = t - uF[0].zw, b = min(t + uF[4].xy, uF[3].zw);
+  float m = w12.x * w12.y, sum = w12.x + w12.y - m; vec2 h = w12 * -0.5;
+  float l = w0.x * h.y, r = w3.x * h.y, u = w0.y * h.x, d = w3.y * h.x;
+  vec3 L = textureLod(uT0, vec2(a.x, c.y), 0.0).rgb, R = textureLod(uT0, vec2(b.x, c.y), 0.0).rgb, U = textureLod(uT0, vec2(c.x, a.y), 0.0).rgb, D = textureLod(uT0, vec2(c.x, b.y), 0.0).rgb;
+  float mn = min(min(L.g, R.g), min(U.g, D.g)), mx = max(max(L.g, R.g), max(U.g, D.g)), pk = max(1.0, mx);
+  float ls = clamp(max(-mn / (4.0 * mx + 1e-5), (pk - mx) / (4.0 * (mn - pk) - 1e-5)), -0.1875, 0.0) * uF[2].z * sum;
+  vec3 o = textureLod(uT0, c, 0.0).rgb * m + L * (l + ls) + R * (r + ls) + U * (u + ls) + D * (d + ls);
+  oC = vec4(max(o / (ls * 4.0 + sum), vec3(0.0)), 1.0);
+}
+)";
+static const int kFsrLigero = [] { const char* e = std::getenv("OBLIVION_FSRLIGERO"); return e ? std::atoi(e) : 15; }();   // 1 = ampliacion, 2 = nitidez, 4 = las dos en una pasada, 8 = la ligera (30CQ)
+GLuint g_fsrLig = 0, g_fsrUna = 0, g_fsrVerde = 0, g_fsrUp = 0, g_fsrRcas = 0, g_fsrFbo = 0, g_fsrTmp = 0, g_fsrSamp = 0, g_fsrUbo = 0; uint32_t g_fsrW = 0, g_fsrH = 0; bool g_fsrS16 = false, g_fsrF32 = false, g_fsrBad = false;
 static GLuint FsrProg(const char* fs)
 {
     auto sh = [](GLenum t, const char* src) {
@@ -784,7 +807,7 @@ static GLuint FsrProg(const char* fs)
     return p;
 }
 // Amplia el rectangulo (inW x inH) de la esquina del destino principal a r.tex (outW x outH). false = usar el blit.
-static bool FsrUpscale(GLuint outTex, uint32_t outW, uint32_t outH, int inW, int inH, bool s16, bool f32)
+static bool FsrUpscale(GLuint outTex, uint32_t outW, uint32_t outH, int inW, int inH, bool s16, bool f32, bool sinAlfa)
 {
     static const bool on = [] { const char* e = std::getenv("OBLIVION_FSR"); return !(e && std::atoi(e) == 0); }();
     static const float sharp = [] { const char* e = std::getenv("OBLIVION_FSR_NITIDEZ"); return std::exp2(-(e ? (float)std::atof(e) : 0.2f)); }();
@@ -792,7 +815,7 @@ static bool FsrUpscale(GLuint outTex, uint32_t outW, uint32_t outH, int inW, int
     if (!g_fsrUp)
     {
         g_fsrUp = FsrProg((kFsrLigero & 1) ? kFsrUpL : kFsrUp); g_fsrRcas = FsrProg((kFsrLigero & 2) ? kFsrRcasL : kFsrRcas);
-        if (kFsrLigero & 4) { g_fsrUna = FsrProg(kFsrUna); std::string v(kFsrUna); v.insert(v.find('\n') + 1, "#define VERDE\n"); g_fsrVerde = FsrProg(v.c_str()); }   // 30CL
+        if (kFsrLigero & 4) { g_fsrUna = FsrProg(kFsrUna); std::string v(kFsrUna); v.insert(v.find('\n') + 1, "#define VERDE\n"); g_fsrVerde = FsrProg(v.c_str()); if (kFsrLigero & 8) g_fsrLig = FsrProg(kFsrLig); }   // 30CL, 30CQ
         if (!g_fsrUp || !g_fsrRcas) { g_fsrBad = true; std::fprintf(stderr, "[fsr] no disponible: se usa el blit lineal\n"); return false; }
         glGenFramebuffers(1, &g_fsrFbo); glGenSamplers(1, &g_fsrSamp);
         glSamplerParameteri(g_fsrSamp, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glSamplerParameteri(g_fsrSamp, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -801,7 +824,7 @@ static bool FsrUpscale(GLuint outTex, uint32_t outW, uint32_t outH, int inW, int
         std::fprintf(stderr, "[fsr] ampliacion Catmull-Rom + RCAS lista (nitidez %.2f)\n", sharp);
         g_gc.prog = ~0u;
     }
-    const int abF = ::g_abFsr.load(std::memory_order_relaxed); const bool una = g_fsrUna && abF != 1;   // 30CL: 0 = una pasada con nitidez por el verde (la normal), 1 = dos pasadas, 2 = una pasada con nitidez por canal
+    const int abF = ::g_abFsr.load(std::memory_order_relaxed); const bool una = g_fsrUna && abF != 1; const bool lig = una && sinAlfa && g_fsrLig && abF == 0;   // 30CL: 0 = una pasada con nitidez por el verde (la normal), 1 = dos pasadas, 2 = una pasada con nitidez por canal
     if (!una)
     {   // 29FG: una textura intermedia por tamano y formato, creada una vez (el juego alterna copias de 256x256 y 1024x600 en cada
         // fotograma: recrearla cada vez agotaba la memoria de la GPU al rato)
@@ -811,7 +834,9 @@ static bool FsrUpscale(GLuint outTex, uint32_t outW, uint32_t outH, int inW, int
         if (!t) { glGenTextures(1, &t); glBindTexture(GL_TEXTURE_2D, t); RtTexImage(s16, f32, outW, outH); std::fprintf(stderr, "[fsr] textura intermedia %ux%u (%zu en total)\n", outW, outH, tmps.size()); }
         g_fsrTmp = t;
     }
-    float u[16] = {(float)inW, (float)inH, 1.0f / DimW(FBW, g_outK), 1.0f / DimH(FBH, g_outK), (float)outW, (float)outH, 0, 0, sharp, sharp * (0.575f + 0.46f * std::max(0.0f, std::min(0.5f, (float)inW / outW - 0.5f))), 0, 0, 0, 0, 0, 0};
+    const float kx = 1.0f / DimW(FBW, g_outK), ky = 1.0f / DimH(FBH, g_outK), su = sharp * (0.575f + 0.46f * std::max(0.0f, std::min(0.5f, (float)inW / outW - 0.5f)));
+    float u[20] = {(float)inW, (float)inH, kx, ky, (float)outW, (float)outH, (float)inW / outW, (float)inH / outH, sharp, su, su * 0.8f, 0,
+                   0.5f * kx, 0.5f * ky, (inW - 0.5f) * kx, (inH - 0.5f) * ky, 2.0f * kx, 2.0f * ky, 0, 0};   // 30CQ: uF[1].zw, uF[2].z, uF[3], uF[4] para la ligera
     glBindBuffer(GL_UNIFORM_BUFFER, g_fsrUbo); glBufferData(GL_UNIFORM_BUFFER, 256, nullptr, GL_STREAM_DRAW); glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof u, u);   // 29FF: memoria nueva en cada pasada
     glBindBufferRange(GL_UNIFORM_BUFFER, 1, g_fsrUbo, 0, 256);
     ScissorOff(); GcCap(GL_DEPTH_TEST, g_gc.depthTest, false); GcCap(GL_STENCIL_TEST, g_gc.stencilTest, false); GcCap(GL_BLEND, g_gc.blend, false);
@@ -820,7 +845,7 @@ static bool FsrUpscale(GLuint outTex, uint32_t outW, uint32_t outH, int inW, int
     // 1) Catmull-Rom: destino principal (esquina) -> temporal
     glBindFramebuffer(GL_FRAMEBUFFER, g_fsrFbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, una ? outTex : g_fsrTmp, 0);
     glViewport(0, 0, (GLsizei)outW, (GLsizei)outH);
-    GcCull(0); DMTAG(0xF5, una ? 3 + abF : 1); GcProg(una ? abF == 2 ? g_fsrUna : g_fsrVerde : g_fsrUp); glBindTexture(GL_TEXTURE_2D, g_colorTex); glDrawArrays(GL_TRIANGLES, 0, 3);
+    GcCull(0); DMTAG(0xF5, lig ? 7 : una ? 3 + abF : 1); GcProg(lig ? g_fsrLig : una ? abF == 2 ? g_fsrUna : g_fsrVerde : g_fsrUp); glBindTexture(GL_TEXTURE_2D, g_colorTex); glDrawArrays(GL_TRIANGLES, 0, 3);
     if (!una)
     {   // 2) RCAS: temporal -> textura del resolve
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, outTex, 0);
@@ -854,6 +879,28 @@ static bool FsrUpscale(GLuint outTex, uint32_t outW, uint32_t outH, int inW, int
                 for (auto& w : pp) { const float* v = &px[((size_t)w[1] * outW + w[0]) * 4]; tn += std::snprintf(t + tn, sizeof t - tn, " | %.4f %.4f %.4f", v[0], v[1], v[2]); }
                 std::fprintf(stderr, "[fsrdiag] f%u %-16s media %.5f %.5f %.5f %.5f%s\n", g_frameNo, c.n, m[0] / np, m[1] / np, m[2] / np, m[3] / np, t);
             }
+        }
+    }
+    {   // (comprobacion 30CQ) OBLIVION_FSRCMP=1: cada 300 fotogramas, la ligera frente a la de la KI con la misma entrada
+        static const bool cp = std::getenv("OBLIVION_FSRCMP") != nullptr; static uint32_t lf = 0; static GLuint tx = 0;
+        if (cp && lig && g_frameNo - lf >= 300)
+        {
+            lf = g_frameNo;
+            if (!tx) { glGenTextures(1, &tx); glBindTexture(GL_TEXTURE_2D, tx); RtTexImage(s16, f32, outW, outH, true); }
+            std::vector<float> A((size_t)outW * outH * 4), B(A.size());
+            glBindFramebuffer(GL_FRAMEBUFFER, g_fsrFbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, outTex, 0);
+            glReadPixels(0, 0, (GLsizei)outW, (GLsizei)outH, 0x1908, 0x1406, A.data());
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tx, 0); GcProg(g_fsrVerde); glBindTexture(GL_TEXTURE_2D, g_colorTex); glDrawArrays(GL_TRIANGLES, 0, 3);
+            glReadPixels(0, 0, (GLsizei)outW, (GLsizei)outH, 0x1908, 0x1406, B.data());
+            double sa = 0, sd = 0; float mx = 0; size_t mi = 0, n1 = 0, n4 = 0;
+            for (size_t i = 0; i < A.size(); i += 4)
+            {
+                float d = 0, v = 0; for (int c = 0; c < 3; c++) { d = std::max(d, std::fabs(A[i + c] - B[i + c])); v = std::max(v, std::fabs(B[i + c])); sa += B[i + c]; }
+                sd += d; const float rl = d / std::max(v, 0.02f); if (rl > 0.01f) n1++; if (rl > 0.04f) n4++; if (rl > mx) { mx = rl; mi = i / 4; }
+            }
+            const double np = A.size() / 4.0;
+            std::fprintf(stderr, "[fsrcmp] f%u ligera frente a KI: media de la imagen %.4f, diferencia media %.6f, max relativa %.4f en (%zu,%zu): %.4f %.4f %.4f / %.4f %.4f %.4f; >1%% %zu, >4%% %zu de %.0f\n",
+                         g_frameNo, sa / np / 3, sd / np, mx, mi % outW, mi / outW, A[mi * 4], A[mi * 4 + 1], A[mi * 4 + 2], B[mi * 4], B[mi * 4 + 1], B[mi * 4 + 2], n1, n4, np);
         }
     }
     glBindBufferBase(GL_UNIFORM_BUFFER, 1, g_uboCode);   // (el bloque 1 vuelve a ser el del interprete)
@@ -930,7 +977,7 @@ void ResolveRT(uint32_t dst, uint32_t pitch, uint32_t height, uint32_t fmt, uint
         std::swap(r.tex, g_shColor); g_shSwap = dst; g_shPitch = 1040; g_mnN[5]++;
         glBindFramebuffer(GL_FRAMEBUFFER, g_shFbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_shColor, 0);
     }
-    else if (g_resCur && !fromShadow && FsrUpscale(r.tex, tw, th, DimW((int)pitch, g_segK, g_resS), DimH((int)height, g_segK, g_resS), s16, f32)) {}   // 29FC: estilo FSR
+    else if (g_resCur && !fromShadow && FsrUpscale(r.tex, tw, th, DimW((int)pitch, g_segK, g_resS), DimH((int)height, g_segK, g_resS), s16, f32, r.r11)) {}   // 29FC: estilo FSR
     else if (g_resCur && !fromShadow) glBlitFramebuffer(0, 0, DimW((int)pitch, g_segK, g_resS), DimH((int)height, g_segK, g_resS), 0, 0, (GLint)tw, (GLint)th, GL_COLOR_BUFFER_BIT, GL_LINEAR);   // 29EL: ampliar
     else glBlitFramebuffer(0, 0, (GLint)tw, (GLint)th, 0, 0, (GLint)tw, (GLint)th, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     QEnd(0xB1170000u, 0);
@@ -3982,6 +4029,36 @@ static bool FiltraCapa(const uint32_t* regs, const VsObj& V, const IdxSrc& in, u
     out = {in.buf, it->second.off, it->second.n, true}; return true;
 }
 
+// 30CS: la sombra de un personaje sobre la hierba (89C0A089/522C159A) vuelve a pintar toda la hierba dentro del haz de la luz y, en los
+// sitios medidos, no deja ningun pixel (2,5 ms en la .135). Cada dibujo lleva una consulta de pixeles que pasan (GL_SAMPLES_PASSED; en la
+// Switch, DkCounter_SamplesPassed). Si en los ultimos 12 fotogramas ninguno ha pasado pixeles, solo se dibuja en uno de cada 4 (para enterarse
+// de cuando vuelve a haber sombra); en cuanto alguno pasa, se dibujan todos. Precio: una sombra que entra en la hierba aparece hasta ~7
+// fotogramas tarde. OBLIVION_SOMBRASALTA=0 lo quita; A/B con OBLIVION_AB_PRUEBA=salta.
+struct SombraQ { GLuint id = 0; uint32_t frame = 0; bool on = false; };
+static SombraQ g_sq[48]; static uint32_t g_sqVista = 0; static long g_sqN[3] = {};   // dibujados, saltados, con pixeles
+static int SombraSalta()   // -1 = saltar este dibujo; si no, indice de la consulta a usar (o 99 = dibujar sin consulta)
+{
+    static const bool on = [] { const char* e = std::getenv("OBLIVION_SOMBRASALTA"); return !(e && std::atoi(e) == 0) && !std::getenv("OBLIVION_DIBLOG"); }();
+    if (!on || ::g_abSalta.load(std::memory_order_relaxed)) return 99;
+    int libre = 99;
+    for (int i = 0; i < 48; i++)
+    {
+        SombraQ& q = g_sq[i];
+        if (!q.id) glGenQueries(1, &q.id);
+        if (q.on)
+        {
+            GLuint av = 0; glGetQueryObjectuiv(q.id, 0x8867 /*GL_QUERY_RESULT_AVAILABLE*/, &av);
+            if (av) { GLuint n = 0; glGetQueryObjectuiv(q.id, 0x8866 /*GL_QUERY_RESULT*/, &n); if (n) { g_sqN[2]++; if ((int32_t)(q.frame - g_sqVista) > 0) g_sqVista = q.frame; } q.on = false; }
+        }
+        if (!q.on && libre == 99) libre = i;
+    }
+    const uint32_t f = g_frameNo;
+    {   static uint32_t lf = 0; if (f - lf >= 600) { lf = f; std::fprintf(stderr, "[sombrasalta] dibujados %ld, saltados %ld, con pixeles %ld\n", g_sqN[0], g_sqN[1], g_sqN[2]); } }
+    // Solo cuentan bien las consultas de los fotogramas de comprobacion (uno de cada 4), que se dibujan sin la prueba de profundidad temprana
+    // (PROFPRONTO): con ella la GPU de la Switch cuenta los pixeles ANTES del discard del shader y todos los dibujos parecian pintar.
+    if ((f & 3) != 0) { if (f - g_sqVista > 12) { g_sqN[1]++; return -1; } g_sqN[0]++; return 99; }
+    g_sqN[0]++; return libre;
+}
 bool DrawVS(const uint32_t* regs, const std::vector<uint32_t>& vs, const std::vector<uint32_t>& ps, const std::vector<uint32_t>& el,
             uint32_t minIdx, uint32_t maxIdx, bool clip, float halfOff = 0.0f)
 {
@@ -4005,6 +4082,12 @@ bool DrawVS(const uint32_t* regs, const std::vector<uint32_t>& vs, const std::ve
     if (!PrepState(regs, ps, &V)) { g_failWhy = "DrawVS#5"; return false; }
     t0 = RClk::now();
     const uint32_t mS = ::g_abVar.load(std::memory_order_relaxed) ? 1u : ModoSombra(); d.m[3] = RecorteSombra(regs, V, ps) ? mS : 0u;   // 30CG, 30CI
+    const int sq = d.m[3] ? SombraSalta() : 99; if (sq < 0) return true;   // 30CS
+    if (sq < 48 && (g_ultVar.capa & 8) && g_ultVar.P)
+    {   // 30CS: dibujo de comprobacion: el mismo shader sin la prueba temprana, para que la consulta no cuente lo que el shader descarta
+        Prog& B = *g_ultVar.P; Prog& Q = GetProg(ps, &V, g_ultVar.noAT, g_ultVar.noSw, g_ultVar.alfa, g_ultVar.capa & ~8);
+        if (!Q.bad) { GcProg(Q.id); if (&Q != &B && Q.locSwz >= 0 && (!Q.swzSet || std::memcmp(Q.lastSwz, B.lastSwz, sizeof Q.lastSwz))) { glUniform1iv(Q.locSwz, 16, B.lastSwz); std::memcpy(Q.lastSwz, B.lastSwz, sizeof Q.lastSwz); Q.swzSet = true; } }
+    }
     g_maxIdx = maxIdx; BindVS(d, &V, regs);
     {
         static const bool check = std::getenv("OBLIVION_GPUVS_CHECK") != nullptr;
@@ -4176,7 +4259,19 @@ bool DrawVS(const uint32_t* regs, const std::vector<uint32_t>& vs, const std::ve
         todo();
     }
     else
-    glDrawElements(GL_TRIANGLES, (GLsizei)nEl, itype, (const void*)(uintptr_t)io);
+    {
+        // (comprobacion 30CS) OBLIVION_SQTODO=1: cada 300 fotogramas, una consulta de pixeles en cada dibujo de un fotograma; 20 despues se suman
+        static const bool sqTodo = std::getenv("OBLIVION_SQTODO") != nullptr; static GLuint tq[2048]; static int tn = 0; static uint32_t tf = 0;
+        const bool tq1 = sqTodo && sq == 99 && g_frameNo % 300 == 0 && tn < 2048;
+        if (sqTodo && tn && g_frameNo - tf >= 20)
+        {   uint64_t tot = 0; int nz = 0; GLuint mx = 0; for (int i = 0; i < tn; i++) { GLuint n = 0; glGetQueryObjectuiv(tq[i], 0x8866, &n); tot += n; nz += n != 0; mx = std::max(mx, n); }
+            std::fprintf(stderr, "[sqtodo] f%u: %d dibujos, %d con pixeles, %llu pixeles en total, maximo %u\n", tf, tn, nz, (unsigned long long)tot, mx); tn = 0; }
+        if (tq1) { if (!tq[tn]) glGenQueries(1, &tq[tn]); if (!tn) tf = g_frameNo; glBeginQuery(0x8914, tq[tn]); }
+        if (sq < 48) { glBeginQuery(0x8914 /*GL_SAMPLES_PASSED*/, g_sq[sq].id); g_sq[sq].frame = g_frameNo; }   // 30CS
+        glDrawElements(GL_TRIANGLES, (GLsizei)nEl, itype, (const void*)(uintptr_t)io);
+        if (sq < 48) { glEndQuery(0x8914); g_sq[sq].on = true; }
+        if (tq1) { glEndQuery(0x8914); tn++; }
+    }
 #ifndef __SWITCH__
     if (clipS) for (int k = 3; k < 8; k++) glDisable(GL_CLIP_DISTANCE0 + k);
     if (dlog)

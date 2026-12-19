@@ -199,7 +199,7 @@ static void GpuShadowRetire()
 extern std::atomic<bool> g_abSinHilo;
 namespace dkc { extern bool g_dmOn; extern int g_dmEscala; extern uint32_t g_dmVs, g_dmPs; }   // 30AM (solo Switch)
 extern std::atomic<int> g_abEscala;   // 29HT: resolucion fija de la prueba A/B (debug_hooks.cpp)
-extern std::atomic<int> g_abCaras, g_abHierba, g_abVar, g_abOrden, g_abFsr, g_abR11;
+extern std::atomic<int> g_abCaras, g_abHierba, g_abVar, g_abOrden, g_abFsr, g_abR11, g_abSalta;
 #ifdef __SWITCH__
 void SwitchPinThread(int, const char*); void SwitchPinOnly(int);   // switch_platform.cpp
 #endif

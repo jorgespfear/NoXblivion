@@ -1,3 +1,3 @@
-version=1.2
-es=Más fotogramas en exteriores con hierba y árboles a 1080p, arreglado un fallo del compilador de shaders que daba colores raros y una línea clara en el borde a 720p.
-en=More frames outdoors with grass and trees at 1080p, fixed a shader compiler bug that gave wrong colours, and a light line on the screen edge at 720p.
+version=1.3
+es=Más fotogramas: ampliación a 1080p más ligera y la sombra de la hierba se salta cuando no se ve nada (+1 a +2 fps).
+en=More frames: lighter 1080p upscale, and the grass shadow is skipped when it draws nothing (+1 to +2 fps).

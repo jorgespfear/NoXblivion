@@ -1416,7 +1416,8 @@ namespace
 {
 constexpr uint32_t kQSlots = 65536;
 dk::MemBlock g_qMem; uint32_t g_qNext = 0;
-struct QSlot { uint32_t slot; uint64_t sub; };
+struct QSlot { uint32_t slot; uint64_t sub; bool muestras = false; };
+GLuint g_qActiva = 0;   // 30CS: consulta de pixeles (GL_SAMPLES_PASSED) abierta
 std::unordered_map<GLuint, QSlot> g_q;
 }
 void QueryCounter(GLuint id, GLenum)
@@ -1433,16 +1434,36 @@ void GetQueryObjectui64v(GLuint id, GLenum, uint64_t* v)
     *v = 0;
     auto it = g_q.find(id); if (it == g_q.end() || !g_qMem) return;
     if (!dkc::SubDone(it->second.sub)) dkc::WaitSub(it->second.sub);
-    *v = ((const volatile uint64_t*)((uint8_t*)g_qMem.getCpuAddr() + (size_t)it->second.slot * 16))[1] * 625 / 384;   // 29EL: a ns (como NVN)
+    const volatile uint64_t* m = (const volatile uint64_t*)((uint8_t*)g_qMem.getCpuAddr() + (size_t)it->second.slot * 16);
+    if (it->second.muestras) { *v = m[2] - m[0]; return; }   // 30CS: pixeles que pasaron = contador al final - al principio
+    *v = m[1] * 625 / 384;   // 29EL: a ns (como NVN)
 }
 void GetQueryObjectuiv(GLuint id, GLenum p, GLuint* v)
 {
     Dbg("dkgl: GetQueryObjectuiv");
     auto it = g_q.find(id);
+    if (p == 0x8866 /*GL_QUERY_RESULT*/ && it != g_q.end() && it->second.muestras) { uint64_t r = 0; GetQueryObjectui64v(id, p, &r); *v = (GLuint)std::min<uint64_t>(r, 0xFFFFFFFFu); return; }
     *v = (p == 0x8867 /*GL_QUERY_RESULT_AVAILABLE*/) ? (it == g_q.end() || dkc::SubDone(it->second.sub) ? 1u : 0u) : 0u;
 }
-void BeginQuery(GLenum, GLuint) { Dbg("dkgl: BeginQuery");}
-void EndQuery(GLenum) { Dbg("dkgl: EndQuery");}
+// 30CS: GL_SAMPLES_PASSED con DkCounter_SamplesPassed (contador que no se pone a cero): una marca al empezar y otra al terminar, en dos
+// huecos seguidos de 16 bytes {valor, tiempo}. Solo una abierta a la vez (como en OpenGL para cada tipo).
+void BeginQuery(GLenum t, GLuint id)
+{
+    Dbg("dkgl: BeginQuery");
+    if (t != 0x8914 /*GL_SAMPLES_PASSED*/) return;
+    if (!g_qMem) { g_qMem = dkc::MakeBlock(kQSlots * 16, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached); if (!g_qMem) return; std::memset(g_qMem.getCpuAddr(), 0, kQSlots * 16); }
+    g_qNext = (g_qNext + 1) & ~1u; const uint32_t sl = g_qNext % kQSlots; g_qNext += 2;
+    g_q[id] = {sl, dkc::SubNo(), true}; g_qActiva = id;
+    dkc::Cmd().reportCounter(DkCounter_SamplesPassed, g_qMem.getGpuAddr() + (DkGpuAddr)sl * 16);
+}
+void EndQuery(GLenum t)
+{
+    Dbg("dkgl: EndQuery");
+    if (t != 0x8914 || !g_qActiva || !g_qMem) return;
+    auto it = g_q.find(g_qActiva); g_qActiva = 0; if (it == g_q.end()) return;
+    dkc::Cmd().reportCounter(DkCounter_SamplesPassed, g_qMem.getGpuAddr() + (DkGpuAddr)(it->second.slot + 1) * 16);
+    it->second.sub = dkc::SubNo();
+}
 void TransformFeedbackVaryings(GLuint, GLsizei, const GLchar* const*, GLenum) { Dbg("dkgl: TransformFeedbackVaryings");}
 void BeginTransformFeedback(GLenum) { Dbg("dkgl: BeginTransformFeedback");}
 void EndTransformFeedback() { Dbg("dkgl: EndTransformFeedback");}

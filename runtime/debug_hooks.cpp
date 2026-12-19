@@ -258,7 +258,8 @@ static void StallDetectorStart()
 std::atomic<bool> g_abSinAtajos{false}, g_abSinInd{false};
 std::atomic<int> g_abEscala{0};   // 29HT: resolucion fija de la prueba A/B (0 = la normal)
 std::atomic<int> g_abVar{0};   // 30CI: 1 = sombra de la hierba como en la KD
-std::atomic<int> g_abFsr{0};   // 30CL: 1 = ampliacion en dos pasadas
+std::atomic<int> g_abSalta{0};   // 30CS: 1 = la sombra de la hierba siempre
+std::atomic<int> g_abFsr{0};   // 30CL: 1 = ampliacion en dos pasadas; 30CQ: 3 = una pasada como la KI (sin la ligera)
 std::atomic<int> g_abR11{0};   // 30CN: 1 = escena HDR ampliada en 16 bits (como antes)
 std::atomic<int> g_abOrden{0};   // 30CI: hierba: 1 = solo ordenada, 2 = como antes
 std::atomic<int> g_abHierba{0};  // 30CG: prueba A/B del suelo y la hierba (1 = como antes, 2 = sin el filtro de triangulos)
@@ -303,18 +304,18 @@ static void AbStart()
     // 29HP: OBLIVION_AB_PRUEBA=fp (por defecto): modos de coma flotante 0 / 1 / 2 (g_fpModo); =atajos: la de la 29HN;
     // 29HS: =hilo: copias de vertices con / sin el hilo ayudante
     const char* pr = std::getenv("OBLIVION_AB_PRUEBA");
-    const int modo = pr && !std::strcmp(pr, "atajos") ? 1 : pr && !std::strcmp(pr, "hilo") ? 2 : pr && !std::strcmp(pr, "escala") ? 3 : pr && !std::strcmp(pr, "caras") ? 4 : pr && !std::strcmp(pr, "hierba") ? 5 : pr && !std::strcmp(pr, "cull") ? 6 : pr && !std::strcmp(pr, "orden") ? 7 : pr && !std::strcmp(pr, "fsr") ? 8 : pr && !std::strcmp(pr, "r11") ? 9 : 0;
-    static const char* desc[10] = {"coma flotante: modo 0 / 1 / 2", "todo / sin atajos / sin indices", "copias con / sin hilo ayudante", "resolucion fija 50 / 75 / 100 %", "sin caras traseras (100) / con todas (75) / sin pintar pixeles (50)", "suelo y hierba: nuevo / como antes / sin filtro de triangulos", "sombra de la hierba: triangulos enteros / recorte con margen (KD)", "hierba: ordenada y en dos pasadas / solo ordenada / como antes", "ampliacion: una pasada / dos pasadas", "escena HDR ampliada: 11-11-10 (nuevo) / 16 bits (antes)"};
+    const int modo = pr && !std::strcmp(pr, "atajos") ? 1 : pr && !std::strcmp(pr, "hilo") ? 2 : pr && !std::strcmp(pr, "escala") ? 3 : pr && !std::strcmp(pr, "caras") ? 4 : pr && !std::strcmp(pr, "hierba") ? 5 : pr && !std::strcmp(pr, "cull") ? 6 : pr && !std::strcmp(pr, "orden") ? 7 : pr && !std::strcmp(pr, "fsr") ? 8 : pr && !std::strcmp(pr, "r11") ? 9 : pr && !std::strcmp(pr, "lig") ? 10 : pr && !std::strcmp(pr, "salta") ? 11 : 0;
+    static const char* desc[12] = {"coma flotante: modo 0 / 1 / 2", "todo / sin atajos / sin indices", "copias con / sin hilo ayudante", "resolucion fija 50 / 75 / 100 %", "sin caras traseras (100) / con todas (75) / sin pintar pixeles (50)", "suelo y hierba: nuevo / como antes / sin filtro de triangulos", "sombra de la hierba: triangulos enteros / recorte con margen (KD)", "hierba: ordenada y en dos pasadas / solo ordenada / como antes", "ampliacion: una pasada / dos pasadas", "escena HDR ampliada: 11-11-10 (nuevo) / 16 bits (antes)", "ampliacion: ligera (30CQ) / como la KI", "sombra de la hierba: saltar si no pinta / siempre"};
     std::fprintf(stderr, "[ab] prueba A/B activa: tramos de %d s (%s)\n", seg, desc[modo]);
     std::thread([seg, modo] {
         extern int g_fpModo; extern std::atomic<bool> g_abSinHilo;
         static const char* nmA[3] = {"todo", "sin-atajos", "sin-indices"}; static const char* nmF[3] = {"fpmodo0", "fpmodo1", "fpmodo2"}; static const char* nmH[3] = {"con-hilo", "sin-hilo", "-"}; static const char* nmE[3] = {"escala50", "escala75", "escala100"};
-        static const char* nmC[3] = {"sin-traseras", "con-todas", "sin-pixeles"}; static const char* nmG[3] = {"nuevo", "como-antes", "como-KB"}; static const char* nmUp[3] = {"una-verde", "dos-pasadas", "una-rgb"}; static const char* nmR[3] = {"r11-nuevo", "fp16-antes", "-"}; static const char* nmO[3] = {"dos-pasadas", "ordenada", "como-antes"}; static const char* nmV[3] = {"nuevo", "como-KD", "-"}; const char* const* nm = modo == 9 ? nmR : modo == 8 ? nmUp : modo == 7 ? nmO : modo == 6 ? nmV : modo == 5 ? nmG : modo == 4 ? nmC : modo == 0 ? nmF : modo == 1 ? nmA : modo == 2 ? nmH : nmE;
-        const int ns = modo == 2 || modo == 6 || modo == 9 ? 2 : 3;
+        static const char* nmC[3] = {"sin-traseras", "con-todas", "sin-pixeles"}; static const char* nmG[3] = {"nuevo", "como-antes", "como-KB"}; static const char* nmUp[3] = {"una-verde", "dos-pasadas", "una-rgb"}; static const char* nmR[3] = {"r11-nuevo", "fp16-antes", "-"}; static const char* nmL[3] = {"ligera", "como-KI", "-"}; static const char* nmS[3] = {"salta", "siempre", "-"}; static const char* nmO[3] = {"dos-pasadas", "ordenada", "como-antes"}; static const char* nmV[3] = {"nuevo", "como-KD", "-"}; const char* const* nm = modo == 11 ? nmS : modo == 10 ? nmL : modo == 9 ? nmR : modo == 8 ? nmUp : modo == 7 ? nmO : modo == 6 ? nmV : modo == 5 ? nmG : modo == 4 ? nmC : modo == 0 ? nmF : modo == 1 ? nmA : modo == 2 ? nmH : nmE;
+        const int ns = modo == 2 || modo == 6 || modo == 9 || modo == 10 || modo == 11 ? 2 : 3;
         double sumF[3] = {}, sumS[3] = {}; int st = 0;
         for (int k = 0;; k++, st = (st + 1) % ns)
         {
-            if (modo == 0) g_fpModo = st; else if (modo == 1) { g_abSinAtajos = st == 1; g_abSinInd = st == 2; } else if (modo == 2) g_abSinHilo = st == 1; else if (modo == 4) { g_abEscala = 100; g_abCaras = st; } else if (modo == 5) g_abHierba = st; else if (modo == 6) g_abVar = st; else if (modo == 7) g_abOrden = st; else if (modo == 8) g_abFsr = st; else if (modo == 9) g_abR11 = st; else g_abEscala = st == 0 ? 50 : st == 1 ? 75 : 100;
+            if (modo == 0) g_fpModo = st; else if (modo == 1) { g_abSinAtajos = st == 1; g_abSinInd = st == 2; } else if (modo == 2) g_abSinHilo = st == 1; else if (modo == 4) { g_abEscala = 100; g_abCaras = st; } else if (modo == 5) g_abHierba = st; else if (modo == 6) g_abVar = st; else if (modo == 7) g_abOrden = st; else if (modo == 8) g_abFsr = st; else if (modo == 9) g_abR11 = st; else if (modo == 10) g_abFsr = st == 0 ? 0 : 3; else if (modo == 11) g_abSalta = st; else g_abEscala = st == 0 ? 50 : st == 1 ? 75 : 100;
             std::this_thread::sleep_for(std::chrono::seconds(2));
             const uint32_t f0 = GpuSwapCount(); const auto t0 = std::chrono::steady_clock::now();
             std::this_thread::sleep_for(std::chrono::seconds(seg - 2));
