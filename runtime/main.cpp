@@ -6,6 +6,7 @@
 // Uso:  oblivion_port default.xex
 namespace dkgl { void ShPackPrueba(); }   // dkgl.cpp
 #include "version.h"
+#include "repdib.h"   // 30EY
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -89,7 +90,7 @@ static void CrashHandler(int sig, siginfo_t* info, void* uctx)
     uintptr_t b = (uintptr_t)g_base;
     ucontext_t* uc = (ucontext_t*)uctx;
     int n = snprintf(msg, sizeof msg, "\n[FALLO] senal %d, direccion host %p", sig, info->si_addr);
-    if (a >= b && a < b + 0x100000000ull)
+    if (a - b < 0x100000000ull)
         n += snprintf(msg + n, sizeof msg - n, " = direccion del JUEGO 0x%08X", (unsigned)(a - b));
     n += snprintf(msg + n, sizeof msg - n, "\n[FALLO] instruccion que fallo:\n");
     write(2, msg, n);
@@ -256,7 +257,7 @@ void WatchdogStart();
 int g_fpModo = [] { const char* e = std::getenv("OBLIVION_FPMODO"); return e ? std::atoi(e) : 1; }();
 int main(int argc, char** argv)
 {
-#define OBLIVION_VERSION "2026-12-19KN (NoXblivion " NOX_VERSION ")"
+#define OBLIVION_VERSION "2026-12-24LR (NoXblivion " NOX_VERSION ")"
     std::fprintf(stderr, "[version] runtime " OBLIVION_VERSION ", compilado %s %s\n", __DATE__, __TIME__);
 #ifdef __SWITCH__
     void SwitchInit(); SwitchInit();   // registro en la SD y por red, variables por defecto, sockets
@@ -280,6 +281,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    RepdibInicia();   // 30EY
     SWTRAZA("manejador de fallos");
     InstallCrashHandler();
     { void StartHostProfiler(); StartHostProfiler(); }
@@ -325,6 +327,14 @@ int main(int argc, char** argv)
         return 1;
     }
     g_base = static_cast<uint8_t*>(reserved);
+    if (std::getenv("OBLIVION_BASEBAJA"))
+    {   // 30EN (prueba): como en la consola con la region de pila en 0x25C00000: 0x40000000 del juego en 0x26000000 y la base "negativa"
+        const uint64_t lo = 0x26000000ull, n = 0x100000000ull - 0x40000000ull;
+        void* p = mmap((void*)lo, n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+        if (p != (void*)lo) { std::perror("mmap (base baja)"); return 1; }
+        g_base = (uint8_t*)(lo - 0x40000000ull);
+        std::fprintf(stderr, "[memoria] prueba: base negativa %p\n", g_base);
+    }
 #endif
 
     // 2) Imagen del ejecutable.

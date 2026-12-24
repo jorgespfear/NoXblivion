@@ -3,7 +3,11 @@
 #include <ctime>
 // Ganchos de diagnóstico: sustituyen (por ser débiles las originales) funciones del juego
 // para registrar lo que ocurre sin tocar el código recompilado.
+#include "pide.h"
 #include "guest.h"
+#ifdef NOX_FASES
+#include "relojr.h"
+#endif
 #include <chrono>
 #include <cstdio>
 
@@ -493,7 +497,7 @@ static bool CaraCopiada(uint32_t a)
     for (int i = 0; i < t_caraN; i++) if (t_cara[i].a == a && (int32_t)(t_cara[i].until - d) > 0) return true;
     return false;
 }
-extern "C" PPC_FUNC(__imp__sub_822B41F8);
+extern "C" PPC_FUNC(__imp__sub_822B41F8); extern "C" PPC_FUNC(MenImp_822B41F8);
 PPC_EXTERN_FUNC(sub_828E34C8);
 PPC_FUNC(sub_822B41F8)
 {
@@ -516,7 +520,7 @@ PPC_FUNC(sub_822B41F8)
             }
         }
     }
-    __imp__sub_822B41F8(ctx, base);
+    MenImp_822B41F8(ctx, base);   // 30EL (menudo.cpp)
     t_caraSkip = prev;
 }
 // gestos sobre una cara ya copiada: tampoco esperan
@@ -982,70 +986,70 @@ static std::atomic<long> g_fgCnt[30];
 static const char* g_fgName[30] = {"822BFA08","822BF880","822BF5D0","822BF350","822AAF50","822AB128","822AB3F0","822AD710","822AD818","822AB610","822AB720","822AB8E8","822ABC28","822ABD18","822ABE58","822ABEB8","822AC028","822AC1E0","822AC230","822ABB58","822AC3B0","822AC2A8","822AC4F0","822ACAB0","822ACB20","822AD0F8","822C2D18","8259F268","825A1628","825A12B8"};
 PPC_FUNC_IMPL(__imp__sub_822BFA08);
 static std::mutex g_fgMu; static std::map<uint32_t, std::pair<uint32_t,long>> g_fgDst;   // destino -> (vertices, llamadas)
-PPC_FUNC(sub_822BFA08) { CaraApply caraApply(ctx.r4.u32); g_fgCnt[0]++; { uint32_t q = ctx.r4.u32; uint32_t dst = GuestIsCommitted(q) ? GLoad32(q) : 0, st = GuestIsCommitted(q + 4) ? GLoad32(q + 4) : 0; if (g_faceDiag) { std::lock_guard<std::mutex> lk(g_fgMu); auto& e = g_fgDst[dst]; e.first = ctx.r5.u32 | (st << 20); e.second++; if (ctx.r5.u32 > 1000) { static double mx = 0; static long nz = 0, tot = 0; tot++; if (ctx.f1.f64 != 0) nz++; if (ctx.f1.f64 > mx) mx = ctx.f1.f64; if (tot <= 6) { uint32_t m = ctx.r3.u32, dp = GLoad32(m + 4), cnt = GLoad32(m + 8); long nzb = 0; uint32_t bytes = std::min<uint32_t>(cnt * 12, 65536); for (uint32_t b2 = 0; b2 < bytes; b2 += 4) if (GuestIsCommitted(dp + b2) && GLoad32(dp + b2)) nzb++; std::fprintf(stderr, "[facegen] morph cabeza %08X: datos %08X, %u vertices, palabras no nulas %ld de %u; primeras:", m, dp, cnt, nzb, bytes / 4); for (int k = 0; k < 8; k++) std::fprintf(stderr, " %08X", GuestIsCommitted(dp + 4*k) ? GLoad32(dp + 4 * k) : 0); std::fprintf(stderr, " | morph:"); for (int k = 0; k < 8; k++) std::fprintf(stderr, " %08X", GLoad32(m + 4*k)); std::fprintf(stderr, "\n"); }
+PPC_FUNC(sub_822BFA08) { CaraApply caraApply(ctx.r4.u32); if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[0]++; { uint32_t q = ctx.r4.u32; uint32_t dst = GuestIsCommitted(q) ? GLoad32(q) : 0, st = GuestIsCommitted(q + 4) ? GLoad32(q + 4) : 0; if (g_faceDiag) { std::lock_guard<std::mutex> lk(g_fgMu); auto& e = g_fgDst[dst]; e.first = ctx.r5.u32 | (st << 20); e.second++; if (ctx.r5.u32 > 1000) { static double mx = 0; static long nz = 0, tot = 0; tot++; if (ctx.f1.f64 != 0) nz++; if (ctx.f1.f64 > mx) mx = ctx.f1.f64; if (tot <= 6) { uint32_t m = ctx.r3.u32, dp = GLoad32(m + 4), cnt = GLoad32(m + 8); long nzb = 0; uint32_t bytes = std::min<uint32_t>(cnt * 12, 65536); for (uint32_t b2 = 0; b2 < bytes; b2 += 4) if (GuestIsCommitted(dp + b2) && GLoad32(dp + b2)) nzb++; std::fprintf(stderr, "[facegen] morph cabeza %08X: datos %08X, %u vertices, palabras no nulas %ld de %u; primeras:", m, dp, cnt, nzb, bytes / 4); for (int k = 0; k < 8; k++) std::fprintf(stderr, " %08X", GuestIsCommitted(dp + 4*k) ? GLoad32(dp + 4 * k) : 0); std::fprintf(stderr, " | morph:"); for (int k = 0; k < 8; k++) std::fprintf(stderr, " %08X", GLoad32(m + 4*k)); std::fprintf(stderr, "\n"); }
  if (tot % 100 == 0) std::fprintf(stderr, "[facegen] cabeza: %ld morphs, %ld con peso no nulo, peso maximo %g (ultimo morph %08X peso %g)\n", tot, nz, mx, ctx.r3.u32, ctx.f1.f64); } } } uint32_t vbq = GuestIsCommitted(ctx.r4.u32) ? GLoad32(ctx.r4.u32) : 0; uint32_t nv = ctx.r5.u32;
     { static int once = 0; if (g_faceDiag && !once++) { uint32_t obj = GLoad32(0x82A96628), vt = obj ? GLoad32(obj) : 0, fn = vt ? GLoad32(vt + 76) : 0; std::fprintf(stderr, "[facegen] objeto del bloqueo %08X vtable %08X funcion+76 = %08X\n", obj, vt, fn); } }
     __imp__sub_822BFA08(ctx, base);
     if (g_faceDiag && nv > 1000 && vbq) { static int nh = 0; if (nh++ % 40 == 0) { uint32_t h = 2166136261u; for (uint32_t i = 0; i < nv * 12; i++) { h ^= GLoad32(vbq + 4 * i); h *= 16777619u; } std::fprintf(stderr, "[facegen] tras morph: bufer %08X hash %08X (llamada %d)\n", vbq, h, nh); } } }
 static struct FgDstRep { FgDstRep() { if (std::getenv("OBLIVION_FACEDIAG")) std::thread([] { for (;;) { std::this_thread::sleep_for(std::chrono::seconds(4)); std::lock_guard<std::mutex> lk(g_fgMu); if (g_fgDst.empty()) continue; std::string s; for (auto& kv : g_fgDst) { char b[80]; std::snprintf(b, sizeof b, " %08X(v%u,st%u)x%ld", kv.first, kv.second.first & 0xFFFFF, kv.second.first >> 20, kv.second.second); s += b; } std::fprintf(stderr, "[facegen] destinos de morphs estadisticos en 4 s:%s\n", s.c_str()); g_fgDst.clear(); } }).detach(); } } g_fgDstRep;
 PPC_FUNC_IMPL(__imp__sub_822BF880);
-PPC_FUNC(sub_822BF880) { CaraApply caraApply(ctx.r4.u32); g_fgCnt[1]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822BF880 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822BF880(ctx, base); }
+PPC_FUNC(sub_822BF880) { CaraApply caraApply(ctx.r4.u32); if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[1]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822BF880 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822BF880(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822BF5D0);
-PPC_FUNC(sub_822BF5D0) { CaraApply caraApply(ctx.r4.u32); g_fgCnt[2]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 4) { uint32_t q = ctx.r4.u32; std::fprintf(stderr, "[facegen] sub_822BF5D0 r3=%08X r5=%u f1=%g desde %08X; *r3:", ctx.r3.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); for (int k = 0; k < 8; k++) std::fprintf(stderr, " %08X", GLoad32(ctx.r3.u32 + 4*k)); std::fprintf(stderr, " | *r4(%08X):", q); for (int k = 0; k < 8; k++) std::fprintf(stderr, " %08X", GuestIsCommitted(q+4*k) ? GLoad32(q + 4*k) : 0); std::fprintf(stderr, "\n"); } __imp__sub_822BF5D0(ctx, base); }
+PPC_FUNC(sub_822BF5D0) { CaraApply caraApply(ctx.r4.u32); if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[2]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 4) { uint32_t q = ctx.r4.u32; std::fprintf(stderr, "[facegen] sub_822BF5D0 r3=%08X r5=%u f1=%g desde %08X; *r3:", ctx.r3.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); for (int k = 0; k < 8; k++) std::fprintf(stderr, " %08X", GLoad32(ctx.r3.u32 + 4*k)); std::fprintf(stderr, " | *r4(%08X):", q); for (int k = 0; k < 8; k++) std::fprintf(stderr, " %08X", GuestIsCommitted(q+4*k) ? GLoad32(q + 4*k) : 0); std::fprintf(stderr, "\n"); } __imp__sub_822BF5D0(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822BF350);
-PPC_FUNC(sub_822BF350) { CaraApply caraApply(ctx.r4.u32); g_fgCnt[3]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822BF350 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822BF350(ctx, base); }
+PPC_FUNC(sub_822BF350) { CaraApply caraApply(ctx.r4.u32); if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[3]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822BF350 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822BF350(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822AAF50);
-PPC_FUNC(sub_822AAF50) { g_fgCnt[4]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AAF50 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AAF50(ctx, base); }
+PPC_FUNC(sub_822AAF50) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[4]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AAF50 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AAF50(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822AB128);
-PPC_FUNC(sub_822AB128) { g_fgCnt[5]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AB128 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AB128(ctx, base); }
+PPC_FUNC(sub_822AB128) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[5]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AB128 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AB128(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822AB3F0);
-PPC_FUNC(sub_822AB3F0) { g_fgCnt[6]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AB3F0 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AB3F0(ctx, base); }
+PPC_FUNC(sub_822AB3F0) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[6]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AB3F0 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AB3F0(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822AD710);
-PPC_FUNC(sub_822AD710) { g_fgCnt[7]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AD710 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AD710(ctx, base); }
+PPC_FUNC(sub_822AD710) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[7]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AD710 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AD710(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822AD818);
-PPC_FUNC(sub_822AD818) { g_fgCnt[8]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AD818 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AD818(ctx, base); }
+PPC_FUNC(sub_822AD818) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[8]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AD818 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AD818(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822AB610);
-PPC_FUNC(sub_822AB610) { g_fgCnt[9]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AB610 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AB610(ctx, base); }
+PPC_FUNC(sub_822AB610) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[9]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AB610 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AB610(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822AB720);
-PPC_FUNC(sub_822AB720) { g_fgCnt[10]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AB720 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AB720(ctx, base); }
+PPC_FUNC(sub_822AB720) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[10]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AB720 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AB720(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822AB8E8);
-PPC_FUNC(sub_822AB8E8) { g_fgCnt[11]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AB8E8 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AB8E8(ctx, base); }
+PPC_FUNC(sub_822AB8E8) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[11]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AB8E8 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AB8E8(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822ABC28);
-PPC_FUNC(sub_822ABC28) { g_fgCnt[12]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ABC28 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ABC28(ctx, base); }
+PPC_FUNC(sub_822ABC28) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[12]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ABC28 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ABC28(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822ABD18);
-PPC_FUNC(sub_822ABD18) { g_fgCnt[13]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ABD18 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ABD18(ctx, base); }
+PPC_FUNC(sub_822ABD18) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[13]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ABD18 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ABD18(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822ABE58);
-PPC_FUNC(sub_822ABE58) { g_fgCnt[14]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ABE58 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ABE58(ctx, base); }
+PPC_FUNC(sub_822ABE58) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[14]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ABE58 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ABE58(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822ABEB8);
-PPC_FUNC(sub_822ABEB8) { g_fgCnt[15]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ABEB8 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ABEB8(ctx, base); }
+PPC_FUNC(sub_822ABEB8) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[15]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ABEB8 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ABEB8(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822AC028);
-PPC_FUNC(sub_822AC028) { g_fgCnt[16]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AC028 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AC028(ctx, base); }
+PPC_FUNC(sub_822AC028) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[16]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AC028 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AC028(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822AC1E0);
-PPC_FUNC(sub_822AC1E0) { g_fgCnt[17]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AC1E0 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AC1E0(ctx, base); }
+PPC_FUNC(sub_822AC1E0) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[17]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AC1E0 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AC1E0(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822AC230);
-PPC_FUNC(sub_822AC230) { g_fgCnt[18]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AC230 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AC230(ctx, base); }
+PPC_FUNC(sub_822AC230) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[18]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AC230 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AC230(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822ABB58);
-PPC_FUNC(sub_822ABB58) { g_fgCnt[19]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ABB58 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ABB58(ctx, base); }
+PPC_FUNC(sub_822ABB58) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[19]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ABB58 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ABB58(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822AC3B0);
-PPC_FUNC(sub_822AC3B0) { g_fgCnt[20]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AC3B0 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AC3B0(ctx, base); }
+PPC_FUNC(sub_822AC3B0) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[20]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AC3B0 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AC3B0(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822AC2A8);
-PPC_FUNC(sub_822AC2A8) { g_fgCnt[21]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AC2A8 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AC2A8(ctx, base); }
+PPC_FUNC(sub_822AC2A8) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[21]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AC2A8 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AC2A8(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822AC4F0);
-PPC_FUNC(sub_822AC4F0) { g_fgCnt[22]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AC4F0 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AC4F0(ctx, base); }
+PPC_FUNC(sub_822AC4F0) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[22]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AC4F0 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AC4F0(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822ACAB0);
-PPC_FUNC(sub_822ACAB0) { g_fgCnt[23]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ACAB0 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ACAB0(ctx, base); }
+PPC_FUNC(sub_822ACAB0) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[23]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ACAB0 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ACAB0(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822ACB20);
-PPC_FUNC(sub_822ACB20) { g_fgCnt[24]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ACB20 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ACB20(ctx, base); }
+PPC_FUNC(sub_822ACB20) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[24]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ACB20 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ACB20(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822AD0F8);
-PPC_FUNC(sub_822AD0F8) { g_fgCnt[25]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AD0F8 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AD0F8(ctx, base); }
+PPC_FUNC(sub_822AD0F8) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[25]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AD0F8 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AD0F8(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822C2D18);
-PPC_FUNC(sub_822C2D18) { g_fgCnt[26]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822C2D18 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822C2D18(ctx, base); }
+PPC_FUNC(sub_822C2D18) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[26]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822C2D18 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822C2D18(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_8259F268);
-PPC_FUNC(sub_8259F268) { g_fgCnt[27]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_8259F268 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_8259F268(ctx, base); }
+PPC_FUNC(sub_8259F268) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[27]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_8259F268 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_8259F268(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_825A1628);
-PPC_FUNC(sub_825A1628) { g_fgCnt[28]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_825A1628 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_825A1628(ctx, base); }
+// (sub_825A1628: ver 30EE)
 PPC_FUNC_IMPL(__imp__sub_825A12B8);
-PPC_FUNC(sub_825A12B8) { g_fgCnt[29]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_825A12B8 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_825A12B8(ctx, base); }
+PPC_FUNC(sub_825A12B8) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[29]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_825A12B8 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_825A12B8(ctx, base); }
 static struct FgReporter { FgReporter() { if (std::getenv("OBLIVION_FACEDIAG")) std::thread([] { long last[30] = {}; for (;;) { std::this_thread::sleep_for(std::chrono::seconds(3)); std::string s; for (int i = 0; i < 30; i++) { long c = g_fgCnt[i].load(); if (c != last[i]) { char b[64]; std::snprintf(b, sizeof b, " %s:+%ld", g_fgName[i], c - last[i]); s += b; last[i] = c; } } if (!s.empty()) std::fprintf(stderr, "[facegen] llamadas en 3 s:%s\n", s.c_str()); } }).detach(); } } g_fgReporter;
 
 // ---- 23BD: diagnostico del cierre al guardar (sub_8235A520 llama a sub_82186808, que separa una ruta, con r6) ----
@@ -1543,7 +1547,7 @@ PPC_FUNC(sub_82569A20)
 // sub_825A60F8(dst r3, A r4, B r5): producto de dos matrices 3x3 del juego (filas de 16 bytes; la cuarta columna de dst = la constante
 // de 0x82083468). En la consola, ~1,7 % del hilo del juego. El codigo generado guarda cada registro de coma flotante en el contexto y
 // convierte en cada paso; aqui se leen las 18 cifras, se calcula con LAS MISMAS operaciones y redondeos (transcritas instruccion a
-// instruccion: tools/pruebas o el diario de la 29HJ) y se escriben las 12. Solo si dst no se solapa con A ni con B (si se solapa, el orden
+// instruccion: ver el diario de la 29HJ) y se escriben las 12. Solo si dst no se solapa con A ni con B (si se solapa, el orden
 // de lecturas y escrituras importa: se usa el original). OBLIVION_ATAJOS=0 los quita; OBLIVION_ATAJOVERIF=1 (PC) calcula los dos y
 // compara bit a bit (linea [atajos]).
 static const bool kAtajos0 = [] { const char* e = std::getenv("OBLIVION_ATAJOS"); return !(e && std::atoi(e) == 0); }();
@@ -1771,6 +1775,51 @@ PPC_FUNC(sub_8229DDA0)
     }
     for (int i = 0; i < 4; i++) F4Pon(base + d + 16 * i, r[i]);
     ctx.r3.u64 = d;
+}
+// 30EE: sub_825A1628(nodo r3) = NiAVObject::UpdateWorldData: mundo (+352) = mundo del padre * local (+288), o el local si no tiene padre, y avisar al objeto de
+// choque (+432). Antes: el producto a la pila y copia de 64 bytes (y el contador de diagnostico [facegen] en cada nodo).
+extern bool g_edOn;   // fisica.cpp
+static std::atomic<long> g_atWdN{0}, g_atWdMal{0}, g_atWdSin{0};
+static inline void LlamaMarco(PPCContext& ctx, uint8_t* base, uint32_t fn, uint32_t marco)
+{
+    const uint32_t r1 = ctx.r1.u32; const uint64_t lr = ctx.lr;
+    GStore32(r1 - marco, r1); ctx.r1.u32 = r1 - marco; PPC_CALL_INDIRECT_FUNC(fn); ctx.r1.u32 = r1; ctx.lr = lr;
+}
+PPC_FUNC(sub_825A1628)
+{
+    if (!kAtajos || !g_edOn) { __imp__sub_825A1628(ctx, base); return; }
+    const uint32_t n = ctx.r3.u32, p = GLoad32(n + 260); uint8_t w[64];
+    if (p)
+    {
+        ctx.fpscr.disableFlushMode(); F4 bb[4], r[4]; for (int i = 0; i < 4; i++) bb[i] = F4Lee(base + n + 288 + 16 * i);
+        const uint8_t* a = base + p + 352;
+        TrMul(TrPrepara(F4Lee(a), F4Lee(a + 16), F4Lee(a + 32), F4Lee(a + 48)), bb, GuestF(base + 0x82083468ull, 0), r);
+        for (int i = 0; i < 4; i++) F4Pon(w + 16 * i, r[i]);
+    }
+    else std::memcpy(w, base + n + 288, 64);
+    if (kAtajoVerif)
+    {
+        __imp__sub_825A1628(ctx, base); const long c = ++g_atWdN;
+        if (std::memcmp(w, base + n + 352, 64)) { if (g_atWdMal++ < 10) std::fprintf(stderr, "[atajos] 825A1628 DISTINTO en %08X (padre %08X), choque %08X\n", n, p, GLoad32(n + 432)); if (!GLoad32(n + 432)) g_atWdSin++; }
+        if (c % 200000 == 0) std::fprintf(stderr, "[atajos] 825A1628: %ld comprobadas, %ld distintas (%ld sin objeto de choque)\n", c, g_atWdMal.load(), g_atWdSin.load());
+        return;
+    }
+    std::memcpy(base + n + 352, w, 64);
+    if (const uint32_t c = GLoad32(n + 432)) { ctx.r3.u64 = c; LlamaMarco(ctx, base, GLoad32(GLoad32(c) + 80), 160); }
+}
+// 30EF: sub_821A97B0(objeto r3, tiempo f1, propiedades r5) = NiAVObject::UpdateObjectControllers: casi ningun objeto tiene controladores: se mira sin llamadas.
+extern "C" PPC_FUNC(__imp__sub_821A97B0);
+PPC_FUNC(sub_821A97B0)
+{
+    if (!kAtajos || !g_edOn) { __imp__sub_821A97B0(ctx, base); return; }
+    const uint32_t n = ctx.r3.u32; const double t = ctx.f1.f64;
+    if (ctx.r5.u32 & 0xFF)
+        for (uint32_t e = GLoad32(n + 420); e;)
+        {
+            const uint32_t pr = GLoad32(e + 8); e = GLoad32(e);
+            if (pr && GLoad32(pr + 12)) { ctx.r3.u64 = pr; ctx.f1.f64 = t; LlamaMarco(ctx, base, GLoad32(GLoad32(pr) + 80), 112); }
+        }
+    for (uint32_t c = GLoad32(n + 12); c; c = GLoad32(c + 52)) { ctx.r3.u64 = c; ctx.f1.f64 = t; LlamaMarco(ctx, base, GLoad32(GLoad32(c) + 84), 112); }
 }
 // 30CC: multiplicar matrices de 4x4 (fila por columna): sub_82499490(dst r3, A r4, B r5) = A*B y sub_824997C0 = lo mismo traspuesto. Varias por
 // dibujo (constantes de los shaders). El original lo hace con las instrucciones vectoriales de la Xbox imitadas una a una (16 productos
@@ -2048,6 +2097,7 @@ PPC_FUNC(sub_8259F148)
     for (uint32_t i = 0; i < GLoad16(node + 522); i++)
     {
         const uint32_t ch = GLoad32(GLoad32(node + 516) + 4 * i);
+        if (PideHay() && i + 1u < GLoad16(node + 522)) if (const uint32_t h = GLoad32(GLoad32(node + 516) + 4 * i + 4)) { Pide(h); Pide(h + 256); Pide(h + 320); Pide(h + 384); Pide(h + 420); }   // 30EK
         if (!ch) continue;
         ctx.r3.u64 = ch; ctx.r5.u64 = r5in; ctx.f1.f64 = ft; ctx.lr = 0x8259F1DC;
         PPC_CALL_INDIRECT_FUNC(GLoad32(GLoad32(ch) + 96));
@@ -2089,7 +2139,7 @@ PPC_FUNC(sub_825A60F8)
 }
 
 // ---- 29IP (medida): quien llama a WaitForSingleObject del juego (sub_828E2948 -> sub_828E8F98 -> NtWaitForSingleObjectEx) -------
-// La 29IO dijo que casi todas las esperas del hilo del juego (0,3-0,65 s de cada 10 en la mazmorra de la .131) pasan por aqui, pero
+// La 29IO dijo que casi todas las esperas del hilo del juego (0,3-0,65 s de cada 10 en la mazmorra de la consola) pasan por aqui, pero
 // tiene 27 llamadores. Aqui se apunta la vuelta en el anfitrion (dentro del llamador traducido) para el informe [sys] de la Switch, y
 // en el PC se suma el tiempo por (hilo, llamador) y se escribe cada 10 s (OBLIVION_ESPERAS=1).
 #include "kobj.h"
@@ -2127,7 +2177,7 @@ PPC_FUNC(sub_828E2948)
 #endif
 }
 // 30AH (diagnostico): OBLIVION_FGLIST=1 mide la lista que recorre sub_822B8440 (BSFaceGenManager, 1,1 % propio del hilo del
-// juego en la .135): nodos por llamada y cuantos piden trabajo. Cada 10 s.
+// juego en la consola): nodos por llamada y cuantos piden trabajo. Cada 10 s.
 extern "C" PPC_FUNC(__imp__sub_822B8440);
 PPC_FUNC(sub_822B8440)
 {
@@ -2245,6 +2295,13 @@ PPC_FUNC(sub_82760160)
     const uint32_t p = ctx.r3.u32; uint64_t ult = 0;
     if (const uint32_t est = GLoad32(p + 48)) { ctx.r3.u64 = est; sub_827C8070(ctx, base); }
     uint16_t n; std::memcpy(&n, base + p + 42, 2); n = __builtin_bswap16(n);
+    if (PideHay())   // 30EK: etapa -> textura -> datos de Direct3D
+    {
+        uint32_t x[16]; const uint32_t c = n < 16 ? n : 16, t = GLoad32(p + 36);
+        for (uint32_t i = 0; i < c; i++) { x[i] = GLoad32(t + 4 * i); if (x[i]) Pide(x[i]); }
+        for (uint32_t i = 0; i < c; i++) { if (x[i]) x[i] = GLoad32(x[i] + 4); if (x[i]) Pide(x[i] + 268); }
+        for (uint32_t i = 0; i < c; i++) if (x[i]) if (const uint32_t d = GLoad32(x[i] + 268)) { Pide(d); Pide(d + 80); Pide(d + 168); }
+    }
     for (uint32_t i = 0; i < n; i++)
     {
         const uint32_t e = GLoad32(GLoad32(p + 36) + 4 * i);
@@ -2301,6 +2358,151 @@ PPC_FUNC(sub_827C9BC8)
     }
     if (GLoad32(hueco) != tx) { GStore32(hueco, tx); ctx.r3.u64 = GLoad32(dev + 3780); ctx.r4.u64 = st; ctx.r5.u64 = tx; sub_8255B230(ctx, base); }
     if (tx) { ctx.r3.u64 = e; ctx.r4.u64 = varios; ctx.r5.u64 = 1; sub_827C9B08(ctx, base); ctx.r3.u64 = e; sub_827C9B68(ctx, base); }
+}
+// 30DH: personajes lejanos a media velocidad (tools/mitad.py lo pone en sub_82430550 = ProcessLists::UpdateHighList). El juego llama a
+// Actor::Process (vtable +448) de cada personaje de proceso alto en cada fotograma (si no lo salta CanSkipActorUpdate: quietos y fuera de
+// camara). Aqui, los que estan a mas de OBLIVION_MITAD unidades del jugador (1500 por defecto, unos 21 m; 0 = apagado) se procesan un fotograma si y otro no (la
+// mitad en los pares y la otra mitad en los impares) y, cuando toca, con el tiempo del fotograma (appTimer 0x82B06524, segundos en +12)
+// multiplicado por los fotogramas que han pasado (max. 2), para que no anden a camara lenta. Todo lo de Process lee ese tiempo.
+// La animacion NO avanza en Process sino antes, en el mismo fotograma: sub_822130A8 (TESObjectCELL::RunAnimations) -> UpdateAnimation
+// (vtable +352), y Process solo recoge el ultimo avance (movementDelta). Saltar solo Process dejaba a los lejanos a la mitad de velocidad
+// (61 en vez de 122 u/s). Por eso se decide UNA vez, al ir a animar (NoxMitadAnim), y Process obedece la misma decision.
+// OBLIVION_MITAD_MIDE=1: no salta a nadie, solo mide; =2 (control): salta pero SIN multiplicar el tiempo (deben ir a la mitad).
+// OBLIVION_MITAD_LOG=1: linea [mitadv] por personaje lejano y segundo de juego (identidad, velocidad, distancia), igual en todos los modos. Linea [mitad] cada 600 fotogramas: procesados cerca/lejos, y saltados.
+// 30EW: el menu ofrece "desde mas cerca" (OBLIVION_MITAD=900): en consola, calle de la 44, 23,86 -> 22,91 ms; los que andan a 900-1500
+// unidades van igual de rapido. De serie sigue 1500.
+// Posicion del personaje en +44/+48/+52.
+namespace
+{
+const float kMitadDist = [] { const char* e = std::getenv("OBLIVION_MITAD"); return e ? (float)std::atof(e) : 1500.0f; }();
+float g_miDist = kMitadDist;   // 30EW: distancia de "lejos"
+const int kMitadMide = [] { const char* e = std::getenv("OBLIVION_MITAD_MIDE"); return e ? std::atoi(e) : 0; }();
+const int kMitadLog = [] { const char* e = std::getenv("OBLIVION_MITAD_LOG"); return e ? std::atoi(e) : 0; }();
+struct MitadVel { uint32_t actor; float x, y, t; };
+MitadVel g_miV[1024];
+constexpr uint32_t kTimerSeg = 0x82B06530u;
+constexpr uint32_t kJugador = 0x82B05140u;   // puntero al jugador (20800 desde 0x82B00000, como en sub_82430550)
+struct MitadEnt { uint32_t actor, fot, decFot; int dec; float debe, seg; };   // debe = segundos saltados; seg = tiempo con el que toca procesarlo
+//   // fot = ultimo fotograma en que el juego quiso procesarlo
+MitadEnt g_miT[1024];
+uint32_t g_miFot = 0; float g_miReloj = 0.0f;
+bool g_miCambiado = false; uint32_t g_miGuardado = 0;
+uint32_t g_miCerca = 0, g_miLejos = 0, g_miSalta = 0;
+inline uint32_t MiLee32(const uint8_t* base, uint32_t a) { uint32_t v; std::memcpy(&v, base + a, 4); return __builtin_bswap32(v); }
+inline float MiLeeF(const uint8_t* base, uint32_t a) { uint32_t v = MiLee32(base, a); float f; std::memcpy(&f, &v, 4); return f; }
+inline void MiPon32(uint8_t* base, uint32_t a, uint32_t v) { v = __builtin_bswap32(v); std::memcpy(base + a, &v, 4); }
+MitadEnt* MiBusca(uint32_t actor, bool crea)
+{
+    for (uint32_t i = 0; i < 8; i++) { MitadEnt* e = &g_miT[((actor >> 4) + i) & 1023]; if (e->actor == actor) return e; }
+    if (!crea) return nullptr;
+    MitadEnt* m = nullptr;                 // hueco, o el que lleva mas tiempo sin usarse
+    for (uint32_t i = 0; i < 8; i++) { MitadEnt* e = &g_miT[((actor >> 4) + i) & 1023]; if (!m || e->fot < m->fot) m = e; }
+    *m = MitadEnt{actor, 0, 0, 0, 0.0f, 0.0f};
+    return m;
+}
+// 30DX: los que quedan fuera de la vista (y no estan pegados al jugador) tampoco hacen falta en cada fotograma: con 6 ciudadanos cerca y
+// 2 o 3 a la vista, los demas iban a velocidad completa. OBLIVION_MITAD_VISTA = segundos entre actualizaciones de los de cerca que no se ven (0.045;
+// los que ademas estan lejos, el doble; 0 = apagado). Con un +-15 % segun el personaje, para que no caigan todos en el mismo fotograma.
+// Camara del mundo: (0x82B05A14 = Main::spWorldRoot) +640; NiAVObject: giro en el mundo +352 (filas de 16 bytes), posicion +400. Mira hacia la primera columna.
+const float kMitadVista = [] { const char* e = std::getenv("OBLIVION_MITAD_VISTA"); return e ? (float)std::atof(e) : 0.045f; }();
+constexpr float kVistaCerca = 600.0f, kVistaCos = 0.5f;   // a menos de 600 unidades (8,5 m) o a menos de 60 grados del centro de la vista: se ve
+uint32_t g_miFuera = 0;
+bool g_miVista = true;
+bool MiFueraDeVista(const uint8_t* base, uint32_t actor)
+{
+    const uint32_t raiz = MiLee32(base, 0x82B05A14u), cam = raiz ? MiLee32(base, raiz + 640) : 0;
+    if (!cam) return false;
+    float dp = 0, d2 = 0;
+    for (uint32_t k = 0; k < 3; k++)
+    {
+        const float d = MiLeeF(base, actor + 44 + 4 * k) + (k == 2 ? 64.0f : 0.0f) - MiLeeF(base, cam + 400 + 4 * k);
+        d2 += d * d; dp += d * MiLeeF(base, cam + 352 + 16 * k);
+    }
+    return d2 > kVistaCerca * kVistaCerca && dp < kVistaCos * std::sqrt(d2);   // (con numeros raros, false: se procesa)
+}
+void MiDobla(uint8_t* base, float s)
+{
+    if (kMitadMide == 2) return;
+    g_miGuardado = MiLee32(base, kTimerSeg);
+    uint32_t v; std::memcpy(&v, &s, 4); MiPon32(base, kTimerSeg, v); g_miCambiado = true;
+}
+}
+extern "C" void NoxMitadFot(uint8_t* base)
+{
+    if (kMitadDist <= 0.0f) return;
+    g_miFot++;
+    g_miReloj += MiLeeF(base, kTimerSeg);
+    if (g_miFot % 600 == 0)
+    {
+        std::fprintf(stderr, "[mitad] dist=%.0f mide=%d cerca=%.1f lejos=%.1f saltados=%.1f fuera de la vista=%.1f (por fot)\n",
+                     kMitadDist, kMitadMide, g_miCerca / 600.0, g_miLejos / 600.0, g_miSalta / 600.0, g_miFuera / 600.0);
+        g_miCerca = g_miLejos = g_miSalta = g_miFuera = 0;
+    }
+}
+// <0: saltar este Process. Si toca con tiempo multiplicado, lo cambia y NoxMitadDespues lo deja como estaba.
+extern "C" int NoxMitadAntes(uint32_t actor, uint32_t esActor, uint32_t jugador, double dist, uint8_t* base)
+{
+    g_miCambiado = false;
+    if (kMitadDist <= 0.0f || !esActor || actor == jugador) return 0;
+    if (kMitadLog)
+    {
+        MitadVel& v = g_miV[(actor >> 4) & 1023];
+        const float vx = MiLeeF(base, actor + 44), vy = MiLeeF(base, actor + 48);
+        const float desde = kMitadLog == 2 ? kVistaCerca : kMitadDist;   // =2: todos los que pueden saltarse
+        if (v.actor != actor || dist <= desde) { v.actor = dist <= desde ? 0u : actor; v.x = vx; v.y = vy; v.t = g_miReloj; }
+        else if (g_miReloj - v.t >= 1.0f)
+        {
+            const float dt = g_miReloj - v.t;
+            std::fprintf(stderr, "[mitadv] id=%08X vel=%.1f dist=%.0f dt=%.3f seg=%.4f fuera=%d\n", MiLee32(base, actor + 12),
+                         std::sqrt((vx - v.x) * (vx - v.x) + (vy - v.y) * (vy - v.y)) / dt, dist, dt, MiLeeF(base, kTimerSeg), (int)MiFueraDeVista(base, actor));
+            v.x = vx; v.y = vy; v.t = g_miReloj;
+        }
+    }
+    MitadEnt* e = MiBusca(actor, true);
+    e->fot = g_miFot;
+    if (dist <= g_miDist) g_miCerca++; else g_miLejos++;   // 30EW
+    if (e->decFot != g_miFot) return 0;   // no paso por NoxMitadAnim en este fotograma: normal
+    if (e->dec < 0)
+    {
+        g_miSalta++;
+        return -1;
+    }
+    if (e->dec > 1) MiDobla(base, e->seg);
+    return 0;
+}
+// antes de UpdateAnimation de cada personaje (sub_822130A8). <0: saltar la animacion (y luego su Process).
+extern "C" int NoxMitadAnim(uint32_t actor, uint8_t* base)
+{
+    g_miCambiado = false;
+    if (kMitadDist <= 0.0f || kMitadMide == 1 || actor == MiLee32(base, kJugador)) return 0;
+    MitadEnt* e = MiBusca(actor, false);
+    if (!e) return 0;
+    const float debe = e->debe; e->debe = 0.0f;
+    if (e->fot != g_miFot) return 0;       // el juego no lo proceso en el fotograma anterior: no tocarlo
+    const uint32_t sig = g_miFot + 1;      // UpdateHighList de este fotograma viene despues
+    e->decFot = sig; e->dec = 1;
+    const float dt = MiLeeF(base, kTimerSeg);
+    const uint32_t j = MiLee32(base, kJugador);
+    bool salta = false;
+    if (j && dt <= 0.05f)
+    {
+        const float dx = MiLeeF(base, actor + 44) - MiLeeF(base, j + 44), dy = MiLeeF(base, actor + 48) - MiLeeF(base, j + 48),
+                    dz = MiLeeF(base, actor + 52) - MiLeeF(base, j + 52), d2 = dx * dx + dy * dy + dz * dz;
+        const bool lejos = d2 > g_miDist * g_miDist;   // 30EW
+        if (kMitadVista > 0.0f && g_miVista && d2 > kVistaCerca * kVistaCerca && MiFueraDeVista(base, actor))
+        {
+            const float cada = kMitadVista * (lejos ? 2.0f : 1.0f) * (0.85f + 0.3f * (float)((actor * 2654435761u) >> 24) / 255.0f);
+            salta = debe + dt < cada - 0.3f * dt; g_miFuera++;
+        }
+        else salta = lejos && debe == 0.0f && !(((actor >> 5) ^ sig) & 1);
+    }
+    if (!salta) { if (debe > 0.0f) { e->dec = 2; e->seg = debe + dt; MiDobla(base, e->seg); } return 0; }
+    e->dec = -1; e->debe = debe + dt;
+    return -1;
+}
+extern "C" void NoxMitadDespues(uint8_t* base)
+{
+    if (g_miCambiado) { MiPon32(base, kTimerSeg, g_miGuardado); g_miCambiado = false; }
 }
 // 30BG: sub_82112350(cabeza r3) = ordenar por direccion la lista de huecos libres de un monton de bloques pequenos (nodo: +0 anterior,
 // +4 siguiente); devuelve la cabeza nueva. Lo llama sub_82112238 para los 129 montones cada vez que se cambia de zona andando: es una
@@ -2365,7 +2567,7 @@ PPC_FUNC(sub_82112350)
     if (nL == 1 || nL % (modo == 2 ? 10 : 100) == 0 || (v.size() > 20000 && nGr++ < 60)) std::fprintf(stderr, "[listas] %ld listas de huecos ordenadas (%ld ya lo estaban), %ld huecos, la mayor %ld; %.1f ms en total (prueba: original %.1f ms); %ld distintas del original\n", nL, nYa, nN, nMax, ms, msOrig, nMal);
 }
 // 30AJ (diagnostico, PC): OBLIVION_IDLEDIAG=1 cuenta quien llama a sub_8255D6D8 (esperar a que la GPU acabe todo; tipo 14, 2,5 % del
-// hilo del juego en la .135) por pila del anfitrion, cada 10 s.
+// hilo del juego en la consola) por pila del anfitrion, cada 10 s.
 #ifndef __SWITCH__
 #include <execinfo.h>
 #endif

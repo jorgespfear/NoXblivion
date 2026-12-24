@@ -17,7 +17,7 @@ extern "C" time_t timegm(struct tm*);          // switch_platform.cpp (newlib no
 #define CLOCK_PROCESS_CPUTIME_ID CLOCK_MONOTONIC  // sin reloj de CPU del proceso: se usa el monotono
 #endif
 #endif
-#if defined(__SWITCH__) || defined(PPC_SW_ON_PC)   // 30AA: PPC_SW_ON_PC = el codigo de la Switch compilado en el PC (tools/build_pc_opt.sh)
+#if defined(__SWITCH__) || defined(PPC_SW_ON_PC)   // 30AA: PPC_SW_ON_PC = el codigo de la Switch compilado en el PC
 // 29DE: alias de la memoria fisica por software. La Xbox ve los mismos 512 MB en 0xA0000000, 0xC0000000 y 0xE0000000; en la
 // consola real eso se hace con memoria compartida (tres vistas), pero el emulador Eden no la tiene. Todos los accesos del codigo
 // recompilado pasan por PPC_FOLD, que lleva 0xC0../0xE0.. a 0xA0.. (3 instrucciones). Asi funciona igual con o sin vistas.

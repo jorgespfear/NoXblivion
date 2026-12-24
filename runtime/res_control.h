@@ -1,6 +1,6 @@
 #pragma once
 // 30BA: decide la escala de la resolucion dinamica (se llama cada 15 fotogramas). Aparte para poder probarlo en el PC
-// (tools/pruebas/res_control_test.cpp). pend: fotogramas que la GPU lleva por detras; busy: parte del tiempo que trabaja (<0: no se
+// pend: fotogramas que la GPU lleva por detras; busy: parte del tiempo que trabaja (<0: no se
 // sabe); dib y tri: dibujos y triangulos por fotograma.
 #include <algorithm>
 struct ResControl

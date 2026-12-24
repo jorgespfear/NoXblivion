@@ -1,4 +1,4 @@
-// Actualizacion por la red local: lo que no depende de la consola (se prueba en el PC con tools/pruebas/update_test.cpp).
+// Actualizacion por la red local: lo que no depende de la consola.
 // La consola escucha SOLO mientras esta abierta la pantalla "Actualizar" y solo acepta un fichero de un PC que conozca su codigo.
 // Protocolo (lineas de texto, puerto kUpdPort):
 //   consola -> PC   NOXU1 <nonceC> <version>

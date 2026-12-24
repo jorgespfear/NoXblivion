@@ -1,5 +1,6 @@
 // Objetos de sincronización, esperas e hilos (xboxkrnl: Nt*/Ke*/Ex*/Ob*).
 // Cada hilo del invitado es un hilo real del anfitrión con su propio contexto de CPU recompilado.
+#include <span>
 #include "kobj.h"
 
 #include <pthread.h>
@@ -176,7 +177,8 @@ KLockWake::~KLockWake()
 }
 
 // timeoutPtr: puntero del invitado a LARGE_INTEGER (0 = infinito). < 0: relativo en unidades de 100 ns.
-static uint32_t WaitFor(std::vector<std::shared_ptr<KObj>>& objs, bool waitAll, uint32_t timeoutPtr)
+static uint32_t WaitFor(std::span<std::shared_ptr<KObj>> objs,   // 30EJ: antes un vector (pedia memoria en cada espera)
+                        bool waitAll, uint32_t timeoutPtr)
 {
     using clock = std::chrono::steady_clock;
     const uint32_t tid = t_threadId;
@@ -187,7 +189,7 @@ static uint32_t WaitFor(std::vector<std::shared_ptr<KObj>>& objs, bool waitAll, 
 
     std::unique_lock<std::mutex> lk(g_kobjMutex);
     struct Reg {   // se borra de las listas al salir (con el cerrojo aun tomado: se destruye antes que lk)
-        std::vector<std::shared_ptr<KObj>>& objs; bool on = false;
+        std::span<std::shared_ptr<KObj>> objs; bool on = false;
         void Add() { if (on) return; on = true; for (auto& o : objs) o->waiters.push_back(&t_waiter); }
         ~Reg() { if (on) for (auto& o : objs) { auto& w = o->waiters; auto it = std::find(w.begin(), w.end(), &t_waiter); if (it != w.end()) w.erase(it); } }
     } reg{objs};
@@ -257,9 +259,8 @@ GUEST_IMPORT(NtWaitForSingleObjectEx)
     TRACE_IMPORT("NtWaitForSingleObjectEx");
     auto o = HandleGet(ctx.r3.u32);
     if (!o) { ctx.r3.u64 = STATUS_INVALID_PARAMETER; return; }
-    std::vector<std::shared_ptr<KObj>> v{ o };
     WAIT_TAG(ctx.r3.u32);
-    ctx.r3.u64 = WaitFor(v, false, ctx.r6.u32);
+    ctx.r3.u64 = WaitFor(std::span<std::shared_ptr<KObj>>(&o, 1), false, ctx.r6.u32);
 }
 
 // NTSTATUS NtWaitForMultipleObjectsEx(count, HANDLE* handles, waitType(0 = todos, 1 = cualquiera), mode, alertable, timeout)
@@ -471,7 +472,7 @@ static void* GuestThreadMain(void* p)
         // un hilo del juego que espera dando vueltas no deja correr a los demas de su nucleo y todo se queda parado.
         svcSetThreadPriority(CUR_THREAD_HANDLE, 59);
         // 29IP: los 3 hilos de trabajo del juego (8268EBA8, Havok/tareas) hacen trabajos que el hilo del juego reparte y luego espera
-        // (sub_8268E828: medido en el PC con OBLIVION_ESPERAS=1; en la .131, 0,3-0,65 s de cada 10). Estaban en los nucleos 1 (hilo de
+        // (sub_8268E828: medido en el PC con OBLIVION_ESPERAS=1; en la consola, 0,3-0,65 s de cada 10). Estaban en los nucleos 1 (hilo de
         // la GPU al 80-95 %) y 2, asi que corrian casi de uno en uno, y el nucleo 0 se quedaba parado mientras el juego esperaba.
         // Ahora pueden ir a los nucleos 0 y 2 con prioridad 60 (menos que el resto, 59): en el 0 solo corren cuando el hilo del juego
         // duerme (y este les quita el nucleo en cuanto despierta). 29IQ: la prioridad 60 no se puede (rc E001) y no dio mas fps:

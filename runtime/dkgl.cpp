@@ -411,6 +411,9 @@ std::mutex g_sjMu; std::condition_variable g_sjCv; std::deque<ShJob> g_sjQ, g_sj
 std::atomic<int> g_sjNDone{0}; std::atomic<int> g_sjPreLeft{0}; std::mutex g_uamMu; long g_shBadN = 0;
 std::unordered_map<std::string, std::vector<GLuint>> g_sjWait;   // (solo el hilo de la GPU) fichero -> shaders que lo esperan
 long g_shSkip = 0, g_shAsync = 0, g_shPreDone = 0, g_shPreHave = 0, g_shPreFail = 0; double g_msAsync = 0, g_msLoad = 0; int g_shPendN = 0;
+std::atomic<long long> g_sjPreUs{0}, g_sjPreFin{0};   // 30DI: lo que tardo la ultima precompilacion real y cuando termino (us)
+long long ShAhoraUs() { return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+bool ShPrePrueba() { static const bool v = [] { const char* e = std::getenv("OBLIVION_SHPRE_PRUEBA"); return e && std::atoi(e) != 0; }(); return v; }   // 30DI: como recien estrenada: compila aunque ya este, sin guardar
 bool ShAsync() { static const bool v = [] { const char* e = std::getenv("OBLIVION_SHASYNC"); return !(e && std::atoi(e) == 0); }(); return v; }
 bool ReadFile(const char* fn, std::vector<unsigned char>& bin)
 {
@@ -530,14 +533,16 @@ void* ShThread(void*)
         ShDone d; d.fn = j.fn; d.pre = j.pre; d.ms = 0;
         struct stat st;
         std::vector<unsigned char> vj;   // 30CM: un fichero viejo con el fallo de uam no cuenta como hecho: se compila otra vez
-        if (j.pre && (MemTiene(j.fn) || (stat(j.fn.c_str(), &st) == 0 && ReadFile(j.fn.c_str(), vj) && !DobleTex(vj)))) d.ok = true;   // ya estaba (lo pidio el juego entretanto)
+        const bool prueba = j.pre && ShPrePrueba();   // 30DI
+        if (j.pre && !prueba && (MemTiene(j.fn) || (stat(j.fn.c_str(), &st) == 0 && ReadFile(j.fn.c_str(), vj) && !DobleTex(vj)))) d.ok = true;   // ya estaba (lo pidio el juego entretanto)
         else if (!j.pre && LeeSh(j.fn, d.bin) && !DobleTex(d.bin)) d.ok = true;
         else
         {
             auto t0 = std::chrono::steady_clock::now();
             { std::lock_guard<std::mutex> lu(g_uamMu); d.ok = UamCompile(j.stage, j.src.c_str(), d.bin); }
             d.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-            if (d.ok) { MemPon(j.fn, d.bin); if (FILE* f = std::fopen(j.fn.c_str(), "wb")) { std::fwrite(d.bin.data(), 1, d.bin.size(), f); std::fclose(f); } }
+            if (j.pre) { g_sjPreUs = (long long)(d.ms * 1000); g_sjPreFin = ShAhoraUs(); }   // 30DI: antes de bajar g_sjPreLeft
+            if (d.ok && !prueba) { MemPon(j.fn, d.bin); if (FILE* f = std::fopen(j.fn.c_str(), "wb")) { std::fwrite(d.bin.data(), 1, d.bin.size(), f); std::fclose(f); } }
             else if (!j.pre) { if (FILE* f = std::fopen(j.stage ? "sdmc:/oblivion/cache/fallo_ps.glsl" : "sdmc:/oblivion/cache/fallo_vs.glsl", "w")) { std::fputs(j.src.c_str(), f); std::fclose(f); } }
         }
         if (j.pre) { d.bin.clear(); g_sjPreLeft--; }
@@ -1494,7 +1499,7 @@ bool Precompile(GLenum type, const std::string& glsl)
 {
     if (!ShAsync() || !InitTables()) return false;
     const std::string src = Adapt(glsl, type), fn = ShFile(src, type);
-    struct stat st; if (MemTiene(fn) || (!g_memLista.load() && stat(fn.c_str(), &st) == 0)) { g_shPreHave++; return false; }
+    struct stat st; if (!ShPrePrueba() && (MemTiene(fn) || (!g_memLista.load() && stat(fn.c_str(), &st) == 0))) { g_shPreHave++; return false; }   // 30DI: prueba
     g_sjPreLeft++; ShEnqueue({src, fn, type == GL_VERTEX_SHADER ? 0 : 4, true});
     return true;
 }
@@ -1532,6 +1537,7 @@ void SetVAttribs(const VAttrib* a, int n, GLuint buf, uint32_t maxIdx, uint32_t 
     g_vaNb = nb; g_vaKey = key ? key : 1; g_vaPend = true;
 }
 int PrecompileQueued() { return g_sjPreLeft.load(); }
+void PrecompileRitmo(double& msUltimo, double& msDesdeFin) { msUltimo = g_sjPreUs.load() / 1000.0; msDesdeFin = (ShAhoraUs() - g_sjPreFin.load()) / 1000.0; }   // 30DI
 void PrecompileReport(int total, int fed)
 {
     std::fprintf(stderr, "[shaders] precompilacion del paquete: %d de %d revisados; %ld compilados, %ld ya estaban, %ld fallos\n", fed, total, g_shPreDone, g_shPreHave, g_shPreFail);

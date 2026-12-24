@@ -1,3 +1,4 @@
+#include "repdib.h"   // 30EY
 #ifndef __SWITCH__
 #include <sys/mman.h>
 #endif
@@ -12,6 +13,7 @@
 // con/sin "tiling"), mezcla (blend) y máscara de color. NO soportado todavía: profundidad/stencil,
 // bucles de shader, cubos/3D, mipmaps, MSAA, recorte (clip), culling.
 #include "guest.h"
+#include "tapados.h"   // 30DJ
 #include "relojr.h"
 extern const bool g_rapido; extern uint64_t g_cteEscritas[2];   // 30CB (kernel_gpu.cpp)
 #include "texto_rapido.h"
@@ -51,7 +53,7 @@ double DkBlockMs(int k);     // dk_core.cpp (29ID)
 bool GpuShaderHashOf(const std::vector<uint32_t>* v, uint32_t* h);   // 29IR (kernel_gpu.cpp)
 #ifdef __SWITCH__
 bool SwitchEsConsola();   // switch_platform.cpp
-void (*g_lowMemEvict)(size_t, uint32_t) = nullptr; namespace dkgl { struct VAttrib { uint32_t k, stride, off, fmt; bool sgn, integer; int64_t base; }; void SetVAttribs(const VAttrib*, int, unsigned, uint32_t, uint32_t); bool Init(); void* GetProc(const char*); extern bool g_planosCull; unsigned SwapBuffers(void*, void*); bool Precompile(unsigned, const std::string&); int PrecompileQueued(); void PrecompileReport(int, int); }   // dkgl.cpp (29DS; 29HZ precompilar)
+void (*g_lowMemEvict)(size_t, uint32_t) = nullptr; namespace dkgl { struct VAttrib { uint32_t k, stride, off, fmt; bool sgn, integer; int64_t base; }; void SetVAttribs(const VAttrib*, int, unsigned, uint32_t, uint32_t); bool Init(); void* GetProc(const char*); extern bool g_planosCull; unsigned SwapBuffers(void*, void*); bool Precompile(unsigned, const std::string&); int PrecompileQueued(); void PrecompileRitmo(double&, double&); void PrecompileReport(int, int); }   // dkgl.cpp (29DS; 29HZ precompilar)
 #ifdef __SWITCH__
 bool SwHeapLow();   // switch_platform.cpp (29GG)
 void WTrapReport(uint32_t);
@@ -100,7 +102,7 @@ inline uint32_t Phys(uint32_t a) { return 0xA0000000u | (a & 0x1FFFFFFFu); }
 // la GPU emulada no haya completado esa valla, sus lecturas de vertices/indices de ese rango salen de la copia (los dibujos
 // anteriores al bloqueo ven los datos de entonces); despues, de la memoria. OBLIVION_COPIABLOQUEO=0 lo quita.
 struct LockShadow { uint32_t a, n, fence, donePtr; std::vector<uint8_t> data; };
-static std::mutex g_shMu; static std::vector<LockShadow> g_sh; static std::atomic<int> g_shN{0};
+static std::mutex g_shMu; static std::vector<LockShadow> g_sh; static std::vector<std::vector<uint8_t>> g_shSobras; static std::atomic<int> g_shN{0};
 static std::atomic<long> g_shAdds{0}, g_shUses{0}; static std::atomic<uint32_t> g_shDoneP{0};   // 29HF: ultimo puntero de vallas completadas de una copia
 static std::atomic<uint32_t> g_drawSeq{0};   // impar = el hilo de la GPU esta leyendo memoria para un dibujo (SoftDrawImpl)
 // 29GC: foto de las zonas copiadas, tomada por el hilo de la GPU al principio de cada dibujo (GpuShadowRetire): las comprobaciones
@@ -130,10 +132,12 @@ std::atomic<uint32_t> g_dec640{0}; /* 29GM: avisos de fin de fotograma (sub_8278
 {
     const uint32_t a = Phys(cpuAddr);
     if (!n || n > 262144 || !GuestIsCommitted(a) || !GuestIsCommitted(a + n - 1)) return false;
-    LockShadow sh{a, n, fence, donePtr, std::vector<uint8_t>(g_base + a, g_base + a + n)};
+    static thread_local std::vector<uint8_t> t_sobra;   // 30EJ: los buferes de las copias retiradas se reaprovechan (pedir memoria tomaba el candado del sistema)
+    LockShadow sh{a, n, fence, donePtr, std::move(t_sobra)}; sh.data.assign(g_base + a, g_base + a + n);
     {
         std::lock_guard<std::mutex> lk(g_shMu);
         if (donePtr) g_shDoneP.store(donePtr, std::memory_order_relaxed);
+        t_sobra.clear(); if (!g_shSobras.empty()) { t_sobra.swap(g_shSobras.back()); g_shSobras.pop_back(); }
         g_sh.push_back(std::move(sh)); g_shN.store((int)g_sh.size(), std::memory_order_release);
         if (++g_shAdds % 20000 == 0) std::fprintf(stderr, "[copias] bloqueos sin esperar: %ld; lecturas de la GPU desde una copia: %ld; vigentes ahora: %zu\n", g_shAdds.load(), g_shUses.load(), g_sh.size());
     }
@@ -182,7 +186,7 @@ static void GpuShadowRetire()
     {
         const LockShadow& s = g_sh[i];
         const uint32_t done = !s.donePtr ? g_dec640.load() : GuestIsCommitted(s.donePtr) ? __builtin_bswap32(*(const uint32_t*)(g_base + s.donePtr)) : s.fence;
-        if ((int32_t)(done - s.fence) >= 0) { LockBump(s.a, s.n); g_sh.erase(g_sh.begin() + i); continue; }
+        if ((int32_t)(done - s.fence) >= 0) { LockBump(s.a, s.n); if (g_shSobras.size() < 128 && s.data.capacity() <= 65536) g_shSobras.push_back(std::move(g_sh[i].data)); g_sh.erase(g_sh.begin() + i); continue; }
         i++;
     }
     g_shN.store((int)g_sh.size(), std::memory_order_release);
@@ -1375,6 +1379,7 @@ void ResolveWriteMem(uint32_t dst, uint32_t pitch, uint32_t height, uint32_t fmt
         }
 }
 #include "res_control.h"
+#include "ritmo_shaders.h"   // 30DI
 #include "gpu_gl_impl.h"
 }  // namespace
 
@@ -1478,7 +1483,13 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
     // el nivel 64x37 (cielo) y la imagen salia el doble de oscura.
     float vpW; { uint32_t xs = regs[0x210F]; std::memcpy(&vpW, &xs, 4); vpW = std::fabs(vpW) * 2.0f; }
     // 30AP: 1/64 y no 1/512: la GPU redondea las posiciones a 1/256 de pixel, asi que 0,498 volvia a ser 0,5.
-    const float cpuHalf = ((kHalfMode == 1 && rtFmt == 3 && vpW >= 128.0f) || kHalfMode == 4) && (regs[0x2302] & 1) == 0 ? 0.5f - 1.0f / 64.0f : 0.0f;
+    // 30DV: tambien en las pasadas diminutas de la medicion de brillo (7F2BF8E4). Sus cuatro lecturas estan pensadas para centros de pixel
+    // en ,0; sin el medio pixel cada nivel leia medio pixel de destino mas a la derecha y abajo, y el ultimo (4x2 -> 1x1) solo la esquina
+    // inferior derecha: la exposicion dependia de esa esquina y la luz subia y bajaba al andar. Lo que fallaba en la 29CN (el unico pixel
+    // se quedaba fuera del rectangulo) lo evita el margen de 1/64 de la 30AP. OBLIVION_MEDIOBRILLO=0 vuelve a lo de antes.
+    static const bool kMedioBrillo = [] { const char* e = std::getenv("OBLIVION_MEDIOBRILLO"); return !(e && std::atoi(e) == 0); }();
+    const bool brillo = kMedioBrillo && rtFmt == 3 && vpW < 128.0f && glr::HashV(ps) == 0x7F2BF8E4u;
+    const float cpuHalf = ((kHalfMode == 1 && rtFmt == 3 && (vpW >= 128.0f || brillo)) || kHalfMode == 4) && (regs[0x2302] & 1) == 0 ? 0.5f - 1.0f / 64.0f : 0.0f;
     {   static const bool lg = std::getenv("OBLIVION_HALFLOG") != nullptr; static int nl = 0;
         static uint32_t seen[128]; static int ns = 0; uint32_t hh = lg ? glr::HashV(ps) : 0u; bool f = false; if (lg) for (int i = 0; i < ns; i++) f |= seen[i] == hh;
         if (lg && !f && ns < 128 && nl < 120) { seen[ns++] = hh; nl++; std::fprintf(stderr, "[halfpix] cpu ps=%08X formato_destino=%u vtx_cntl=%08X vte=%03X\n", glr::HashV(ps), (regs[0x2001] >> 16) & 0xF, regs[0x2302], vte); } }

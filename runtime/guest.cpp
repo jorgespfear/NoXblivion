@@ -33,7 +33,7 @@ static std::mutex g_commitMutex;
 // dirección física con MmGetPhysicalAddress y le suma otro alias, así que deben compartir contenido.
 #ifdef __SWITCH__
 // ---- Switch: memoria compartida de Horizon en vez de memfd/mmap ----------------------------------------------------
-// La sonda (switch/sonda) comprobo en la consola que un bloque de memoria compartida se puede mapear varias veces dentro
+// Se comprobo en la consola que un bloque de memoria compartida se puede mapear varias veces dentro
 // de una reserva de direcciones y que las vistas comparten contenido: es el equivalente del memfd de Linux.
 // - Los 4 GB del invitado son una reserva de direcciones (virtmem) sin memoria.
 // - La memoria fisica (512 MB) es un bloque compartido mapeado en 0xA0000000, 0xC0000000 y 0xE0000000.

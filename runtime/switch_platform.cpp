@@ -252,7 +252,7 @@ void __libnx_exception_handler(ThreadExceptionDump* ctx)
                   ctx->error_desc, ctx->esr, ctx->pc.x, rel(ctx->pc.x), ctx->lr.x, rel(ctx->lr.x));
     u64 far = ctx->far.x, gb = (u64)g_base;
     n += snprintf(b + n, sizeof b - n, "[FALLO] direccion %016lX", far);
-    if (gb && far >= gb && far < gb + 0x100000000ull) n += snprintf(b + n, sizeof b - n, " = direccion del JUEGO 0x%08X", (unsigned)(far - gb));
+    if (gb && far - gb < 0x100000000ull) n += snprintf(b + n, sizeof b - n, " = direccion del JUEGO 0x%08X", (unsigned)(far - gb));
     n += snprintf(b + n, sizeof b - n, "\n[FALLO] sp=%016lX x0=%lX x1=%lX x2=%lX x3=%lX x19=%lX x20=%lX x21=%lX\n", ctx->sp.x,
                   ctx->cpu_gprs[0].x, ctx->cpu_gprs[1].x, ctx->cpu_gprs[2].x, ctx->cpu_gprs[3].x, ctx->cpu_gprs[19].x, ctx->cpu_gprs[20].x, ctx->cpu_gprs[21].x);
     if (PPCContext* pc = g_threadCtx) n += snprintf(b + n, sizeof b - n, "[FALLO] juego: lr=%08X r1=%08X r3=%08X r4=%08X\n", (unsigned)pc->lr, pc->r1.u32, pc->r3.u32, pc->r4.u32);
@@ -960,7 +960,7 @@ void SwitchIoTotals(uint64_t out[3]) { out[0] = g_ioN[0] + g_ioN[1]; out[1] = g_
 void SwitchWorkerCores()   // 29IP (kernel_obj.cpp)
 {
     // 29IQ: apagado de serie. En la consola la prioridad 60 no se puede poner (rc E001: 59 es la mas baja permitida), asi que en el
-    // nucleo 0 compartian turnos de 10 ms con el hilo del juego; en la .131 no se vio ganancia (22,7 frente a 22,6 fps con ~1100
+    // nucleo 0 compartian turnos de 10 ms con el hilo del juego; en la consola no se vio ganancia (22,7 frente a 22,6 fps con ~1100
     // dibujos). OBLIVION_AYUDANTES=1 lo enciende.
     static const bool on = [] { const char* e = std::getenv("OBLIVION_AYUDANTES"); return e && std::atoi(e) == 1; }();
     if (!on || !NucleosFijos()) return;

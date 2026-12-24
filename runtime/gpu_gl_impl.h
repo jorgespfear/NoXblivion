@@ -1225,6 +1225,7 @@ extern "C" unsigned long DisplayXWindow();   // display.cpp: ventana X11 de SDL 
 extern "C" int DisplayDirectState();          // 0 pendiente, 1 presentando directo, -1 no se puede (la ventana usa SDL)
 extern "C" void DisplaySetDirect(int st);
 void PreFeedTick();   // 29HZ (mas abajo)
+static void TapRecoge();   // 30DJ
 void TironGl();   // 29IB (mas abajo)
 bool PresentDirect(uint32_t addr, uint32_t w, uint32_t h)
 {
@@ -1887,7 +1888,7 @@ bool CreateContext()
     const char* mode = std::getenv("OBLIVION_GLEGL");   // "surfaceless" o "default"
     bool okCtx = false;
 #ifdef __SWITCH__
-    {   // 29DA: en la Switch, como la sonda (que funciono): superficie de la ventana desde el principio, sin pbuffer.
+    {   // 29DA: en la Switch, como en la prueba (que funciono): superficie de la ventana desde el principio, sin pbuffer.
         // Cada paso deja una linea en el registro (en la primera prueba la consola entera se colgo al empezar los graficos).
         auto eglCreateWindowSurface = (void* (*)(void*, void*, uintptr_t, const int*))dlsym(l, "eglCreateWindowSurface");
         std::fprintf(stderr, "[gl] switch: eglGetDisplay\n");
@@ -2016,6 +2017,8 @@ static void ShDump(GLenum type, const std::string& src)
 // sus vfetch segun la declaracion de vertices), esos solo se conocen jugando. Cada fotograma, si el hilo de los shaders tiene poco
 // encargado, se genera el GLSL del siguiente (primero todos sin la variante sin descarte, luego con ella) y se le pasa a dkgl.
 // Solo con deko3d (la cache DKSH de la SD). OBLIVION_SHPRE=0 lo quita.
+// 30DI: mientras se juega (OBLIVION_SHPRE_DIBUJOS o mas dibujos por fotograma) solo compila el OBLIVION_SHPRE_JUEGO % del tiempo
+// (5; 100 = como antes, 0 = nada); en menus y cargas, como antes. Ver ritmo_shaders.h.
 // 29IB: tirones vistos desde el motor: fotograma de mas de 150 ms con el desglose de las texturas nuevas (descomponer y ordenar los
 // bloques DXT, comprobar los niveles de detalle, decodificar pixel a pixel los demas formatos, subir) y cuanto paso el hilo de la GPU
 // trabajando o esperando a que el juego le mande comandos (si espera, el lento es el hilo del juego). Hasta 300 lineas.
@@ -2061,8 +2064,15 @@ void PreFeedTick()
         if (!ps.empty()) state = 1;
         return;
     }
+    // 30DI: dibujos de este fotograma (g_nDrawGL solo crece; g_nDraws se pone a cero en cada resolve, no sirve)
+    static RitmoJugando ritmo; static long dibAntes = g_nDrawGL; static int nRitmo = 0;
+    static const long umbralDib = [] { const char* e = std::getenv("OBLIVION_SHPRE_DIBUJOS"); return e && *e ? std::atol(e) : 100L; }();
+    static const int pct = [] { const char* e = std::getenv("OBLIVION_SHPRE_JUEGO"); return e && *e ? std::atoi(e) : 5; }();
+    const long dib = g_nDrawGL - dibAntes; dibAntes = g_nDrawGL;
+    if (ritmo.Paso(dib, umbralDib) && nRitmo < 40) { nRitmo++; std::fprintf(stderr, "[shaders] ritmo: %s, dibujos %ld, revisados %d de %d\n", ritmo.jugando ? "jugando" : "menu", dib, fed, (int)ps.size() * 5); }
     if (++frames < 600) return;   // no durante el arranque y la primera carga
-    if (::dkgl::PrecompileQueued() >= 2) return;
+    double msUltimo = 0, msDesdeFin = 0; ::dkgl::PrecompileRitmo(msUltimo, msDesdeFin);
+    if (!RitmoPuedeEncargar(ritmo.jugando, ::dkgl::PrecompileQueued(), msUltimo, msDesdeFin, pct)) return;
     const uint32_t keepHash = g_curPsHash;
     for (int k = 0; k < 4 && state == 1; k++)
     {
@@ -2170,6 +2180,7 @@ Prog& GetProg(const std::vector<uint32_t>& ps, VsObj* V = nullptr, bool noAT = f
             for (int i = 0; i < 256; ) { if (!used[i]) { i++; continue; } int j = i; while (j < 256 && used[j]) j++; P.cRanges.push_back({i, j}); i = j; }
         }
     }
+    if (g_repActivo && P.cAll) ::RepdibMascaraPS(&P, src);   // 30EY
     if (std::getenv("OBLIVION_PSDUMP"))
     {   // diagnostico: guarda el GLSL de cada shader de pixeles como ps_<hash de la captura>.glsl
         uint32_t h = 2166136261u; for (uint32_t x : ps) { h ^= x; h *= 16777619u; }
@@ -2380,6 +2391,17 @@ void FrameStart()
         if (pk && g_frameNo % 60 == 0)
         {
             std::string all(pk); size_t a = 0;
+            if (all == "brillo")
+            {   // 30DV: media real de cada copia pequena, para compararla con la que calcula el juego
+                a = all.size();
+                for (auto& kv : g_rt)
+                {
+                    RT& r = kv.second; if (r.h > 160 || r.w > 320) continue;
+                    std::vector<float> t((size_t)r.w * r.h * 4); const GLuint nt = NativeTex(r); glBindTexture(GL_TEXTURE_2D, nt); glPixelStorei(GL_PACK_ALIGNMENT, 1); glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, t.data());
+                    double s = 0; size_t n = 0; for (size_t i = 0; i < t.size(); i += 4) if (t[i + 3] != 0 || t[i] != 0) { s += t[i + 1]; n++; }
+                    std::fprintf(stderr, "[brillo] f %u %08X %ux%u fmt %u: media %.4f de %zu, primero %.4f\n", (unsigned)g_frameNo, kv.first, r.w, r.h, r.fmt, n ? s / n : 0.0, n, t[1]);
+                }
+            }
             while (a < all.size())
             {
                 size_t b = all.find(',', a); if (b == std::string::npos) b = all.size();
@@ -2393,6 +2415,7 @@ void FrameStart()
         }
     }
     g_frameNo++;
+    if (g_tapModo) TapRecoge();   // 30DJ
     EvictTextures();
     g_resNew = true;   // 29EL: cada fotograma empieza un tramo nuevo
     OutTick();   // 30AW
@@ -2532,7 +2555,7 @@ static void BindTarget(const uint32_t* regs)
 
 struct UnitCache { uint32_t fc[6]; uint32_t frame, gen; GLuint id; bool mips, ok; Tex t; };
 static UnitCache g_uc[16];
-// 29IR: la cache por unidad solo acierta si el dibujo anterior uso la misma textura en la misma unidad (en la mazmorra de la .131,
+// 29IR: la cache por unidad solo acierta si el dibujo anterior uso la misma textura en la misma unidad (en la mazmorra de la consola,
 // 360 de ~3000 texturas por fotograma); el resto se buscaba entero (LoadTex + FindRT + GetTexture). Ahora tambien una tabla por
 // fotograma, por las 6 palabras de la constante de textura, con las mismas condiciones (mismo fotograma, sin cambios en las texturas:
 // g_texGen). OBLIVION_TEXMAPA=0 la quita.
@@ -3811,7 +3834,7 @@ static void HudGeoCheck(const uint32_t* regs, const VsObj& V, const std::vector<
                         uint32_t minIdx, uint32_t maxIdx, const VcbData& d)
 {
     // 29IM: apagado de serie (era el diagnostico del parpadeo del HUD, ya arreglado en la 29II, y costaba ~1,4 ms por fotograma en el
-    // PC en la mazmorra de la .131: el 44 % de "geometria->bufer"). OBLIVION_HUDGEO=1 lo enciende.
+    // PC en la mazmorra de la consola: el 44 % de "geometria->bufer"). OBLIVION_HUDGEO=1 lo enciende.
     static const bool on = [] { const char* e = std::getenv("OBLIVION_HUDGEO"); return e && std::atoi(e) == 1; }();
     {   static const int dbgF = [] { const char* e = std::getenv("OBLIVION_HUDGEO_DBG"); return e ? std::atoi(e) : 0; }();
         if (dbgF && g_frameNo == (uint32_t)dbgF) std::fprintf(stderr, "[hudgeo-dbg] vs %08X ps %08X prof %08X idx %u..%u slots %zu tex %08X el %zu isrc %d\n", V.hash, HashV(ps), regs[0x2200], minIdx, maxIdx, V.slots.size(), regs[0x4801] & 0xFFFFF000u, el.size(), isrc ? 1 : 0); }
@@ -4030,10 +4053,28 @@ static bool FiltraCapa(const uint32_t* regs, const VsObj& V, const IdxSrc& in, u
 }
 
 // 30CS: la sombra de un personaje sobre la hierba (89C0A089/522C159A) vuelve a pintar toda la hierba dentro del haz de la luz y, en los
-// sitios medidos, no deja ningun pixel (2,5 ms en la .135). Cada dibujo lleva una consulta de pixeles que pasan (GL_SAMPLES_PASSED; en la
+// sitios medidos, no deja ningun pixel (2,5 ms en la consola). Cada dibujo lleva una consulta de pixeles que pasan (GL_SAMPLES_PASSED; en la
 // Switch, DkCounter_SamplesPassed). Si en los ultimos 12 fotogramas ninguno ha pasado pixeles, solo se dibuja en uno de cada 4 (para enterarse
 // de cuando vuelve a haber sombra); en cuanto alguno pasa, se dibujan todos. Precio: una sombra que entra en la hierba aparece hasta ~7
 // fotogramas tarde. OBLIVION_SOMBRASALTA=0 lo quita; A/B con OBLIVION_AB_PRUEBA=salta.
+// 30DJ: consultas de pixeles de los dibujos con etiqueta (objetos tapados, tapados.cpp). Se recogen en orden, sin esperar.
+struct TapQ { GLuint id = 0; uint32_t tag = 0; float k = 1.0f; };   // k: pixeles de 1024x600 (lo que dibuja el juego) por cada pixel del destino (30DM: el limite vale igual con cualquier resolucion 3D)
+static TapQ g_tapQ[4096]; static uint32_t g_tapIni = 0, g_tapFin = 0;
+static void TapRecoge()   // una vez por fotograma
+{
+    while (g_tapIni != g_tapFin)
+    {
+        TapQ& q = g_tapQ[g_tapIni & 4095]; GLuint av = 0, n = 0; glGetQueryObjectuiv(q.id, 0x8867, &av); if (!av) break;
+        glGetQueryObjectuiv(q.id, 0x8866, &n); if (n) n = std::max<GLuint>(1, (GLuint)(n * q.k + 0.5f)); TapResultado(q.tag, n); g_tapDiag[n ? 3 : 2]++; g_tapIni++;
+        if (n && !(q.tag & 0x40000000u)) g_tapHist[n <= 4 ? 0 : n <= 16 ? 1 : n <= 64 ? 2 : n <= 256 ? 3 : 4]++;   // 30DK: solo medida
+    }
+}
+static bool TapEmpieza(uint32_t tag)
+{
+    if (g_tapFin - g_tapIni >= 4096) return false;
+    TapQ& q = g_tapQ[g_tapFin++ & 4095]; if (!q.id) glGenQueries(1, &q.id);
+    q.tag = tag; { const float e = g_resCur ? g_resS : 1.0f; q.k = g_tgtShadow ? 1.0f : 1.0f / (KX(g_segK) * KY(g_segK) * e * e); } glBeginQuery(0x8914, q.id); g_tapHecho = true; return true;
+}
 struct SombraQ { GLuint id = 0; uint32_t frame = 0; bool on = false; };
 static SombraQ g_sq[48]; static uint32_t g_sqVista = 0; static long g_sqN[3] = {};   // dibujados, saltados, con pixeles
 static int SombraSalta()   // -1 = saltar este dibujo; si no, indice de la consulta a usar (o 99 = dibujar sin consulta)
@@ -4080,6 +4121,11 @@ bool DrawVS(const uint32_t* regs, const std::vector<uint32_t>& vs, const std::ve
     d.p1[3] = IsShadowTarget(regs) && g_shFbo ? (float)kShH : 720.0f;   // alto del destino (23AV)
     g_msGeom += lap();
     if (!PrepState(regs, ps, &V)) { g_failWhy = "DrawVS#5"; return false; }
+    if (g_repMira)
+    {   // 30EY
+        const Prog& P = *g_ultVar.P; uint32_t k[96]; int nk = 0; for (const VSlot& sl : V.slots) { bool ya = false; for (int i = 0; i < nk; i++) ya |= k[i] == sl.k; if (!ya && nk < 96) k[nk++] = sl.k; }
+        ::RepdibVS(V.hash, HashSh(ps), V.src, ::RepdibMascara(&P, P.cMask), P.usedTex, k, nk);
+    }
     t0 = RClk::now();
     const uint32_t mS = ::g_abVar.load(std::memory_order_relaxed) ? 1u : ModoSombra(); d.m[3] = RecorteSombra(regs, V, ps) ? mS : 0u;   // 30CG, 30CI
     const int sq = d.m[3] ? SombraSalta() : 99; if (sq < 0) return true;   // 30CS
@@ -4268,8 +4314,13 @@ bool DrawVS(const uint32_t* regs, const std::vector<uint32_t>& vs, const std::ve
             std::fprintf(stderr, "[sqtodo] f%u: %d dibujos, %d con pixeles, %llu pixeles en total, maximo %u\n", tf, tn, nz, (unsigned long long)tot, mx); tn = 0; }
         if (tq1) { if (!tq[tn]) glGenQueries(1, &tq[tn]); if (!tn) tf = g_frameNo; glBeginQuery(0x8914, tq[tn]); }
         if (sq < 48) { glBeginQuery(0x8914 /*GL_SAMPLES_PASSED*/, g_sq[sq].id); g_sq[sq].frame = g_frameNo; }   // 30CS
+        const bool tap = regs[kTapReg] && sq == 99 && !tq1 && TapEmpieza(regs[kTapReg]);   // 30DJ
+        const bool muda = sq == 99 && (regs[kTapReg] & 0xE0000000u) == (0x80000000u | kTapMuda); const uint32_t cmA = g_gc.colorMask; const bool dmA = g_gc.depthMask != 0;   // 30DM
+        if (muda) { GcColorMask(0); GcDepthMask(false); }
         glDrawElements(GL_TRIANGLES, (GLsizei)nEl, itype, (const void*)(uintptr_t)io);
         if (sq < 48) { glEndQuery(0x8914); g_sq[sq].on = true; }
+        if (tap) glEndQuery(0x8914);
+        if (muda) { GcColorMask(cmA); GcDepthMask(dmA); }
         if (tq1) { glEndQuery(0x8914); tn++; }
     }
 #ifndef __SWITCH__

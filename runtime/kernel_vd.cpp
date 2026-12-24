@@ -108,7 +108,9 @@ GUEST_IMPORT(VdGetCurrentDisplayGamma)
 GUEST_IMPORT(VdSetDisplayMode)   { TRACE_IMPORT("VdSetDisplayMode"); ctx.r3.u64 = 0; }
 GUEST_IMPORT(VdPersistDisplay)   { TRACE_IMPORT("VdPersistDisplay"); ctx.r3.u64 = 0; }
 
+void TurnoFot();   // 30EU: sombras_turno.cpp
 // void VdSwap(...) : presenta un fotograma. PENDIENTE: aquí se entregará la imagen a la pantalla.
-GUEST_IMPORT(VdSwap) { TRACE_IMPORT("VdSwap"); GpuWriteSwapPacket(ctx.r3.u32, ctx.r4.u32); }
+void TapFot();   // 30DJ
+GUEST_IMPORT(VdSwap) { TRACE_IMPORT("VdSwap"); TapFot(); TurnoFot();   /* 30EU */ GpuWriteSwapPacket(ctx.r3.u32, ctx.r4.u32); }
 
 // (el audio esta en kernel_audio.cpp)

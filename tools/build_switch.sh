@@ -53,6 +53,7 @@ CXXF="$ARCH $DEFS -std=gnu++20 -w ${EXTRA:-} -include $HERE/runtime/switch_compa
 # __rdtsc con CNTPCT_EL0 escalado a 50 MHz (CNTVCT_EL0 no se puede leer en Horizon). El codigo del PC no se toca.
 echo "   codigo generado: $SRCGEN"
 python3 "$HERE/tools/switch_fold.py" "$SRCGEN" "$GEN"
+python3 "$HERE/tools/mitad.py" "$GEN"   # 30DH: lejanos a media velocidad (OBLIVION_MITAD)
 PGOH=""; [ "$PGO" = no ] || PGOH="-$(echo "$PGOF" | md5sum | cut -c1-6)"; [ "$PGO" = use ] && { PGOH="$PGOH-$(cut -c1-8 "$PGODIR/listo")"; cp -u "$PGODIR"/*.gcda "$OBJ/"; }
 echo "== 1/3  codigo del juego (ARM64, $JOBS procesos; solo lo que cambio)"
 CTXH=$(md5sum "$GEN/ppc_context.h" "$HERE/runtime/switch_compat.h" | md5sum | cut -c1-8)
@@ -67,6 +68,7 @@ xargs -P"$JOBS" -I@ sh -c "$CXX $CXXF $NOFOLD $OPT $PGOF -c '$GEN/@' -o '$OBJ/@.
 
 echo "== 2/3  runtime y XenonUtils (29GM: gpu_soft.cpp, el hilo de la GPU, tambien guiado por perfil)"
 [ -f "$OUT/libuam.a" ] || echo "   (sin libuam.a: ejecuta tools/build_uam_switch.sh para compilar shaders de deko3d en la consola)"
+for o in "$OBJ"/rt_*.o; do [ -e "$o" ] || continue; s=$(basename "$o" .o); [ -f "$HERE/runtime/${s#rt_}" ] || { echo "   objeto sin fuente, quitado: $s"; rm -f "$o"; }; done   # 30EA: los *.o se enlazan todos
 ls "$HERE"/runtime/*.cpp | xargs -P"$JOBS" -I@ sh -c "case @ in *gpu_soft.cpp) O='-O3 $PGOF';; *) O=-O2;; esac;    $CXX -ffunction-sections $CXXF $PGOD \$O -c @ -o '$OBJ/rt_'\$(basename @).o"
 # copia de XenonUtils con un arreglo para GCC: XXOVERLAPPED tiene miembros be<> (con constructor) en una union anonima,
 # que clang acepta y GCC no; ni el runtime ni el cargador usan esa estructura

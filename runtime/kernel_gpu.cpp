@@ -6,7 +6,9 @@
 //   - ejecutar los búferes indirectos (INDIRECT_BUFFER),
 //   - disparar la interrupción gráfica (INTERRUPT y el vsync de 60 Hz).
 // Convertir los paquetes de dibujo a la GPU de la Switch queda para la fase gráfica.
+#include "repdib.h"   // 30EY
 #include "kobj.h"
+#include "tapados.h"   // 30DJ
 #include "relojr.h"
 #ifdef __aarch64__
 #include <arm_neon.h>
@@ -369,6 +371,25 @@ void CaptureDraw(uint32_t op, uint32_t count, uint32_t d)
 }
 
 // Ejecuta un paquete que empieza en `p` (dwords restantes `left`). Devuelve los dwords consumidos.
+// 30EY: orden de repdib.cpp. Si es "repite", se cambian los registros y sombreadores y se dibuja; los registros se devuelven al llegar
+// cualquier paquete que no sea otra orden (RepdibRestaura en Packet)
+static void RepMarca()
+{
+    const uint32_t v = g_regs[kRepReg];
+    RepDibujo* d = RepdibOrden(v, g_regs);
+    if (!d) return;
+    const uint32_t h0 = g_shaderHash[0], h1 = g_shaderHash[1];
+    g_shader[0].swap(*d->vs); g_shader[1].swap(*d->ps); g_shaderHash[0] = d->hv; g_shaderHash[1] = d->hp;
+    RepdibPon(g_regs);
+    if ((g_regs[0x2208] & 7) != 6)
+    {
+        g_drawNo++;
+        g_curIdxA.store(d->idx, std::memory_order_relaxed); g_curIdxN.store(d->nidx * 4, std::memory_order_relaxed);
+        SoftDraw(g_regs, g_shader[0], g_shader[1], d->prim, d->nidx, d->autoIdx, d->idx, d->idx32, d->endian);
+        if (const uint32_t tg = g_regs[kTapReg]) { g_tapDiag[0]++; if (!g_tapHecho) { g_tapDiag[1]++; TapResultado(tg, 1u << 24); } g_tapHecho = false; }
+    }
+    g_shader[0].swap(*d->vs); g_shader[1].swap(*d->ps); g_shaderHash[0] = h0; g_shaderHash[1] = h1;
+}
 uint32_t Packet(uint32_t p, uint32_t left, int depth)
 {
     uint32_t hdr = GLoad32(p);
@@ -383,6 +404,7 @@ uint32_t Packet(uint32_t p, uint32_t left, int depth)
         std::fprintf(stderr, "\n");
     }
     if (type == 2) return 1;
+    if (g_repSucio && !(type == 0 && (hdr & 0x7FFF) == kRepReg)) RepdibRestaura(g_regs);   // 30EY
     if (type == 1)
     {   // 24BX: tipo 1 = dos escrituras de registro (indices de 11 bits). Antes se ignoraba.
         static const bool on = [] { const char* e = std::getenv("OBLIVION_PM4TYPE1"); return !(e && std::atoi(e) == 0); }();
@@ -405,6 +427,7 @@ uint32_t Packet(uint32_t p, uint32_t left, int depth)
             for (uint32_t c = a; c <= b; c++) g_cteEscritas[c >> 6] |= 1ull << (c & 63);
         }
         if (base + m > 0x8000) g_cteEscritas[0] = g_cteEscritas[1] = ~0ull;
+        if (base == kRepReg && m && g_repActivo) RepMarca();   // 30EY: orden del anillo de repeticion
         // 30CB: lo que sigue recorre el paquete palabra a palabra: solo si toca los registros que mira (avisos a memoria 0x578-0x57F y
         // pantalla 0x1900-0x19FF) o con los diagnosticos. Antes eran 6 vueltas por CADA escritura (22 % del hilo que prepara los dibujos).
         if (!kDiag0 && base + m <= 0x8000 && !(base < 0x580 && base + m > 0x578) && !(base < 0x1A00 && base + m > 0x1900)) return std::min(left, n + 1);
@@ -573,11 +596,16 @@ uint32_t Packet(uint32_t p, uint32_t left, int depth)
                         }
                     }
                 }
-                if ((g_regs[0x2208] & 7) == 6) SoftResolve(g_regs);
+                if ((g_regs[0x2208] & 7) == 6) {
+                    if (g_repActivo) ::RepdibResuelve(g_regs);
+                    SoftResolve(g_regs); }
                 else { g_curIdxA.store(op == 0x22 ? D(2) : 0, std::memory_order_relaxed); g_curIdxN.store(nidx * 4, std::memory_order_relaxed);
                 struct T_ { RClk::time_point t = RClk::now(); ~T_() { g_drawMs += std::chrono::duration<double, std::milli>(RClk::now() - t).count(); } } t_;
                 SoftDraw(g_regs, g_shader[0], g_shader[1], prim, nidx, op == 0x36 || srcSel == 2,
-                              op == 0x22 ? D(2) : 0, (flags >> 11) & 1, op == 0x22 ? D(3) >> 30 : 0); }
+                              op == 0x22 ? D(2) : 0, (flags >> 11) & 1, op == 0x22 ? D(3) >> 30 : 0); 
+                    if (const uint32_t tg = g_regs[kTapReg]) { g_tapDiag[0]++; if (!g_tapHecho) { g_tapDiag[1]++; TapResultado(tg, 1u << 24); } g_tapHecho = false; }   // 30DJ: sin consulta cuenta como visible
+                    if (g_repMira) ::RepdibDibujo(g_regs, g_shader, g_shaderHash, prim, nidx, op == 0x36 || srcSel == 2, op == 0x22 ? D(2) : 0, (flags >> 11) & 1, op == 0x22 ? D(3) >> 30 : 0);
+                }
             }
             break;
         }
