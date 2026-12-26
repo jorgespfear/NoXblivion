@@ -84,6 +84,7 @@ inline bool Vale(uint32_t a) { return a >= 0x40000000u && a < 0xC0000000u && Gue
 inline simde__m128 V4(uint32_t a) { simde__m128i v = simde_mm_loadu_si128((const simde__m128i*)(g_base + GFOLD(a))); return simde_mm_castsi128_ps(simde_mm_shuffle_epi8(v, simde_mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12))); }
 void Lee4(uint32_t a, M4& m) { for (int i = 0; i < 4; i++) simde_mm_storeu_ps(m.m[i], V4(a + 16 * i)); }
 // producto fila por columna, (x+y)+(z+w), como vmsum4fp128
+// en ARM este fichero necesita -ffp-contract=off (tools/build_switch.sh): con fmadd cambia la ultima cifra
 void Mul(const M4& a, const M4& b, M4& r)
 {
     const simde__m128 b0 = simde_mm_loadu_ps(b.m[0]), b1 = simde_mm_loadu_ps(b.m[1]), b2 = simde_mm_loadu_ps(b.m[2]), b3 = simde_mm_loadu_ps(b.m[3]);

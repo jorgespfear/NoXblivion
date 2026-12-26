@@ -1,6 +1,6 @@
 <p align="center"><img src="switch/icono/icono_1024.png" width="256" alt="NoXblivion"></p>
 
-# NoXblivion 1.4
+# NoXblivion 1.4.1
 
 **[English](#english) · [Castellano](#castellano)**
 
@@ -151,6 +151,7 @@ The result is `work/switch/oblivion.nro`. `build_uam_switch.sh` also needs `meso
 ## Status
 
 - Playable in everything tested so far (the whole game has not been completed): character creation, interiors, cities, exteriors, combat, saving and loading.
+- **1.4.1** fixes the character shadows that flickered in 1.4 (caused by *Repeat identical draws*; the option can stay on). If you use 1.4, please update.
 - **1.4 compared with 1.3.1**, same console, saves and settings (handheld speeds, stock CPU, 720p, *More fps* preset, standing still, average of about 70 s):
 
   | Place | 1.3.1 | 1.4 |
@@ -391,6 +392,7 @@ bash tools/build_switch.sh work
 ## Estado
 
 - Jugable en todo lo probado (no se ha completado el juego entero): creación de personaje, interiores, ciudades, exteriores, combate, guardar y cargar.
+- **La 1.4.1** arregla las sombras de los personajes, que parpadeaban en la 1.4 (la causa era *Repetir dibujos iguales*; la opción puede seguir activada). Si usas la 1.4, actualiza.
 - **La 1.4 comparada con la 1.3.1**, con la misma consola, partidas y ajustes (velocidades de portátil, procesador normal, 720p, perfil *Más fps*, quieto, media de unos 70 s):
 
   | Sitio | 1.3.1 | 1.4 |
