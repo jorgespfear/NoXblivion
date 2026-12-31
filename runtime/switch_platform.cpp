@@ -375,6 +375,7 @@ void SwitchInit()
     std::atexit([] { std::fprintf(stderr, "[salida] exit() del proceso\n"); LogFlush(false); });
     // los 3 nucleos del juego: el hilo principal puede ir a cualquiera
     std::fprintf(stderr, "[arranque] nucleos del hilo principal\n");
+    { u64 nm = 0; const Result rn = svcGetInfo(&nm, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0); std::fprintf(stderr, "[arranque] nucleos que el sistema permite: mascara %llX (rc %x)\n", (unsigned long long)nm, rn); }
     { Result rc = NucleosFijosPub() ? svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, 0x6) : svcSetThreadCoreMask(CUR_THREAD_HANDLE, -1, 0x7); std::fprintf(stderr, "[arranque] svcSetThreadCoreMask rc=%X\n", rc); }
 }
 
@@ -546,6 +547,11 @@ struct ProfRing { ProfSamp s[4096]; u32 w; };
 struct ProfThread { Handle h; char name[16]; ProfTab pc, lr, st; u32 total, fails; ProfBig* big; ProfRing* ring; };
 ProfThread* g_profT[8]; std::atomic<int> g_profN{0};
 bool ProfOn() { static const bool on = [] { const char* e = std::getenv("OBLIVION_PERFIL"); return e && std::atoi(e) >= 1; }(); return on; }
+// 30FD / 30GA: OBLIVION_PERFIL_HILO=juego|gpu|pintor|sonido: que hilo lleva el perfil completo (perfil_<hilo>.txt) y las pilas
+const char* ProfHilo() { static const char* h = [] { const char* e = std::getenv("OBLIVION_PERFIL_HILO"); return e && !std::strcmp(e, "gpu") ? "gpu" : e && !std::strcmp(e, "pintor") ? "pintor" : e && !std::strcmp(e, "sonido") ? "sonido" : "juego"; }(); return h; }
+// 30FD: OBLIVION_PERFIL_DESDE=<s desde el arranque>: antes de eso el perfil completo no acumula (deja fuera la carga)
+const u64 g_profT0 = armGetSystemTick();
+bool ProfBigOn() { static const u64 s = [] { const char* e = std::getenv("OBLIVION_PERFIL_DESDE"); return e ? (u64)std::atoll(e) : 0ull; }(); return (armGetSystemTick() - g_profT0) / 19200000ull >= s; }
 // 29GK: OBLIVION_PERFIL=2 alterna 12 s con muestreo y 12 s sin el, y apunta los fps de cada ventana (cuanto cuesta el perfilador)
 bool ProfAlt() { static const bool on = [] { const char* e = std::getenv("OBLIVION_PERFIL"); return e && std::atoi(e) == 2; }(); return on; }
 void ProfDump()
@@ -557,7 +563,7 @@ void ProfDump()
         if (++nd % 3 == 0)
             for (int t = 0; t < g_profN.load(); t++)
                 if (ProfBig* B = g_profT[t]->big)
-                    if (FILE* f = std::fopen("sdmc:/oblivion/perfil_juego.txt", "w"))
+                    if (FILE* f = std::fopen(!std::strcmp(g_profT[t]->name, "gpu") ? "sdmc:/oblivion/perfil_gpu.txt" : !std::strcmp(g_profT[t]->name, "pintor") ? "sdmc:/oblivion/perfil_pintor.txt" : !std::strcmp(g_profT[t]->name, "sonido") ? "sdmc:/oblivion/perfil_sonido.txt" : "sdmc:/oblivion/perfil_juego.txt", "w"))   // 30FC/30FD
                     {
                         std::fprintf(f, "# muestras %llu (cada 2 ms; desplazamientos en el ejecutable)\n", (unsigned long long)B->total);
                         for (int i = 0; i < 65536; i++) if (B->cnt[i]) std::fprintf(f, "%lx %u\n", B->key[i] >= img ? B->key[i] - img : 0, B->cnt[i]);
@@ -651,7 +657,7 @@ void ProfLoop()
             svcSetThreadActivity(P->h, ThreadActivity_Runnable);
             if (R_FAILED(rc)) { P->fails++; continue; }
             P->pc.Add(tc.pc.x); P->lr.Add(tc.lr); P->total++;
-            if (P->big) P->big->Add(tc.pc.x);
+            if (P->big && ProfBigOn()) P->big->Add(tc.pc.x);
             {   // 29DK: "pila": direcciones de retorno dentro del ejecutable en la pila del hilo (las 6 primeras distintas, una vez por
                 // muestra): da el tiempo INCLUSIVO aproximado (quien llamo a quien llamo al sistema)
                 const u64 img = (u64)_start, end = (u64)&_init;   // solo codigo (.text va de _start a .init)
@@ -692,12 +698,12 @@ void SwitchProfRegister(const char* name)
     if (i >= 8) return;
     ProfThread* P = (ProfThread*)std::calloc(1, sizeof(ProfThread));
     P->h = threadGetCurHandle(); std::snprintf(P->name, sizeof P->name, "%s", name);
-    if (!std::strcmp(name, "juego")) P->big = (ProfBig*)std::calloc(1, sizeof(ProfBig));
+    if (!std::strcmp(name, ProfHilo())) P->big = (ProfBig*)std::calloc(1, sizeof(ProfBig));
     P->ring = (ProfRing*)std::calloc(1, sizeof(ProfRing));
     g_profT[i] = P; g_profN = i + 1;
     static std::atomic<bool> started{false}; bool exp = false;
     if (started.compare_exchange_strong(exp, true)) { std::thread(ProfLoop).detach(); std::fprintf(stderr, "[perfil] perfilador de muestreo activo (cada 2 ms)\n"); }
-    std::fprintf(stderr, "[perfil] hilo apuntado: %s\n", name);
+    std::fprintf(stderr, "[perfil] hilo apuntado: %s%s\n", name, P->big ? " (perfil completo y pilas)" : "");
 }
 
 // ---- 29GG: memoria grafica ----------------------------------------------------------------------------------------------------

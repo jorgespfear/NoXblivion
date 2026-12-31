@@ -1,6 +1,14 @@
+extern bool g_escActivo;   // escalon.cpp (30FF)
+extern "C" void EscLkEntra(); extern "C" void EscLkSale();   // (fuera de este fichero: no altera su perfil PGO)
+#include "sombracono.h"   // 30FU
 #include "repdib.h"   // 30EY
 #ifndef __SWITCH__
 #include <sys/mman.h>
+#ifndef __SWITCH__
+#include <csignal>
+#include <execinfo.h>
+#include <ucontext.h>
+#endif
 #endif
 // GPU por software (solo para depuración en PC): interpreta los shaders de la Xbox 360 (microcódigo
 // "Xenos"), rasteriza los triángulos en un búfer de color y, al "resolver" (copia EDRAM->memoria),
@@ -14,8 +22,11 @@
 // bucles de shader, cubos/3D, mipmaps, MSAA, recorte (clip), culling.
 #include "guest.h"
 #include "tapados.h"   // 30DJ
+#include "cajavista.h"   // 30GI
+#include "agua.h"   // 30GL
 #include "relojr.h"
-extern const bool g_rapido; extern uint64_t g_cteEscritas[2];   // 30CB (kernel_gpu.cpp)
+extern const bool g_rapido; extern uint64_t g_cteEscritas[2];
+extern bool g_gk30;   // 30GK (repdib.cpp)   // 30CB (kernel_gpu.cpp)
 #include "texto_rapido.h"
 #include "dxt_orden.h"
 #include "glfn.h"
@@ -39,6 +50,9 @@ uint64_t PhysFreeGen();
 #include <cstdlib>
 #include <cstring>
 #include <strings.h>
+#include "texdes.h"   // 30GS: fuera del espacio anonimo: dkgl.cpp usa los mismos contadores
+#include <atomic>
+extern std::atomic<int> g_miniCaptura; extern std::atomic<long> g_miniVolcados;   // 30GT (miniatura.cpp)
 #include <atomic>
 #include <deque>
 #include <mutex>
@@ -47,24 +61,28 @@ uint64_t PhysFreeGen();
 #include <thread>
 #include <vector>
 double GpuRingBusyMsPub();   // kernel_gpu.cpp (29IB)
+void GpuDesMs(double& hilo, double& dibujos);   // kernel_gpu.cpp (30GS)
+#ifdef __SWITCH__
+void DkDesMs(double* v);   // dkgl.cpp (30GS)
+#endif
 #ifdef __SWITCH__
 double DkBlockMs(int k);     // dk_core.cpp (29ID)
 #endif
 bool GpuShaderHashOf(const std::vector<uint32_t>* v, uint32_t* h);   // 29IR (kernel_gpu.cpp)
 #ifdef __SWITCH__
 bool SwitchEsConsola();   // switch_platform.cpp
-void (*g_lowMemEvict)(size_t, uint32_t) = nullptr; namespace dkgl { struct VAttrib { uint32_t k, stride, off, fmt; bool sgn, integer; int64_t base; }; void SetVAttribs(const VAttrib*, int, unsigned, uint32_t, uint32_t); bool Init(); void* GetProc(const char*); extern bool g_planosCull; unsigned SwapBuffers(void*, void*); bool Precompile(unsigned, const std::string&); int PrecompileQueued(); void PrecompileRitmo(double&, double&); void PrecompileReport(int, int); }   // dkgl.cpp (29DS; 29HZ precompilar)
+void (*g_lowMemEvict)(size_t, uint32_t) = nullptr; namespace dkgl { struct VAttrib { uint32_t k, stride, off, fmt; bool sgn, integer; int64_t base; }; void SetVAttribs(const VAttrib*, int, unsigned, uint32_t, uint32_t); bool Init(); void* GetProc(const char*); void DrawRangos(unsigned, const void*, const int*, const int*, int); extern bool g_planosCull; unsigned SwapBuffers(void*, void*); bool Precompile(unsigned, const std::string&); int PrecompileQueued(); void PrecompileRitmo(double&, double&); void PrecompileReport(int, int); }   // dkgl.cpp (29DS; 29HZ precompilar)
 #ifdef __SWITCH__
 bool SwHeapLow();   // switch_platform.cpp (29GG)
 void WTrapReport(uint32_t);
 #endif
-namespace dkc { bool Enabled(); double PendingEma(); double GpuBusyEma(); bool Docked(); bool SetOutput(uint32_t w, uint32_t h); extern uint32_t g_outW, g_outH; }
+namespace dkc { bool Enabled(); double PendingEma(); double GpuBusyEma(); double GpuMsRecent(); bool Docked(); bool SetOutput(uint32_t w, uint32_t h); extern uint32_t g_outW, g_outH; }
 extern "C" int DkTestMode();   // display_switch.cpp (29EA)
 static inline int DkTestModeSw() { return DkTestMode(); }
 #else
 bool SwHeapLow() { return false; } void (*g_lowMemEvict)(size_t, uint32_t) = nullptr;   // 29GG
 void WTrapReport(uint32_t);   // hostprof.cpp (29GH)
-namespace dkc { inline bool Enabled() { return false; } inline double PendingEma() { return 1.0; } inline double GpuBusyEma() { return -1.0; } }   // (en PC no hay deko3d)
+namespace dkc { inline bool Enabled() { return false; } inline double PendingEma() { return 1.0; } inline double GpuBusyEma() { return -1.0; } inline double GpuMsRecent() { return -1.0; } }   // (en PC no hay deko3d)
 extern std::mutex g_xTurno;   // 30BK (PC): display.cpp
 static inline int DkTestModeSw() { return 0; }
 #endif
@@ -76,6 +94,7 @@ constexpr int FBW = 1280, FBH = 720;
 std::vector<float> g_fb;          // RGBA, FBW*FBH
 std::vector<float> g_depth;       // profundidad (se descarta al cambiar de fotograma)
 std::vector<uint8_t> g_dvalid;    // 1 = ya se escribió profundidad en este fotograma
+bool g_dvSucio = false;           // 30FE: g_dvalid es de un fotograma anterior
 uint32_t g_halfMesh = 150;        // mallas con mas indices que esto: sombreado a 1/4
 long g_halfArea = 40000;          // triángulos con caja mayor que esto: sombreado a 1/4
 double g_vertMs = 0;
@@ -116,8 +135,13 @@ static std::atomic<uint32_t> g_lkGen{0}, g_lkPage[0x20000000u >> 12];
 static void LockBump(uint32_t a, uint32_t n)
 {
     if (!n) return;
+    // 30FF: el numero y sus marcas, de una vez: si dos hilos se cruzan, el numero viejo puede caer despues que uno nuevo y el
+    // maximo de un rango no cambia (aviso perdido). Los lectores (LockGenOf) no toman el candado
+    // Solo con el escalonado (juego y pintor a la vez); apagado, como la LT
+    const bool lk = __builtin_expect(g_escActivo, 0); if (lk) EscLkEntra();
     const uint32_t g = ++g_lkGen, p0 = (a & 0x1FFFFFFFu) >> 12, p1 = std::min<uint32_t>(((a & 0x1FFFFFFFu) + n - 1) >> 12, (0x20000000u >> 12) - 1);
     for (uint32_t q = p0; q <= p1; q++) g_lkPage[q].store(g, std::memory_order_release);
+    if (lk) EscLkSale();
 }
 static uint32_t LockGenOf(uint32_t a, uint32_t n)
 {
@@ -564,6 +588,101 @@ double MipCheckBuf(const Tex& t, const std::vector<uint8_t>& b0, uint32_t w0, ui
             for (int c = 0; c < 3; c++) e += std::fabs(v[c] - m[c]) * 255; n += 3;
         }
     return n ? e / n : -1;
+}
+// 30GS: el mismo resultado que MipCheckBuf (solo se comparan rojo, verde y azul): un bloque no se vuelve a descodificar para cada texel
+// seguido, ni se saca el alfa que no se usa. Con kParte, solo una de cada 8 muestras.
+template <bool kParte>
+static double MipCheckErr(const Tex& t, const std::vector<uint8_t>& b0, uint32_t w0, uint32_t h0, const std::vector<uint8_t>& b1, uint32_t w1, uint32_t h1)
+{
+    if (w0 < 8 || h0 < 8) return -1;
+    const uint32_t f = t.format, bpb = DxtBpb(f), bw0 = (w0 + 3) / 4, bw1 = (w1 + 3) / 4;
+    const bool color = f == 18 || f == 19 || f == 20;
+    struct Blq { const uint8_t* p = nullptr; float px[16][4]; } c0, c1;
+    auto texel = [&](Blq& c, const std::vector<uint8_t>& b, uint32_t bw, uint32_t x, uint32_t y) -> const float*
+    {
+        const uint8_t* p = b.data() + ((size_t)(y / 4) * bw + x / 4) * bpb;
+        if (p != c.p) { c.p = p; if (color) DecodeColorBlock(p + (f == 18 ? 0 : 8), f == 18, c.px); else BcDecode(f, p, c.px); }
+        return c.px[(y & 3) * 4 + (x & 3)];
+    };
+    double e = 0; uint32_t n = 0;
+    auto muestra = [&](uint32_t x, uint32_t y)
+    {
+        float m[3] = {0, 0, 0};
+        for (int j = 0; j < 4; j++) { const float* q = texel(c0, b0, bw0, 2 * x + (j & 1), 2 * y + (j >> 1)); for (int c = 0; c < 3; c++) m[c] += q[c] / 4; }
+        const float* v = texel(c1, b1, bw1, x, y);
+        for (int c = 0; c < 3; c++) e += std::fabs(v[c] - m[c]) * 255; n += 3;
+    };
+    const uint32_t sx = std::max(1u, w1 / 32), sy = std::max(1u, h1 / 32);
+    if (!kParte)
+        for (uint32_t y = 0; y < h1; y += sy) for (uint32_t x = 0; x < w1; x += sx) muestra(x, y);
+    else
+    {   // uno de cada 8 puntos seguidos de la rejilla de la completa, elegido por dispersion: por todo el nivel y sin paso fijo (un
+        // ajedrezado no puede entrar en fase). Solo puntos de la completa: estima el mismo numero que ella (moviendose dentro del
+        // bloque salian veredictos distintos).
+        const uint32_t nx = (w1 + sx - 1) / sx; uint32_t k = 0;
+        for (uint32_t y = 0; y < h1; y += sy)
+            for (uint32_t i = 0; i < nx; i++, k++) if ((k & 7) == ((k >> 3) * 2654435761u) >> 29) muestra(i * sx, y);
+    }
+    return n ? e / n : -1;
+}
+// 30GS: el veredicto solo es "error > 40". Primero 1/8 de las muestras; si sale claramente bueno o claramente malo, vale; si no, la
+// completa. Margenes elegidos en pruebas y con los niveles reales (OBLIVION_MIPRAPIDO=2).
+constexpr double kMipBajo = 15, kMipAlto = 75;
+constexpr uint32_t kMipMin = 512;   // con menos muestras que estas, directamente la completa
+long g_mipCortas = 0;   // niveles decididos con 1/8 (para [texdes])
+static double MipCheckCorto(const Tex& t, const std::vector<uint8_t>& b0, uint32_t w0, uint32_t h0, const std::vector<uint8_t>& b1, uint32_t w1, uint32_t h1)
+{
+    if (w0 < 8 || h0 < 8) return -1;
+    const uint32_t sx = std::max(1u, w1 / 32), sy = std::max(1u, h1 / 32);
+    if (((w1 + sx - 1) / sx) * ((h1 + sy - 1) / sy) >= kMipMin)
+    {
+        const double r = MipCheckErr<true>(t, b0, w0, h0, b1, w1, h1);
+        if (r < kMipBajo || r > kMipAlto) { g_mipCortas++; return r; }
+    }
+    return MipCheckErr<false>(t, b0, w0, h0, b1, w1, h1);
+}
+// OBLIVION_MIPRAPIDO: 3 = con 1/8 primero (de serie), 1 = todas las muestras, 0 = la de antes, 2 = compara todo (lento; ademas
+// estropea los niveles reales a proposito para ver que los dos deciden igual).
+static void MipCompara(const Tex& t, const std::vector<uint8_t>& b0, uint32_t w0, uint32_t h0, const std::vector<uint8_t>& b1, uint32_t w1, uint32_t h1)
+{
+    static long n[2] = {}, dist[2] = {}, ent[2] = {}, malos = 0, antesDist = 0, k = 0; static double minCortoMalo = 1e9, maxCortoBueno = 0, maxBueno = 0, minMalo = 1e9, tCompleta = 0, tCorta = 0; static std::vector<uint8_t> previo;
+    auto uno = [&](const std::vector<uint8_t>& b, int q)
+    {
+        const double a = MipCheckErr<false>(t, b0, w0, h0, b, w1, h1); if (a < 0) return;
+        const long c0 = g_mipCortas; const double r = MipCheckCorto(t, b0, w0, h0, b, w1, h1);
+        const uint32_t sx = std::max(1u, w1 / 32), sy = std::max(1u, h1 / 32);
+        if (((w1 + sx - 1) / sx) * ((h1 + sy - 1) / sy) >= kMipMin)
+        {   const double s = MipCheckErr<true>(t, b0, w0, h0, b, w1, h1); if (a > 40) minCortoMalo = std::min(minCortoMalo, s); else maxCortoBueno = std::max(maxCortoBueno, s); }
+        n[q]++; ent[q] += g_mipCortas == c0; g_mipCortas = c0; if (a > 40) { malos++; minMalo = std::min(minMalo, a); } else maxBueno = std::max(maxBueno, a);
+        if ((a > 40) != (r > 40) && dist[q]++ < 20) std::fprintf(stderr, "[miprapido] VEREDICTO DISTINTO (fmt %u %ux%u%s): completa %.2f, corta %.2f\n", t.format, w1, h1, q ? ", estropeado" : "", a, r);
+    };
+    antesDist += MipCheckBuf(t, b0, w0, h0, b1, w1, h1) != MipCheckErr<false>(t, b0, w0, h0, b1, w1, h1);
+    uno(b1, 0);
+    {   // tiempo de las dos sobre el nivel bueno (ya en cache: la de arriba lo ha recorrido entero)
+        const long c0 = g_mipCortas; const auto a = std::chrono::steady_clock::now(); volatile double v = MipCheckErr<false>(t, b0, w0, h0, b1, w1, h1);
+        const auto m_ = std::chrono::steady_clock::now(); v = MipCheckCorto(t, b0, w0, h0, b1, w1, h1); const auto z = std::chrono::steady_clock::now(); g_mipCortas = c0;
+        tCompleta += std::chrono::duration<double, std::milli>(m_ - a).count(); tCorta += std::chrono::duration<double, std::milli>(z - m_).count();
+    }
+    const uint32_t bpb = DxtBpb(t.format), nb = (uint32_t)(b1.size() / bpb), bw = (w1 + 3) / 4; std::vector<uint8_t> m = b1;
+    switch (k++ % 4)   // estropeado: desplazado, bloques en otro orden, ruido, otra textura
+    {
+    case 0: { const uint32_t d = (1 + k % 7) * (k & 4 ? bw : 1); for (uint32_t i = 0; i < nb; i++) std::memcpy(&m[(size_t)i * bpb], &b1[(size_t)((i + d) % nb) * bpb], bpb); } break;
+    case 1: for (uint32_t i = 0; i < nb; i++) std::memcpy(&m[(size_t)i * bpb], &b1[(size_t)((i * 37ull + nb / 2) % nb) * bpb], bpb); break;
+    case 2: { uint32_t x = (uint32_t)k * 2654435761u; for (auto& v : m) { x = x * 1103515245u + 12345u; v = (uint8_t)(x >> 16); } } break;
+    default: if (!previo.empty()) for (size_t i = 0; i < m.size(); i++) m[i] = previo[i % previo.size()]; break;
+    }
+    uno(m, 1); previo = b1;
+    if ((n[0] % 200) == 1)
+        std::fprintf(stderr, "[miprapido] reales %ld (%ld a la completa), estropeados %ld (%ld a la completa): veredictos distintos %ld + %ld; %ld por encima de 40; completa: mayor bueno %.1f, menor malo %.1f; de 1/8: mayor bueno %.1f, menor malo %.1f; antes/ahora %ld distintos; niveles reales: completa %.1f ms, con 1/8 %.1f ms\n",
+                     n[0], ent[0], n[1], ent[1], dist[0], dist[1], malos, maxBueno, minMalo, maxCortoBueno, minCortoMalo, antesDist, tCompleta, tCorta);
+}
+static double MipCheckNuevo(const Tex& t, const std::vector<uint8_t>& b0, uint32_t w0, uint32_t h0, const std::vector<uint8_t>& b1, uint32_t w1, uint32_t h1)
+{
+    static const int modo = [] { const char* e = std::getenv("OBLIVION_MIPRAPIDO"); return e ? std::atoi(e) : 3; }();
+    if (modo == 0) return MipCheckBuf(t, b0, w0, h0, b1, w1, h1);
+    if (modo == 1) return MipCheckErr<false>(t, b0, w0, h0, b1, w1, h1);
+    if (modo == 2) { MipCompara(t, b0, w0, h0, b1, w1, h1); return MipCheckErr<false>(t, b0, w0, h0, b1, w1, h1); }
+    return MipCheckCorto(t, b0, w0, h0, b1, w1, h1);
 }
 double MipCheck(const Tex& t, uint32_t L)
 {
@@ -1385,6 +1504,37 @@ void ResolveWriteMem(uint32_t dst, uint32_t pitch, uint32_t height, uint32_t fmt
 
 // Ejecuta un dibujo: vertices -> triangulos -> pixeles.
 uint32_t g_lastDraws[32][4]; int g_lastDrawN = 0;
+// 30FE: vector local que conserva su memoria de un dibujo a otro (si crecio mucho se suelta)
+template <class V> static inline void Reusa(V& v) { if (v.capacity() > 8192) V().swap(v); else v.clear(); }
+// 30FE: huella de 16 palabras repartidas y la ultima (como VbSamp): hay buferes que cambian sin pasar por un bloqueo (29IL)
+static uint32_t IdxSamp(uint32_t a, uint32_t bytes)
+{
+    const uint32_t n = bytes / 4; uint32_t h = 2166136261u ^ bytes, w;
+    for (uint32_t i = 0; i < 16; i++) { std::memcpy(&w, g_base + a + 4 * (size_t)((uint64_t)i * (n - 1) / 15), 4); h = (h ^ w) * 16777619u; }
+    std::memcpy(&w, g_base + a + bytes - 4, 4); return (h ^ w) * 16777619u;
+}
+// ¿Siguen los indices como en la copia guardada? Con OBLIVION_GPULIGERO: entero si hubo un bloqueo encima, o en el primer uso del
+// fotograma (si lleva 30 estable, solo 1 de cada 4, repartidos por clave); el resto de usos, la huella.
+static bool IdxIgual(glr::IdxCacheE& ce, uint32_t ia0, uint32_t inb, uint64_t ikey)
+{
+    const uint8_t* raw = glr::g_idxRaw.data() + ce.rawOff;
+    if (!glr::GpuLigero()) return std::memcmp(g_base + ia0, raw, inb) == 0;
+    const uint32_t f = glr::g_frameNo, gen = LockGenOf(ia0, inb), turno = (uint32_t)((ikey * 0x9E3779B97F4A7C15ull) >> 62);
+    const bool toca = gen != ce.gen || (ce.frame != f && (f - ce.since < 30 || ((f + turno) & 3) == 0));
+    ce.frame = f;
+    if (!toca && IdxSamp(ia0, inb) == ce.samp)
+    {
+        glr::g_ligIdx.saltos++;
+        if (glr::GpuLigeroVer() && !ce.verFot && std::memcmp(g_base + ia0, raw, inb) != 0)
+        {
+            ce.verFot = f; if (glr::g_ligIdx.tarde++ < 40) std::fprintf(stderr, "[gpuligero] indices tarde: %08X %u bytes, fotograma %u\n", ia0, inb, f);
+        }
+        return true;
+    }
+    if (std::memcmp(g_base + ia0, raw, inb) != 0) { ce.gen = ~0u; return false; }   // hasta que se rehaga, siempre entero
+    ce.gen = gen; ce.samp = IdxSamp(ia0, inb);
+    return true;
+}
 static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, const std::vector<uint32_t>& ps, uint32_t prim,
               uint32_t nidx, bool autoIdx, uint32_t idxPhys, bool idx32, uint32_t idxEndian)
 {
@@ -1465,7 +1615,7 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
             }
         }
     }
-    std::vector<Vtx> verts;
+    static std::vector<Vtx> verts; Reusa(verts);
     // 24CI: el medio pixel de D3D9 (PA_SU_VTX_CNTL.pix_center = 0 -> posiciones + 0,5, como Xenia) tambien en los dibujos cuyo
     // shader de vertices calcula la CPU (antes solo lo sumaba el camino de la GPU): las pasadas del bloom se desplazaban
     // medio pixel arriba a la izquierda en cada paso y el halo de las manos salia corrido. OBLIVION_HALFPIX=0 lo quita.
@@ -1561,19 +1711,22 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
         const uint32_t ia0 = Phys(idxPhys), inb = idx32 ? nidx * 4 : nidx * 2;
         const bool icache = !autoIdx && nidx >= 32 && glr::IdxCacheOn() && GuestIsCommitted(ia0) && GuestIsCommitted(ia0 + inb - 1);
         const uint64_t ikey = ((uint64_t)ia0 << 32) | ((uint64_t)nidx << 7) | ((uint64_t)prim << 3) | (idx32 ? 4u : 0u) | (idxEndian & 3);
-        bool idyn = false;
+        bool idyn = false; const uint8_t* terRaw = nullptr;   // 30GV
         if (icache)
         {
-            auto it = glr::g_idxCache.find(ikey);
-            if (it != glr::g_idxCache.end())
+            if (glr::IdxCacheE* pce = glr::g_aIdx.Busca(ikey))   // 30GK
             {
-                glr::IdxCacheE& ce = it->second;
+                glr::IdxCacheE& ce = *pce;
                 if (ce.dyn) idyn = true;
-                else if (!GpuShadowOverlaps(ia0, inb) && std::memcmp(g_base + ia0, glr::g_idxRaw.data() + ce.rawOff, inb) == 0)
+                else if (!GpuShadowOverlaps(ia0, inb) && IdxIgual(ce, ia0, inb, ikey))
                 {
-                    mn = ce.mn; mx = ce.mx; isrcS = {glr::g_idxArena, ce.off, ce.n, ce.u16}; isrc = &isrcS; glr::g_idxHit++;
+                    mn = ce.mn; mx = ce.mx; isrcS = {glr::g_idxArena, ce.off, ce.n, ce.u16}; isrc = &isrcS; glr::g_idxHit++; terRaw = glr::g_idxRaw.data() + ce.rawOff;   // 30GV
                 }
-                else if (++ce.changes >= 3) { ce.dyn = true; idyn = true; glr::g_idxDynN++; }
+                else
+                {
+                    if (ce.verFot) { const uint32_t d = glr::g_frameNo - ce.verFot; glr::g_ligIdx.vistos++; glr::g_ligIdx.maxFot = std::max(glr::g_ligIdx.maxFot, d); ce.verFot = 0; }
+                    if (++ce.changes >= 3) { ce.dyn = true; idyn = true; glr::g_idxDynN++; }
+                }
             }
         }
         if (!isrc)
@@ -1622,8 +1775,9 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
                 std::memcpy(glr::g_idxRaw.data() + glr::g_idxRawOff, g_base + ia0, inb);
                 glr::IdxCacheE& e = glr::g_idxCache[ikey];
                 e.off = (uint32_t)o; e.n = (uint32_t)el.size(); e.mn = mn; e.mx = mx; e.rawOff = (uint32_t)glr::g_idxRawOff; e.rawN = inb; e.u16 = u16; e.dyn = false;
+                if (glr::GpuLigero()) { e.gen = LockGenOf(ia0, inb); e.samp = IdxSamp(ia0, inb); e.frame = e.since = glr::g_frameNo; e.verFot = 0; }   // 30FE
                 glr::g_idxOff = o + bytes; glr::g_idxRawOff += (inb + 3) & ~3u;
-                isrcS = {glr::g_idxArena, e.off, e.n, u16}; isrc = &isrcS;
+                isrcS = {glr::g_idxArena, e.off, e.n, u16}; isrc = &isrcS; terRaw = glr::g_idxRaw.data() + e.rawOff;
             }
         }
         }
@@ -1658,7 +1812,7 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
         }
         glr::g_msVert += std::chrono::duration<double, std::milli>(RClk::now() - tg0).count();
         glr::g_failWhy = nullptr;
-        if (mx - mn < (1u << 22)) { glr::g_idxSrc = isrc; if (glr::DrawVS(regs, vs, ps, el, mn, mx, canClip, halfOff)) return; }
+        if (mx - mn < (1u << 22)) { glr::g_idxSrc = isrc; glr::g_terClave = ikey; glr::g_terRaw = terRaw; if (glr::DrawVS(regs, vs, ps, el, mn, mx, canClip, halfOff)) return; }
         glr::g_idxSrc = nullptr;
         {   // 29ED: por que un dibujo no fue por la GPU (contador por motivo; se resume cada 300)
             static std::map<std::string, long> why; static long nw = 0;
@@ -1667,8 +1821,8 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
         }
     }
     readIdx();   // 29FL: el camino de la CPU necesita los indices
-    std::vector<Vtx> uv;
-    std::vector<uint32_t> uniq, remap;
+    static std::vector<Vtx> uv; Reusa(uv);
+    static std::vector<uint32_t> uniq, remap; Reusa(uniq); Reusa(remap);
     auto posOf = [&](uint32_t v) -> uint32_t { return remap.empty() ? (uint32_t)(std::lower_bound(uniq.begin(), uniq.end(), v) - uniq.begin()) : remap[v]; };
     {
         // vertices unicos (las mallas indexadas repiten indices) calculados en varios hilos
@@ -1712,7 +1866,7 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
     }
     // camino rapido de la GPU: sin copiar los vertices por indice, siempre que no haga falta recortar contra la camara
     bool fast = useGL && !g_capNow && (prim == 4 || prim == 5 || prim == 6 || prim == 13);
-    std::vector<uint32_t> emap;
+    static std::vector<uint32_t> emap; Reusa(emap);
     if (fast)
     {
         if (canClip) for (const Vtx& v : uv) if (!(v.c[3] > 0.1f)) { fast = false; break; }
@@ -1759,7 +1913,7 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
     g_vertMs = std::chrono::duration<double, std::milli>(RClk::now() - g_drawStart).count();
     if (fast)
     {
-        std::vector<uint32_t> el; el.reserve(nidx * 2);
+        static std::vector<uint32_t> el; Reusa(el); el.reserve(nidx * 2);
         switch (prim)
         {
             case 4: for (uint32_t i = 0; i + 2 < nidx; i += 3) { el.push_back(emap[i]); el.push_back(emap[i + 1]); el.push_back(emap[i + 2]); } break;
@@ -1791,9 +1945,9 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
     // 2) ensamblado de primitivas
     // los triángulos se acumulan y se rasterizan por bandas de filas, una banda por hilo (el orden dentro de cada banda se conserva)
     struct Tri { const Vtx *a, *b, *c; };
-    std::vector<Tri> tris; tris.reserve(nidx);
-    std::vector<Vtx> extra; extra.reserve(nidx / 3 + 1);
-    std::deque<Vtx> clipStore;
+    static std::vector<Tri> tris; Reusa(tris); tris.reserve(nidx);
+    static std::vector<Vtx> extra; Reusa(extra); extra.reserve(nidx / 3 + 1);
+    static std::deque<Vtx> clipStore; clipStore.clear();
     const float kEps = 0.1f;
     auto tri = [&](const Vtx& a, const Vtx& b, const Vtx& c)
     {
@@ -1845,7 +1999,7 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
     if (tris.empty()) return;
     if (useGL)
     {
-        std::vector<const Vtx*> v3; v3.reserve(tris.size() * 3);
+        static std::vector<const Vtx*> v3; Reusa(v3); v3.reserve(tris.size() * 3);
         int ni = 0;
         for (const Tri& t : tris)
             for (const Vtx* v : {t.a, t.b, t.c})
@@ -1871,6 +2025,7 @@ static void SoftDrawImpl(const uint32_t* regs, const std::vector<uint32_t>& vs, 
     yhi = std::min(yhi + 1, FBH);
     const bool fh = nidx > g_halfMesh;
     int nt = (g_threads >= 2 && area > 30000 && yhi - ylo >= 8) ? g_threads : 1;
+    if (g_dvSucio) { std::fill(g_dvalid.begin(), g_dvalid.end(), 0); g_dvSucio = false; }
     auto band = [&](int a, int b) { for (const Tri& t : tris) Raster(regs, ps, *t.a, *t.b, *t.c, a, b, fh); };
     if (nt == 1) band(ylo, yhi);
     else
@@ -1978,6 +2133,7 @@ bool GlPresentAsync(uint32_t guestAddr, uint32_t w, uint32_t h, std::vector<uint
     return !off && glr::g_ok && glr::PresentAsync(Phys(guestAddr), w, h, out, ow, oh);
 }
 bool GlReadFront(uint32_t guestAddr, uint32_t w, uint32_t h, std::vector<uint32_t>& out) { return glr::g_ok && glr::ReadFront(Phys(guestAddr), w, h, out); }
+uint32_t AguaUsedTex(const std::vector<uint32_t>& sh) { return glr::UsedTex(sh); }   // 30GL (agua.cpp)
 void GlPresentAsyncReset() { if (glr::g_ok) glr::PresentAsyncReset(); }
 bool GlPresentDirect(uint32_t guestAddr, uint32_t w, uint32_t h) { return glr::g_ok && glr::PresentDirect(Phys(guestAddr), w, h); }
 void DisplaySubmit(const uint32_t* argb, uint32_t w, uint32_t h);
@@ -2195,7 +2351,7 @@ void SoftFrameStart()
                 }
             }
     }
-    if (!g_dvalid.empty()) std::fill(g_dvalid.begin(), g_dvalid.end(), 0);
+    g_dvSucio = true;   // 30FE: con GL/deko casi nunca se rasteriza por software: se limpia al usarlo
     glr::FrameStart();
     g_softFrame++;
     static uint32_t n = 0;

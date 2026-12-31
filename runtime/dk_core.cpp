@@ -57,6 +57,7 @@ dk::MemBlock g_tsMem; uint64_t g_tsFrame = 0, g_tsRead = 0; uint64_t g_tsSub[kTs
 double g_tsSum = 0, g_tsMax = 0, g_tsWait = 0, g_tsGap = 0, g_busyEma = -1; uint64_t g_tsPrevEnd = 0; bool g_tsSplit[kTsFrames];
 uint64_t g_frSub[8], g_frN = 0;   // 29GW: ultimo envio con los dibujos de cada fotograma (el de la pantalla va aparte)
 uint32_t g_tsN = 0;
+double g_tsUlt[3]; uint64_t g_tsUltN = 0;   // 30GR: los 3 ultimos tiempos de GPU (para el salto de la resolucion dinamica)
 DkGpuAddr TsAddr(uint64_t f, int end) { return g_tsMem.getGpuAddr() + (f % kTsFrames) * 64 + end * 16; }
 const volatile uint64_t* TsCpu(uint64_t f, int end) { return (const volatile uint64_t*)((uint8_t*)g_tsMem.getCpuAddr() + (f % kTsFrames) * 64 + end * 16); }
 // 30AK: OBLIVION_DKPASADAS=1 -> tiempo de la GPU por pasada (cada cambio de destino de dibujo pone una marca de tiempo). Cada 120
@@ -153,6 +154,7 @@ void TsReap()
                 }
             }
             const double ms = ms_(e - b) - wait;
+            g_tsUlt[g_tsUltN++ % 3] = ms;
             g_tsSum += ms; g_tsMax = std::max(g_tsMax, ms); g_tsWait += wait; g_tsN++;
             if (g_tsPrevEnd && b >= g_tsPrevEnd && e > g_tsPrevEnd)
             {   // parte del tiempo en la que la GPU trabaja (media movil): la usa la resolucion dinamica
@@ -188,6 +190,12 @@ void CmdMemCallback(void*, DkCmdBuf cmd, size_t minReq)
 }  // namespace
 
 double GpuBusyEma() { return g_busyEma; }   // 29GW: parte del tiempo en la que la GPU trabaja (-1: no se sabe)
+double GpuMsRecent()   // 30GR: mediana de los 3 ultimos (un pico suelto no cuenta); -1: no se sabe
+{
+    if (g_tsUltN < 3) return -1;
+    const double a = g_tsUlt[0], b = g_tsUlt[1], c = g_tsUlt[2];
+    return std::max(std::min(a, b), std::min(std::max(a, b), c));
+}
 double PendingEma() { return g_pendEma; }   // 29EN: envios que la GPU lleva por detras al presentar (media movil)
 bool Enabled() { static const bool on = [] { const char* e = std::getenv("OBLIVION_RENDER"); return e && !std::strcmp(e, "deko3d"); }(); return on; }
 dk::Device Dev() { return g_dev; }

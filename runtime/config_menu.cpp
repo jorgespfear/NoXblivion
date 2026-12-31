@@ -19,7 +19,7 @@ constexpr int W = 1280, H = 720;
 struct Str { const char* t[2]; };                                       // español, inglés
 struct Choice { const char* id; Str label; const char* ini; };          // ini: "nombre=valor;..." del motor (vacio = como la Xbox)
 struct Opt { const char* key; Str title, help1, help2; int n, rec; Choice c[9]; };   // rec: de serie (los perfiles: kPerfiles)
-enum { O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_VSYNC, O_OUT, O_FPS, O_CONT, O_CPU, O_GPU, O_MEM, O_SHPRE, O_TAP, O_LEJ, O_FUERA, O_CARAS, O_ARB, O_OLAS, O_SOMB, O_REP, O_EXPC, O_ML, O_GL, O_VER, O_ACT, O_N };   // (desde O_VSYNC no cambian con el perfil)
+enum { O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_VSYNC, O_OUT, O_FPS, O_CONT, O_CPU, O_GPU, O_MEM, O_SHPRE, O_TAP, O_CAJA, O_AGUAV, O_RITMO, O_REFL, O_MONTES, O_AGUAT, O_LEJ, O_FUERA, O_CARAS, O_ARB, O_OLAS, O_SOMB, O_LUCT, O_REST, O_REP, O_GLIG, O_EXPC, O_DOS, O_SONH, O_ML, O_GL, O_VER, O_ACT, O_N };   // (desde O_VSYNC no cambian con el perfil)
 constexpr Opt kOpt[O_N] = {
     {"distancia", {"Distancia de dibujado", "Draw distance"}, {"Hasta dónde se ven los objetos, los personajes y la hierba en el exterior.", "How far objects, characters and grass are drawn outdoors."},
      {"Más lejos = más bonito, pero menos fotogramas.", "Farther looks better but lowers the frame rate."}, 3, 0,
@@ -54,8 +54,8 @@ constexpr Opt kOpt[O_N] = {
      {"Automática: 720p en portátil y 1080p en la base; cambia sola mientras juegas.", "Automatic: 720p in handheld and 1080p when docked; it switches while you play."}, 3, 0,
      {{"720", {"720p (Xbox 360)", "720p (Xbox 360)"}, ""}, {"1080", {"1080p", "1080p"}, ""}, {"auto", {"Automática (720p / 1080p)", "Automatic (720p / 1080p)"}, ""}}},
     {"fps", {"Límite de fotogramas", "Frame rate limit"}, {"Fotogramas por segundo como máximo. La pantalla de la consola es de 60 Hz.", "Maximum frames per second. The console screen runs at 60 Hz."},
-     {"30 y 20 van exactos con la pantalla; los demás pueden dar algún tironcito.", "30 and 20 match the screen exactly; the others may show slight judder."}, 9, 0,
-     {{"60", {"60 (máximo)", "60 (maximum)"}, ""}, {"55", {"55", "55"}, ""}, {"50", {"50", "50"}, ""}, {"45", {"45", "45"}, ""}, {"40", {"40", "40"}, ""}, {"35", {"35", "35"}, ""}, {"30", {"30 (Xbox 360)", "30 (Xbox 360)"}, ""}, {"25", {"25", "25"}, ""}, {"20", {"20", "20"}, ""}}},
+     {"30 y 20 van exactos con la pantalla; los demás pueden dar algún tironcito.", "30 and 20 match the screen exactly; the others may show slight judder."}, 9, 8,   // 30FN: de menos a mas: la derecha sube; de serie, 60
+     {{"20", {"20", "20"}, ""}, {"25", {"25", "25"}, ""}, {"30", {"30 (Xbox 360)", "30 (Xbox 360)"}, ""}, {"35", {"35", "35"}, ""}, {"40", {"40", "40"}, ""}, {"45", {"45", "45"}, ""}, {"50", {"50", "50"}, ""}, {"55", {"55", "55"}, ""}, {"60", {"60 (máximo)", "60 (maximum)"}, ""}}},
     {"contador", {"Contador de fotogramas", "Frame rate counter"}, {"Muestra los fotogramas por segundo arriba a la izquierda.", "Shows the frames per second at the top left."}, {"", ""}, 2, 0,
      {{"no", {"Oculto", "Hidden"}, ""}, {"si", {"Visible", "Shown"}, ""}}},
     // 29IT: velocidad del procesador y de la grafica (switch_platform.cpp, ClockTick: OBLIVION_CPU_MHZ / OBLIVION_GPU_MHZ)
@@ -83,6 +83,36 @@ constexpr Opt kOpt[O_N] = {
      {"No prepara lo que queda detrás de paredes y otros objetos. En las pruebas, unos 5 fps más en la ciudad.", "Skips what is behind walls and other objects. In tests, about 5 more fps in the city."},
      {"Si ves que algo aparece tarde al moverte, desactívalo.", "If something shows up late when you move, turn it off."}, 2, 0,
      {{"si", {"Activado", "On"}, ""}, {"no", {"Desactivado", "Off"}, ""}}},
+    // 30GI: quitar lo que cae fuera de la vista con la caja exacta (OBLIVION_CAJA_VISTA). Fuera de los perfiles: la imagen es la misma
+    {"caja_vista", {"Descartar lo que queda fuera de la vista", "Skip what is out of view"},
+     {"Al girar no dibuja lo que no llega a verse en la pantalla ni lo que la antorcha no alumbra.", "While turning, skips what never reaches the screen or what the torch doesn't light."},
+     {"Necesita «Saltar objetos tapados». Si algo desaparece en un borde, desactívalo.", "Needs \"Skip hidden objects\". If something vanishes at an edge, turn it off."}, 2, 0,
+     {{"si", {"Activado", "On"}, ""}, {"no", {"Desactivado", "Off"}, ""}}},
+    // 30GL: pintar el reflejo del agua solo cuando el agua se ve (OBLIVION_AGUA_VISTA)
+    {"agua_vista", {"Reflejo del agua solo si se ve", "Water reflection only when visible"},
+     {"No pinta el reflejo cuando no hay agua en pantalla. Más fps en la ciudad.", "Skips the reflection when no water is on screen. More fps in the city."},
+     {"Si el agua refleja algo viejo al asomarte, desactívalo.", "If water shows a stale reflection when it comes into view, turn it off."}, 2, 0,
+     {{"si", {"Activado", "On"}, ""}, {"no", {"Desactivado", "Off"}, ""}}},
+    // 30GZ: recuperar el ritmo tras una imagen lenta (OBLIVION_RITMO_DEUDA). Fuera de los perfiles
+    {"ritmo", {"Recuperar el ritmo", "Catch up after slow frames"},
+     {"Tras una imagen lenta, las siguientes van más deprisa para no perder fluidez.", "After a slow frame, the next ones run faster to keep things smooth."},
+     {"Solo a 60 fps con sincronización vertical. Si notas el mando con retraso, desactívalo.", "Only at 60 fps with vertical sync. If the controls feel delayed, turn it off."}, 2, 0,
+     {{"si", {"Activado", "On"}, ""}, {"no", {"Desactivado", "Off"}, ""}}},
+    // 30HB: reflejo del agua mas ligero (OBLIVION_REFLEJO_MIN y OBLIVION_REFLEJO_CAPAS)
+    {"reflejo_ligero", {"Reflejo del agua simplificado", "Simplified water reflection"},
+     {"El reflejo no pinta lo diminuto, la niebla ni las capas del suelo. Más fps cerca del agua.", "The reflection skips tiny things, fog and ground layers. More fps near water."},
+     {"Si ves que en el agua faltan cosas o el suelo reflejado cambia, desactívalo.", "If things are missing in the water or the reflected ground looks different, turn it off."}, 2, 0,
+     {{"si", {"Activado", "On"}, ""}, {"no", {"Desactivado", "Off"}, ""}}},
+    // 30HD: montanas lejanas con menos triangulos (OBLIVION_MONTES y OBLIVION_MONTES_REFLEJO)
+    {"montes", {"Montañas lejanas simplificadas", "Simplified distant mountains"},
+     {"Las montañas del fondo y su reflejo se dibujan con menos triángulos. Más fps en campo abierto.", "Far mountains and their reflection are drawn with fewer triangles. More fps outdoors."},
+     {"Si ves que el relieve lejano cambia de forma o asoma donde no debe, desactívalo.", "If distant terrain changes shape or pokes through, turn it off."}, 2, 0,
+     {{"si", {"Activado", "On"}, ""}, {"no", {"Desactivado", "Off"}, ""}}},
+    // 30HF: con agua a la vista y la camara casi quieta, el reflejo una imagen si y otra no (OBLIVION_AGUA_TURNO)
+    {"reflejo_turno", {"Reflejo del agua por turnos", "Alternate water reflection"},
+     {"Si la cámara casi no gira, el reflejo se actualiza a 30 por segundo. Más fps junto al agua.", "While the camera barely turns, the reflection updates at 30 per second. More fps near water."},
+     {"Si ves que el reflejo tiembla o va por detrás, desactívalo.", "If the reflection shakes or lags behind, turn it off."}, 2, 0,
+     {{"si", {"Activado", "On"}, ""}, {"no", {"Desactivado", "Off"}, ""}}},
     // 30ET: pagina de ajustes avanzados. De serie, como ya iba el juego
     {"lejanos_mitad", {"Personajes lejanos", "Distant characters"},
      {"A media velocidad, los lejanos y los que no ves se actualizan menos veces, sin andar más despacio.", "At half rate, distant and unseen characters are updated less often, without walking slower."},
@@ -109,15 +139,37 @@ constexpr Opt kOpt[O_N] = {
      {"Redibuja la mitad de las sombras de los personajes en cada imagen.", "Redraws half of the characters' shadows on each frame."},
      {"Gana fluidez donde hay gente; al moverse rápido, su sombra puede ir un pelo por detrás.", "Smoother in crowds; fast movers' shadows may lag very slightly."}, 2, 0,
      {{"si", {"Activado", "On"}, ""}, {"no", {"Desactivado", "Off"}, ""}}},
+    {"luces_turno", {"Repasar luces por turnos", "Update lights in turns"},   // 30GG
+     {"La luz de las antorchas revisa a quién alumbra menos veces. Más fps con antorchas.", "Torch light rechecks what it reaches less often. More fps around torches."},
+     {"Quien entra en la luz puede tardar un instante en recibirla.", "Something entering the light may take a moment to be lit."}, 2, 0,
+     {{"si", {"Activado", "On"}, ""}, {"no", {"Desactivado", "Off"}, ""}}},
+    {"res_estable", {"Resolución dinámica estable", "Stable dynamic resolution"},   // 30GJ
+     {"La resolución deja un margen para mantener los 60 fps.", "Resolution keeps some headroom to hold 60 fps."},
+     {"Imagen algo menos nítida a ratos, sin bajones.", "Slightly softer image at times, without dips."}, 2, 0,
+     {{"si", {"Activado", "On"}, ""}, {"no", {"Desactivado", "Off"}, ""}}},
     {"repetir_dibujos", {"Repetir dibujos iguales", "Repeat identical draws"},   // 30EY
      {"Paredes y suelo que no cambian se repiten sin volver a prepararlos. Más fps en la ciudad.", "Unchanged walls and floors are drawn again without being prepared again. More fps in the city."},
      {"Si ves paredes o suelos raros o que parpadean, desactívalo.", "If walls or floors look odd or flicker, turn it off."}, 2, 0,
+     {{"si", {"Activado", "On"}, ""}, {"no", {"Desactivado", "Off"}, ""}}},
+    {"grafica_ligera", {"Comprobar menos texturas", "Lighter texture checks"},   // 30FE
+     {"El hilo de la gráfica repasa texturas y mallas que no cambian solo a trozos. Más fps.", "The graphics thread only spot-checks textures and meshes that don't change. More fps."},
+     {"Si ves una textura o una malla vieja o rara durante un instante, desactívalo.", "If a texture or mesh looks stale or odd for a moment, turn it off."}, 2, 0,
      {{"si", {"Activado", "On"}, ""}, {"no", {"Desactivado", "Off"}, ""}}},
     // 29HY: opcion experimental (fuera de los perfiles): el hilo ayudante de copias de vertices de la 29HS (OBLIVION_VBHILO)
     {"hilo_copias", {"Experimental: hilo de copias", "Experimental: copy thread"},
      {"Copia los vértices de los dibujos en un hilo aparte (tercer núcleo) para aliviar al hilo de la gráfica.", "Copies the vertices of each draw on a separate thread (third core) to relieve the GPU thread."},
      {"En las pruebas no ha dado más fotogramas y es nuevo: puede fallar. Si no sabes, desactivado.", "In tests it gave no extra frames and it is new: it may fail. If unsure, leave it off."}, 2, 0,
      {{"no", {"Desactivado", "Off"}, ""}, {"si", {"Activado", "On"}, ""}}},
+    // 30FF: escalonado (el juego calcula el fotograma siguiente mientras pinta el actual). 30FN: activado de serie
+    {"dos_nucleos", {"Dos núcleos", "Two cores"},
+     {"El juego calcula el fotograma siguiente mientras pinta el actual. Más fps en ciudad.", "The game computes the next frame while drawing the current one. More fps in towns."},
+     {"Es nuevo: si el juego se cierra o algo parpadea, desactívalo.", "New: if the game crashes or something flickers, turn it off."}, 2, 0,
+     {{"si", {"Activado", "On"}, ""}, {"no", {"Desactivado", "Off"}, ""}}},
+    // 30GA: mezclar el sonido cuando el juego espera (OBLIVION_AUDIO_HUECO). Fuera de los perfiles, activado de serie
+    {"sonido_huecos", {"Sonido en los huecos", "Mix sound in idle gaps"},
+     {"El sonido se mezcla mientras el juego espera, para no frenarlo. Más fps con dos núcleos.", "Sound is mixed while the game waits, so it doesn't stall it. More fps with two cores."},
+     {"Si oyes cortes o chasquidos, desactívalo.", "If you hear gaps or crackling, turn it off."}, 2, 0,
+     {{"si", {"Activado", "On"}, ""}, {"no", {"Desactivado", "Off"}, ""}}},
     {"idioma_menu", {"Idioma / Language", "Language / Idioma"}, {"Sólo cambia esta ventana de configuración.", "Only changes this settings window."}, {"", ""}, 2, 1,
      {{"es", {"Español", "Español"}, ""}, {"en", {"English", "English"}, ""}}},
     {"idioma_juego", {"Idioma del juego", "Game language"}, {"Textos y voces del juego.", "Game text and voices."},
@@ -133,33 +185,34 @@ constexpr Opt kOpt[O_N] = {
 // 30EZ: perfiles, de mas fluido a mas bonito (derecha); tras el ultimo, "Personalizado". Mandan sobre las opciones de kEnPerfil (por id);
 // el resto (avanzados, pantalla, limite, velocidades, idiomas...) queda fuera
 enum { P_MAXFPS, P_MASFPS, P_RECOM, P_CALIDAD, P_MAXCALIDAD, P_XBOX, P_PERSO };   // P_PERSO = cuantos perfiles hay
-constexpr int kEnPerfil[] = {O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_LEJ};
-struct Perfil { Str nombre, help1, help2; const char* v[8]; };
+constexpr int kNEnPerfil = 14;
+constexpr int kEnPerfil[kNEnPerfil] = {O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_RES, O_FSR, O_LEJ, O_LUCT, O_REST, O_AGUAV, O_REFL, O_MONTES, O_AGUAT};
+struct Perfil { Str nombre, help1, help2; const char* v[kNEnPerfil]; };
 constexpr Perfil kPerfiles[P_PERSO + 1] = {
     {{"Máximos fps", "Maximum fps"},
      {"Lo más fluido: sin sombras de personajes ni reflejos en el agua. No toca la velocidad del procesador.", "Smoothest: no character shadows or water reflections. CPU speed is left as it is."},
      {"La gente a media distancia puede moverse un poco a saltos.", "People at middle distance may move a bit choppily."},
-     {"xbox", "cerca", "0", "0", "no", "din50", "normal", "cerca"}},
+     {"xbox", "cerca", "0", "0", "no", "din50", "normal", "cerca", "si", "si", "si", "si", "si", "si"}},
     {{"Más fps", "More fps"},
      {"Más fluido: sin reflejos en el agua y con una sola sombra de personaje en el exterior.", "Smoother: no water reflections and only one character shadow outdoors."},
      {"Dentro no hay sombras de personajes y los objetos pequeños se ven menos lejos.", "No character shadows indoors, and small objects are drawn less far."},
-     {"xbox", "cerca", "0", "1", "no", "din50", "normal", "mitad"}},
+     {"xbox", "cerca", "0", "1", "no", "din50", "normal", "mitad", "si", "si", "si", "si", "si", "si"}},
     {{"Recomendado", "Recommended"},
      {"El equilibrio para la Switch: como la Xbox 360, con menos sombras en interiores.", "The balance for Switch: like the Xbox 360, with fewer shadows indoors."},
      {"La resolución baja sola cuando la gráfica no llega.", "Resolution drops by itself when the GPU can't keep up."},
-     {"xbox", "xbox", "1", "xbox", "si", "din50", "normal", "mitad"}},
+     {"xbox", "xbox", "1", "xbox", "si", "din50", "normal", "mitad", "si", "si", "si", "si", "si", "si"}},
     {{"Más calidad", "Better quality"},
      {"Se ve algo más lejos, con más sombras y la imagen más nítida.", "Sees a bit farther, with more shadows and a sharper image."},
      {"Baja los fotogramas, sobre todo en las ciudades.", "Lower frame rate, especially in cities."},
-     {"media", "xbox", "xbox", "4", "si", "din70", "normal", "mitad"}},
+     {"media", "xbox", "xbox", "4", "si", "din70", "normal", "mitad", "si", "si", "si", "si", "si", "si"}},
     {{"Máxima calidad", "Maximum quality"},
      {"Todo al máximo: se ve más lejos, con más sombras y resolución completa.", "Everything maxed: farther view, more shadows and full resolution."},
      {"Baja mucho los fotogramas, sobre todo en las ciudades.", "The frame rate drops a lot, especially in cities."},
-     {"lejana", "lejos", "8", "8", "si", "100", "normal", "todos"}},
+     {"lejana", "lejos", "8", "8", "si", "100", "normal", "todos", "si", "si", "si", "no", "no", "no"}},
     {{"Xbox 360 original", "Original Xbox 360"},
      {"Como en la Xbox 360: sus distancias, sombras, reflejos y resolución completa.", "Like the Xbox 360: its distances, shadows, reflections and full resolution."},
      {"Menos fluido que Recomendado.", "Less smooth than Recommended."},
-     {"xbox", "xbox", "xbox", "xbox", "si", "100", "normal", "mitad"}},
+     {"xbox", "xbox", "xbox", "xbox", "si", "100", "normal", "mitad", "no", "si", "no", "no", "no", "no"}},
     {{"Personalizado", "Custom"},
      {"Tus propios ajustes: no coinciden con ningún perfil.", "Your own settings: they match no profile."},
      {"Si cambias cualquier opción suelta, pasa a Personalizado.", "Changing any single option switches to Custom."},
@@ -176,12 +229,13 @@ constexpr Str kMsgRec = {"Valores recomendados puestos. Pulsa Y para guardarlos.
 // segunda pagina, "Ajustes avanzados" (los ahorros que se pueden encender y apagar)
 constexpr int kPerfil = -1, kAvanz = -2, kVolver = -3;   // filas que no son una opcion
 constexpr int kRowP[] = {O_ML, O_GL, kPerfil, O_DIST, O_PEQ, O_SINT, O_SEXT, O_AGUA, O_OUT, O_RES, O_FSR, O_VSYNC, O_FPS, O_CPU, O_GPU, O_MEM, O_CONT, O_VER, O_ACT, kAvanz};
-constexpr int kRowA[] = {kVolver, O_TAP, O_LEJ, O_FUERA, O_CARAS, O_ARB, O_OLAS, O_SOMB, O_REP, O_SHPRE, O_EXPC};
+constexpr int kRowA[] = {kVolver, O_TAP, O_CAJA, O_LEJ, O_FUERA, O_CARAS, O_ARB, O_OLAS, O_SOMB, O_LUCT, O_REP, O_GLIG, O_DOS, O_SONH, O_REST, O_SHPRE, O_EXPC, O_AGUAV, O_RITMO, O_REFL, O_MONTES, O_AGUAT};
 constexpr int kRowsP = sizeof kRowP / sizeof *kRowP, kRowsA = sizeof kRowA / sizeof *kRowA;
 static_assert(kRowsP - 2 + kRowsA - 1 == O_N);   // cada opcion, en una pagina
 int g_page;   // 0 principal, 1 avanzada
 int Rows() { return g_page ? kRowsA : kRowsP; }
 int RowOpt(int r) { return g_page ? kRowA[r] : kRowP[r]; }
+int RowH() { return g_page ? 23 : 25; }   // 30HD, 30HF: 22 filas en la avanzada (las letras ocupan 23 px)
 void Page(int p) { g_page = p; g_sel = p ? 0 : kRowsP - 1; g_msg = nullptr; }   // al volver, en la fila "Ajustes avanzados"
 const char* L(const Str& s) { return s.t[g_v[O_ML] ? 1 : 0]; }
 int OptN(int o) { return o == O_GL ? 1 + g_nPk : kOpt[o].n; }
@@ -196,7 +250,7 @@ const char* ChLabel(int o, int k)
 }
 int PerfVal(int p, int o)
 {
-    for (int i = 0; i < 8; i++) if (kEnPerfil[i] == o) for (int k = 0; k < kOpt[o].n; k++) if (!std::strcmp(kOpt[o].c[k].id, kPerfiles[p].v[i])) return k;
+    for (int i = 0; i < kNEnPerfil; i++) if (kEnPerfil[i] == o) for (int k = 0; k < kOpt[o].n; k++) if (!std::strcmp(kOpt[o].c[k].id, kPerfiles[p].v[i])) return k;
     return g_v[o];
 }
 void SetPerf(int p) { for (int o : kEnPerfil) g_v[o] = PerfVal(p, o); }
@@ -235,7 +289,7 @@ void Text(int fi, int x, int y, const char* s, uint32_t col)
         x += g->adv;
     }
 }
-constexpr int kX = 110, kRW = 1060, kY0 = 88, kRH = 25, kVX = 640, kVW = 510;
+constexpr int kX = 110, kRW = 1060, kY0 = 88, kVX = 640, kVW = 510;
 struct Btn { int x, w, key; const char* letter; Str label; };
 constexpr int kBY = 662, kBH = 46;
 constexpr Btn kBtns[4] = {{110, 250, CFG_RESTABLECER, "X", {"Restablecer", "Reset"}}, {380, 250, CFG_ACTUALIZAR, "-", {"Actualizar", "Update"}}, {650, 250, CFG_GUARDAR, "Y", {"Guardar", "Save"}}, {920, 250, CFG_JUGAR, "+", {"Jugar", "Play"}}};
@@ -245,16 +299,29 @@ bool CfgLoad(const char* path)
 {
     Init();
     FILE* f = std::fopen(path, "r"); if (!f) return false;
-    char l[128]; bool hayAgua = false;
+    char l[128]; bool hayAgua = false, hayLuct = false, hayAguav = false, hayRefl = false, hayMont = false, hayTurno = false;
     while (std::fgets(l, sizeof l, f))
     {
         char* e = std::strchr(l, '='); if (!e || l[0] == '#') continue;
         *e++ = 0; e[std::strcspn(e, "\r\n ")] = 0;
         hayAgua |= !std::strcmp(l, kOpt[O_AGUA].key);
+        hayLuct |= !std::strcmp(l, kOpt[O_LUCT].key);
+        hayAguav |= !std::strcmp(l, kOpt[O_AGUAV].key);
+        hayRefl |= !std::strcmp(l, kOpt[O_REFL].key);
+        hayMont |= !std::strcmp(l, kOpt[O_MONTES].key);
+        hayTurno |= !std::strcmp(l, kOpt[O_AGUAT].key);
         for (int o = 0; o < O_N; o++) if (!std::strcmp(l, kOpt[o].key)) for (int k = 0; k < OptN(o); k++) if (!std::strcmp(e, ChId(o, k))) g_v[o] = k;
     }
     std::fclose(f); g_dirty = false;
     if (!hayAgua && GetPerf() == P_PERSO) { const int a = g_v[O_AGUA]; g_v[O_AGUA] = PerfVal(P_MASFPS, O_AGUA); if (GetPerf() != P_MASFPS) g_v[O_AGUA] = a; }   // 29HE: ajustes de antes de la opcion del agua con el perfil "Mas fotogramas"
+    // 30GG, 30GL, 30HB, 30HD, 30HF: ajustes de antes de "luces_turno", "agua_vista", "reflejo_ligero", "montes" o "reflejo_turno": el perfil que coincide en lo demas pone las que falten
+    if (!hayLuct || !hayAguav || !hayRefl || !hayMont || !hayTurno) for (int p = 0; p < P_PERSO; p++)
+    {
+        const struct { bool falta; int o; } f[] = {{!hayLuct, O_LUCT}, {!hayAguav, O_AGUAV}, {!hayRefl, O_REFL}, {!hayMont, O_MONTES}, {!hayTurno, O_AGUAT}};
+        bool eq = true;
+        for (int o : kEnPerfil) { bool falta = false; for (auto& x : f) falta |= x.falta && x.o == o; eq &= falta || g_v[o] == PerfVal(p, o); }
+        if (eq) { for (auto& x : f) if (x.falta) g_v[x.o] = PerfVal(p, x.o); break; }
+    }
     return true;
 }
 bool CfgSave(const char* path)
@@ -282,13 +349,25 @@ void CfgApply()
     setenv("OBLIVION_SHPRE", g_v[O_SHPRE] ? "0" : "1", 1);   // 29IB
     // activado no pisa lo que diga config.txt (p. ej. otra distancia u OBLIVION_TAPADOS=3); desactivado manda
     if (g_v[O_TAP]) setenv("OBLIVION_TAPADOS", "0", 1);
+    if (g_v[O_CAJA]) setenv("OBLIVION_CAJA_VISTA", "0", 1);   // 30GI: activado no pisa config.txt
     if (g_v[O_LEJ]) setenv("OBLIVION_MITAD", g_v[O_LEJ] == 2 ? "900" : "0", 1);   // 30EW: 2 = desde mas cerca
     if (g_v[O_FUERA]) setenv("OBLIVION_FUERA", "0", 1);   // (tambien apaga OBLIVION_FUERAMOV, que depende de el)
     if (g_v[O_CARAS]) setenv("OBLIVION_CARASMENOS", "0", 1);
     if (g_v[O_ARB]) setenv("OBLIVION_ARBOLES", "0", 1);
     if (g_v[O_OLAS]) setenv("OBLIVION_AGUA", "0", 1);
+    if (g_v[O_AGUAV]) setenv("OBLIVION_AGUA_VISTA", "0", 1);   // 30GL: activado no pisa config.txt
+    if (g_v[O_RITMO]) setenv("OBLIVION_RITMO_DEUDA", "0", 1);   // 30GZ: activado no pisa config.txt
+    if (g_v[O_REFL]) { setenv("OBLIVION_REFLEJO_MIN", "0", 1); setenv("OBLIVION_REFLEJO_CAPAS", "1", 1); setenv("OBLIVION_REFLEJO_NIEBLA", "1", 1); }   // 30HB, 30HD: activado no pisa config.txt
+    if (g_v[O_AGUAT]) setenv("OBLIVION_AGUA_TURNO", "0", 1);   // 30HF: activado no pisa config.txt
+    if (g_v[O_MONTES]) { setenv("OBLIVION_MONTES", "0", 1); setenv("OBLIVION_MONTES_REFLEJO", "0", 1); }   // 30HD: igual
     if (g_v[O_SOMB]) setenv("OBLIVION_SOMBRASTURNO", "0", 1);   // 30EU
+    if (g_v[O_LUCT]) setenv("OBLIVION_LUCES_TURNO", "0", 1);   // 30GG
+    if (g_v[O_REST]) setenv("OBLIVION_RES_ESTABLE", "0", 1);   // 30GJ
     setenv("OBLIVION_REPDIB", g_v[O_REP] ? "0" : "1", g_v[O_REP] ? 1 : 0);   // 30EY: como los demas, activado no pisa config.txt
+    setenv("OBLIVION_GPULIGERO", g_v[O_GLIG] ? "0" : "1", g_v[O_GLIG] ? 1 : 0);   // 30FE
+    if (g_v[O_DOS]) setenv("OBLIVION_ESCALON", "0", 1);   // 30FN: como los demas, activado (de serie) no pisa config.txt y desactivado manda
+    else { setenv("OBLIVION_ESCALON", "2", 0); setenv("OBLIVION_ESCALON_RETARDO", "30", 0); }
+    if (g_v[O_SONH]) setenv("OBLIVION_AUDIO_HUECO", "0", 1);   // 30GA: activado (de serie) no pisa config.txt
     setenv("OBLIVION_CPU_MHZ", g_v[O_CPU] ? kOpt[O_CPU].c[g_v[O_CPU]].id : "0", 1); setenv("OBLIVION_GPU_MHZ", kOpt[O_GPU].c[g_v[O_GPU]].id, 1);   // 29IT
     setenv("OBLIVION_MEM_MHZ", g_v[O_MEM] ? "1600" : "0", 1);   // 29IW
     setenv("OBLIVION_FSR", g_v[O_FSR] ? "1" : "0", 1); setenv("OBLIVION_FSR_NITIDEZ", nit[g_v[O_FSR]], 1);
@@ -315,9 +394,9 @@ bool CfgKey(int key, const char* path)
 bool CfgTouch(int x, int y, const char* path)
 {
     if (y >= kBY && y < kBY + kBH) for (const Btn& b : kBtns) if (x >= b.x && x < b.x + b.w) return CfgKey(b.key, path);
-    if (x >= kX && x < kX + kRW && y >= kY0 + 2 && y < kY0 + 2 + Rows() * kRH)
+    if (x >= kX && x < kX + kRW && y >= kY0 + 2 && y < kY0 + 2 + Rows() * RowH())
     {
-        g_sel = (y - kY0 - 2) / kRH;
+        g_sel = (y - kY0 - 2) / RowH();
         const int o = RowOpt(g_sel);
         if (o == kAvanz || o == kVolver) Change(g_sel, 1);   // se abren tocando en cualquier sitio de la fila
         else if (x >= kVX) Change(g_sel, x < kVX + kVW / 2 ? -1 : 1);
@@ -338,8 +417,8 @@ void CfgDraw(uint32_t* px, int stride)
     Rect(kX, 82, kRW, 2, kLine);
     for (int r = 0; r < Rows(); r++)
     {
-        const int y = kY0 + r * kRH; const bool sel = r == g_sel; const int o = RowOpt(r);
-        if (sel) { Rect(kX, y + 1, kRW, kRH + 2, kSelBg); Frame(kX, y + 1, kRW, kRH + 2, kGold); }   // las letras van de y+3 a y+26: no tapa las filas vecinas
+        const int y = kY0 + r * RowH(); const bool sel = r == g_sel; const int o = RowOpt(r);
+        if (sel) { Rect(kX, y + 1, kRW, RowH() + 2, kSelBg); Frame(kX, y + 1, kRW, RowH() + 2, kGold); }   // las letras van de y+3 a y+26: no tapa las filas vecinas
         const char* t = o >= 0 ? L(kOpt[o].title) : L(o == kPerfil ? Str{"Perfil", "Profile"} : o == kAvanz ? Str{"Ajustes avanzados", "Advanced settings"} : Str{"Volver", "Back"});
         Text(sel ? 1 : 0, kX + 22, y, t, sel ? kGold : kText);
         const char* v = o >= 0 ? ChLabel(o, g_v[o]) : o == kPerfil ? L(kPerfiles[GetPerf()].nombre) : o == kAvanz ? L({"Abrir", "Open"}) : "";
@@ -347,7 +426,7 @@ void CfgDraw(uint32_t* px, int stride)
         if (o != kAvanz) Tri(kVX + 22, y + 13, 14, -1, sel ? kGold : kLine);
         if (o != kVolver) Tri(kVX + kVW - 22, y + 13, 14, 1, sel ? kGold : kLine);
     }
-    const int hy = kY0 + Rows() * kRH + 7;
+    const int hy = kY0 + Rows() * RowH() + 7;
     const int so = RowOpt(g_sel);
     const char* h1 = so >= 0 ? L(kOpt[so].help1) : L(so == kPerfil ? kPerfiles[GetPerf()].help1
         : so == kAvanz ? Str{"Ahorros de trabajo para el procesador y otras opciones de rendimiento.", "CPU work savings and other performance options."}

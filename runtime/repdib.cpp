@@ -11,6 +11,7 @@
 #include "repdib.h"
 #include "guest.h"
 #include "tapados.h"
+#include "adelanta.h"   // 30FT
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -25,6 +26,7 @@
 #include <vector>
 #include <x86/ssse3.h>
 extern uint64_t g_cteEscritas[2];   // kernel_gpu.cpp (30CB)
+extern bool g_gk30;   // 30GK (al final)
 extern "C" PPC_FUNC(__imp__sub_8278EFF8);
 bool g_repActivo = [] { const char* e = std::getenv("OBLIVION_REPDIB"); return e && std::atoi(e) != 0; }();
 bool g_repSucio = false, g_repMira = false;
@@ -84,7 +86,7 @@ inline bool Vale(uint32_t a) { return a >= 0x40000000u && a < 0xC0000000u && Gue
 inline simde__m128 V4(uint32_t a) { simde__m128i v = simde_mm_loadu_si128((const simde__m128i*)(g_base + GFOLD(a))); return simde_mm_castsi128_ps(simde_mm_shuffle_epi8(v, simde_mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12))); }
 void Lee4(uint32_t a, M4& m) { for (int i = 0; i < 4; i++) simde_mm_storeu_ps(m.m[i], V4(a + 16 * i)); }
 // producto fila por columna, (x+y)+(z+w), como vmsum4fp128
-// en ARM este fichero necesita -ffp-contract=off (tools/build_switch.sh): con fmadd cambia la ultima cifra
+// 30FA: en ARM este fichero necesita -ffp-contract=off (tools/build_switch.sh): con fmadd cambia la ultima cifra
 void Mul(const M4& a, const M4& b, M4& r)
 {
     const simde__m128 b0 = simde_mm_loadu_ps(b.m[0]), b1 = simde_mm_loadu_ps(b.m[1]), b2 = simde_mm_loadu_ps(b.m[2]), b3 = simde_mm_loadu_ps(b.m[3]);
@@ -120,6 +122,7 @@ void LeeClave(uint32_t geo, uint32_t P, uint32_t* w)
     std::memset(w, 0, 80 * 4);
     for (int i = 0; i < 16; i++) w[i] = L32(geo + 352 + 4 * i);
     w[16] = L32(geo + 520); w[17] = L32(geo + 524); w[18] = L32(geo + 528);
+    Adel(w[16]); Adel(w[17]);   // 30FT: los dos a la vez
     if (Vale(w[16])) for (int i = 0; i < 8; i++) w[19 + i] = L32(w[16] + 4 * i);
     if (Vale(w[17])) for (int i = 0; i < 16; i++) w[27 + i] = L32(w[17] + 4 * i);
     const uint32_t pase = L32(kPase);
@@ -131,6 +134,7 @@ void LeeClave(uint32_t geo, uint32_t P, uint32_t* w)
     w[55] = P;
     if (!Vale(P)) return;
     w[56] = L32(P + 8); w[57] = L32(P + 12); w[58] = L32(P + 16); w[59] = L32(P + 24);
+    Adel(w[59] + 384); Adel(w[59] + 672);   // 30FT
     if (Vale(w[58])) { w[60] = L32(w[58] + 308); w[61] = F32(w[58] + 312) < 1.0f; }
     const uint32_t sp = w[59];
     if (Vale(sp))
@@ -338,6 +342,7 @@ uint64_t HuellaRec(const uint32_t* res, int n)
     for (int i = 0; i < n; i++)
     {
         const uint32_t a = res[i];
+        if (i + 3 < n) Adel(res[i + 3]);   // 30FT
         // tipo en los bits 16-18 de la 1a palabra (1 vertices, 2 indices, 3 textura). Los bufers miden 20 bytes (direccion y tamano en +12
         // y +16); en +20 ya empieza el recurso vecino, cuya 1a palabra cambia al atarlo
         const uint32_t c0 = L32(a) & 0x7FFFFu; const bool tex = (c0 >> 16) == 3;
@@ -429,11 +434,18 @@ PPC_FUNC(sub_8278EFF8)
 }
 
 // ================= hilo de la GPU =================
+void RepdibAdelanta(uint32_t geo, uint32_t num, uint32_t cam, uint32_t luz0)   // 30FT: el hueco que mirara Busca
+{
+    if (!g_huecos || !EsFamilia(num)) return;
+    const uint64_t a = (uint64_t)geo << 32 | num, b = (uint64_t)cam << 32 | luz0;
+    AdelH(&g_huecos[(uint32_t)(((a * 0x9E3779B97F4A7C15ull) ^ b) * 0xC2B2AE3D27D4EB4Full >> 32) & (kHuecos - 1)]);
+}
 namespace
 {
 std::set<uint32_t> g_copias;   // destinos de copia (resolve): texturas de sombra
 // los valores que no salen de la ficha, ya clasificados al capturar (antes se clasificaba cada registro en cada repeticion)
-struct Parche { uint16_t i, cod, off; uint8_t tipo, k; };   // tipo 1 calculado (off: byte en Pred), 2 global (cod, k), 3 destino de color
+struct Parche { uint16_t i, cod, off; uint8_t tipo, k; };   // tipo 1 calculado (off: byte en Pred; cod: palabras seguidas), 2 global (cod, k), 3 destino de color
+static inline bool Gk() { return g_gk30; }
 struct Ficha
 {
     std::vector<Parche> parches; bool hayNiebla = false, emit4 = false;
@@ -490,7 +502,12 @@ void Clasifica(Ficha& f, const Pred& p)
             const bool esPs = r >= 0x4400; const int c = (int)((r - (esPs ? 0x4400 : 0x4000)) >> 2); const uint32_t k = r & 3;
             if (esPs && f.ps != 0xAEFEBD89u && c >= 9 + 2 * (int)f.nl && c < 49) continue;   // luces que no usa
             const Que q = Nombre(p, f.vs, f.ps, esPs, c);
-            if (q.clase == 1) f.parches.push_back({(uint16_t)i, 0, (uint16_t)((const uint8_t*)(q.v + k) - (const uint8_t*)&p), 1, (uint8_t)k});
+            if (q.clase == 1)
+            {   // 30GK: las palabras seguidas (registros y bytes de Pred) van en un solo parche
+                const uint16_t off = (uint16_t)((const uint8_t*)(q.v + k) - (const uint8_t*)&p); Parche* a = f.parches.empty() ? nullptr : &f.parches.back();
+                if (Gk() && a && a->tipo == 1 && i == (size_t)a->i + a->cod && off == a->off + 4 * a->cod) a->cod++;
+                else f.parches.push_back({(uint16_t)i, 1, off, 1, (uint8_t)k});
+            }
             else if (q.clase) f.parches.push_back({(uint16_t)i, (uint16_t)(r - k), 0, 2, (uint8_t)k});
         }
         else if (r >= 0x4800 && r < 0x48C0)
@@ -510,7 +527,11 @@ void Monta(Ficha& f, const Orden& o, const uint32_t* vivo)
     for (const Parche& x : f.parches)
     {
         uint32_t& v = f.v[x.i];
-        if (x.tipo == 1) std::memcpy(&v, (const uint8_t*)&o.p + x.off, 4);
+        if (x.tipo == 1)
+        {
+            const uint8_t* s = (const uint8_t*)&o.p + x.off;
+            if (x.cod == 4) std::memcpy(&v, s, 16); else for (uint32_t j = 0; j < x.cod; j++) std::memcpy(&v + j, s + 4 * j, 4);
+        }
         else if (x.tipo == 2)
         {
             if (x.cod != codAnt) { codAnt = x.cod; auto it = g_glo.find(ClaveGlo(o, x.cod)); g = it != g_glo.end() && it->second.frame == o.p.frame ? &it->second : nullptr; }
@@ -657,15 +678,32 @@ void RepdibPon(uint32_t* regs)
     }
     g_lista = f.rId;
     // 30CB: el hilo de la GPU da por buenas las constantes de los trozos de 16 registros no marcados: marcar lo que cambia
-    const size_t n = f.r.size();
+    const size_t n = f.r.size(); const bool gk = Gk();
     for (size_t i = 0; i < n; i++)
     {
         const uint32_t r = f.r[i], x = f.v[i];
+        if (gk && i + 4 <= n)
+        {   // 30GK: 4 registros seguidos sin cambios se saltan de una vez
+            uint64_t ids, a[2], b[2]; std::memcpy(&ids, &f.r[i], 8);
+            if (ids == r * 0x0001000100010001ull + 0x0003000200010000ull)
+            {
+                std::memcpy(a, regs + r, 16); std::memcpy(b, &f.v[i], 16);
+                if (!((a[0] ^ b[0]) | (a[1] ^ b[1]))) { i += 3; continue; }
+            }
+        }
         if (regs[r] == x) continue;
         if (!g_marcado[r]) { g_marcado[r] = 1; g_verdad[r] = regs[r]; g_sucios.push_back((uint16_t)r); }
         regs[r] = x; MarcaCte(r);
     }
     g_repSucio = true;
+    static const bool ver = [] { const char* e = std::getenv("OBLIVION_GPULIGEROVER"); return e && std::atoi(e) != 0; }();
+    if (ver)
+    {   // 30GK: tras el bucle cada registro de la lista tiene su valor, y los parches en bloque dan lo mismo que de uno en uno
+        static long nv = 0, mal = 0, nb = 0;
+        for (size_t i = 0; i < n; i++) if (regs[f.r[i]] != f.v[i]) mal++;
+        for (const Parche& x : f.parches) if (x.tipo == 1) for (uint32_t j = 0; j < x.cod; j++) { nb++; if (std::memcmp(&f.v[x.i + j], (const uint8_t*)&o.p + x.off + 4 * j, 4)) mal++; }
+        if (++nv % 20000 == 0) std::fprintf(stderr, "[gpuligero] repdib: %ld dibujos repetidos, %ld palabras calculadas, %ld mal\n", nv, nb, mal);
+    }
     // el dibujo ya no necesita la orden
     g_cur = nullptr; g_leidas.store(g_curPos, std::memory_order_release);
 }
@@ -682,3 +720,6 @@ void RepdibInicia()
     g_verdad = new uint32_t[0x8000](); g_vez = new uint32_t[0x8000](); g_marcado = new uint8_t[0x8000](); g_sucios.reserve(2048);
     std::fprintf(stderr, "[repdib] repetir dibujos iguales: activado (se revisa 1 de cada %u)\n", kRev);
 }
+
+// 30GK: hilo de la GPU mas ligero. OBLIVION_GL30GK=0 vuelve a lo de antes (OBLIVION_NSDIB=2 lo va alternando para medir).
+bool g_gk30 = [] { const char* e = std::getenv("OBLIVION_GL30GK"); return !(e && std::atoi(e) == 0); }();

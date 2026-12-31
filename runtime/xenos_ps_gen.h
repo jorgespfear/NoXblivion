@@ -57,6 +57,7 @@ struct VAttr { uint32_t k, stride; int32_t off; uint32_t fmt; bool sgn, integer;
 struct Gen
 {
     std::string body;
+    VAttr pos{0, 0, 0, 0, false, false}; bool hayPos = false; uint32_t posSwz = 0;   // 30GI
     bool wantAttr = false; std::vector<VAttr> attrs;   // 30AO
     std::set<int> regs;
     std::map<int, uint32_t> wm;   // 23BO: componentes escritos de cada registro (en orden de emision)
@@ -72,6 +73,11 @@ struct Gen
     std::string R(int i) { regs.insert(i); return "r" + std::to_string(i); }
 };
 const char* kC = "xyzw";
+// 30FV: sombreadores de vertices mas cortos. OBLIVION_VSCORTO, mascara: 1 = vC[a0+N] sin la vuelta de 256, 2 = a0 sin limitar (medido
+// en 6 partidas: a0+N siempre en 0..255), 4 = variante con el VTE y los recortes de los dibujos 3D fijos (gpu_gl_impl.h). Sin definir = 7
+static inline int VsCorto() { static const int m = [] { const char* e = std::getenv("OBLIVION_VSCORTO"); return e ? std::atoi(e) : 7; }(); return m; }
+static inline std::string ConstRel(const Gen& g, uint32_t n) { return g.vs && (VsCorto() & 1) ? g.cname + "[a0+" + std::to_string(n) + "]" : g.cname + "[(" + std::to_string(n) + "+a0)&255]"; }
+static inline std::string A0De(const Gen& g, const std::string& e) { return g.vs && (VsCorto() & 2) ? "int(" + e + ")" : "int(max(-256.0, min(255.0, " + e + ")))"; }
 
 std::string SrcE(Gen& g, int n, uint32_t w0, uint32_t w1, uint32_t w2)
 {
@@ -94,7 +100,7 @@ std::string SrcE(Gen& g, int n, uint32_t w0, uint32_t w1, uint32_t w2)
         // fuera de bucles vale 0). Antes se sumaba siempre a0: la hierba cercana (C30D4280) salia en franjas estiradas.
         static const bool kRelReg = [] { const char* e = std::getenv("OBLIVION_CONSTRELREG"); return !(e && std::atoi(e) == 0); }();
         if (rel && kRelReg && !((w1 >> 29) & 1)) rel = false;   // relativa a aL (sin bucles: 0)
-        if (rel) { g.a0u = true; base = g.cname + "[(" + std::to_string(reg) + "+a0)&255]"; }
+        if (rel) { g.a0u = true; base = ConstRel(g, reg); }
         else base = g.cname + "[" + std::to_string(reg & 255) + "]";
         absv = (w0 >> 7) & 1;
     }
@@ -176,7 +182,7 @@ void EmitAlu(Gen& g, uint32_t w0, uint32_t w1, uint32_t w2)
             break;
         }
         case 28: S("vec4(1.0, mulx(a.y,b.y), a.z, b.w)"); break;
-        case 29: g.a0u = true; g.body += "    a0 = int(max(-256.0, min(255.0, floor(a.w + 0.5))));\n"; wrote = false; break;
+        case 29: g.a0u = true; g.body += "    a0 = " + A0De(g, "floor(a.w + 0.5)") + ";\n"; wrote = false; break;
         default: wrote = false; if (g.vs) { g.bad = true; g.why = "operacion vectorial " + std::to_string(vop); } break;
     }
     // 24CD (Xenia ucode.h): mascaras de exportacion (ver Alu en gpu_soft.cpp)
@@ -203,7 +209,7 @@ void EmitAlu(Gen& g, uint32_t w0, uint32_t w1, uint32_t w2)
                 static const bool kRelReg2 = [] { const char* e = std::getenv("OBLIVION_CONSTRELREG"); return !(e && std::atoi(e) == 0); }();
                 bool t1 = (w2 >> 31) & 1, t2 = (w2 >> 30) & 1;
                 bool relc = kRelReg2 ? (((w1 >> ((t1 && t2) ? 31 : 30)) & 1) && ((w1 >> 29) & 1)) : ((w1 >> 31) & 1);
-                if (relc) { g.a0u = true; cx = g.cname + "[(" + std::to_string(ci) + "+a0)&255]"; } else cx = g.cname + "[" + std::to_string(ci) + "]";
+                if (relc) { g.a0u = true; cx = ConstRel(g, ci); } else cx = g.cname + "[" + std::to_string(ci) + "]";
             }
             cx += std::string(".") + kC[((swz3 >> 6) + 3) & 3];
             if ((w0 >> 7) & 1) cx = "abs(" + cx + ")";
@@ -240,7 +246,7 @@ void EmitAlu(Gen& g, uint32_t w0, uint32_t w1, uint32_t w2)
             case 22: e = "s = 1.0 / sqrt(x);"; break;
             case 23: case 24:
                 g.a0u = true;
-                e = std::string("a0 = int(max(-256.0, min(255.0, ") + (sop == 23 ? "floor(x + 0.5)" : "floor(x)") + "))); s = x >= y ? x : y;";
+                e = "a0 = " + A0De(g, sop == 23 ? "floor(x + 0.5)" : "floor(x)") + "; s = x >= y ? x : y;";
                 break;
             case 25: e = "s = x - y;"; break;
             case 42: case 43: e = "s = x * sb;"; break;
@@ -353,6 +359,7 @@ void EmitVFetch(Gen& g, uint32_t w0, uint32_t w1, uint32_t w2)
                    case 25: nd = 1; break; case 26: nd = 2; break; case 31: nd = 1; break; case 32: nd = 2; break;
                    default: g.bad = true; g.why = "formato de vertice " + std::to_string(fmt); return; }
     VSlot& sl = g.slots[k]; sl.k = k;
+    if (!g.hayPos && off == 0 && (fmt == 57 || fmt == 38 || fmt == 32)) { g.hayPos = true; g.pos = {k, stride, off, fmt, sgn, integer}; g.posSwz = swz; }   // 30GI: la posicion
     if (sl.stride && sl.stride != stride) { g.bad = true; g.why = "dos strides en la misma fetch constant"; return; }
     sl.stride = stride; sl.lo = std::min(sl.lo, off); sl.hi = std::max(sl.hi, off + nd);
     std::string K = std::to_string(k);
@@ -708,6 +715,15 @@ std::string GenFS(const std::vector<uint32_t>& ps, bool noAlphaTest = false, boo
             g.body.insert(f + lee.size(), "  if (!(r4.y > uC[3].x) && alphaFails(0.0)) discard;   // SOMBRAPRONTO\n");
             s += "  { float aw = 1.0001 * abs(vI[1].w), fu = max(-vI[1].z, max(abs(vI[1].x) - aw, abs(vI[1].y) - aw)); if (fu - abs(dFdx(fu)) - abs(dFdy(fu)) > 0.0 && alphaFails(0.0)) discard; }\n";
         }
+    }
+    // 30FU D: receptor de sombra (AEFEBD89): fuera del cono de la luz el alfa sale 0 (c253/c254 son literales del shader) pero se sabia
+    // tras 18 lecturas. Se sale al empezar, con 1,0001 de margen y solo si el grupo de 2x2 entero esta fuera (las lecturas usan las
+    // derivadas implicitas). OBLIVION_SOMBRACONO sin el bit 16 lo quita
+    static const bool kConoPs = [] { const char* e = std::getenv("OBLIVION_SOMBRACONO"); return !e || (std::atoi(e) & 16) != 0; }();
+    if (kConoPs && !noAlphaTest && alfa != kAlfaGen && (alfa & 15u) == 12u)
+    {
+        uint32_t h = 2166136261u; for (uint32_t x : ps) { h ^= x; h *= 16777619u; }
+        if (h == 0xAEFEBD89u) s += "  { float aw = 1.0001 * abs(vI[1].w), fu = max(-vI[1].z, max(abs(vI[1].x) - aw, abs(vI[1].y) - aw)); if (fu - abs(dFdx(fu)) - abs(dFdy(fu)) > 0.0 && alphaFails(0.0)) discard; }   // CONOPRONTO\n";
     }
     s += g.body;
     {   // 24BO: intensidad del bloom en el tono final del HDR (shader 81DB2866: O0 = escena*exposicion + r1.xzy, r1 = bloom).

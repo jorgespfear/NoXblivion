@@ -8,6 +8,7 @@
 #include "guest.h"
 #include "tapados.h"
 #include "pide.h"
+#include "escalon_manos.h"
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -22,6 +23,13 @@ namespace
 const int kNodos = [] { const char* e = std::getenv("OBLIVION_NODOS"); return e ? std::atoi(e) : 1; }();
 inline double LD(const uint8_t* base, uint32_t a) { const uint32_t u = PPC_LOAD_U32(a); float f; std::memcpy(&f, &u, 4); return f; }
 void Muestra(PPCContext& ctx, uint8_t* base, uint32_t nodo, uint32_t cu);
+// 30FL: esfera de un nodo (+264); el pintor, tras la suelta, la del arbol en primera persona sale de la copia (L la pone a 0 mientras la rehace)
+inline const uint8_t* Copiada(uint32_t ob) { return __builtin_expect(HayManos(), 0) ? EscManoEsfera(ob) : nullptr; }
+inline double LDE(const uint8_t* base, const uint8_t* e, uint32_t ob, uint32_t o)
+{
+    if (__builtin_expect(!e, 1)) return LD(base, ob + 264 + o);
+    uint32_t u; std::memcpy(&u, e + o, 4); u = __builtin_bswap32(u); float f; std::memcpy(&f, &u, 4); return f;
+}
 inline void Llama(PPCContext& ctx, uint8_t* base, uint32_t fn, uint32_t r3, uint32_t r4)
 {
     const uint32_t r1 = ctx.r1.u32; const uint64_t lr = ctx.lr;
@@ -38,6 +46,8 @@ inline void Recorta(PPCContext& ctx, uint8_t* base, uint32_t ob, uint32_t cu)
 {
     const uint32_t mask0 = PPC_LOAD_U32(cu + 140);
     if (!mask0) { Ver(ctx, base, ob, cu); return; }
+    // 30FL: el arbol en primera persona, tras la suelta, no se recorta por pantalla (los planos son de la camara viva, que L ya ha movido)
+    if (__builtin_expect(HayManos(), 0) && EscManoArbol(ob)) { PPC_STORE_U32(cu + 140, 0); Ver(ctx, base, ob, cu); PPC_STORE_U32(cu + 140, mask0); return; }
     const double ox = LD(base, ob + 264), oy = LD(base, ob + 268), oz = LD(base, ob + 272), rad = LD(base, ob + 276);
     uint32_t m = mask0;
     for (uint32_t i = 0; i < 6; i++)
@@ -55,7 +65,8 @@ inline void Recorta(PPCContext& ctx, uint8_t* base, uint32_t ob, uint32_t cu)
 }
 void Muestra(PPCContext& ctx, uint8_t* base, uint32_t n, uint32_t cu)
 {
-    if (LD(base, n + 276) == 0.0) return;
+    if (LDE(base, Copiada(n), n, 12) == 0.0) return;
+    if (__builtin_expect(Apunta(), 0)) EscPostApunta(base, n);   // 30FQ
     const uint32_t r1 = ctx.r1.u32; PPC_STORE_U32(r1 - 128, r1); ctx.r1.u32 = r1 - 128;
     const bool pide = PideHay();   // 30EK: 4 hijos por delante la esfera y los punteros; 2 por delante, lo que cuelga de ellos
     if (pide) for (uint32_t i = 0, c = PPC_LOAD_U16(n + 522), t = PPC_LOAD_U32(n + 516); i < c && i < 4; i++) if (const uint32_t h = PPC_LOAD_U32(t + 4 * i)) { PideEsfera(h); Pide(h); Pide(h + 512); }
@@ -78,7 +89,7 @@ std::atomic<uint64_t> g_clase[1024];   // tabla virtual << 32 | clase | 2 | resu
 std::atomic<long> g_n[6];   // 30EC: llamadas, sin subir; (modo 2) 30EC distintas; 30EB comprobadas, distintas
 inline void B16(const uint8_t* base, uint32_t a, uint8_t* o) { std::memcpy(o, base + a, 16); }
 }
-PPC_FUNC(sub_8259EE58) { if (!kNodos || !g_nodosOn) { __imp__sub_8259EE58(ctx, base); return; } Muestra(ctx, base, ctx.r3.u32, ctx.r4.u32); }
+PPC_FUNC(sub_8259EE58) { if ((!kNodos || !g_nodosOn) && !Copiada(ctx.r3.u32) && !Apunta()) { __imp__sub_8259EE58(ctx, base); return; } Muestra(ctx, base, ctx.r3.u32, ctx.r4.u32); }
 PPC_FUNC(sub_822C5660)
 {
     if (!kNodos || !g_nodosOn) { __imp__sub_822C5660(ctx, base); return; }

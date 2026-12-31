@@ -14,6 +14,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <malloc.h>   // 30GB: malloc_usable_size
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#elif defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 #include <mutex>
 #include <thread>
 #include <pthread.h>
@@ -28,6 +34,7 @@ void SetHostThreadId(uint32_t id);
 extern thread_local PPCContext* g_threadCtx;
 
 void XmaPumpAll();   // definida mas abajo (XMA)
+extern std::atomic<int> g_escJuegoParado; extern std::atomic<int64_t> g_escUltReparto;   // 30GA: escalon.cpp
 namespace
 {
 constexpr uint32_t kFrameSamples = 256, kChannels = 6, kRate = 48000;
@@ -99,11 +106,28 @@ void AudioThread()
 #else
     static const uint32_t kQueue = [] { const char* e = std::getenv("OBLIVION_AUDIO_COLA"); return e ? (uint32_t)std::max(2, std::atoi(e)) : 4u; }();
 #endif
+    // 30GA: con el reparto de nucleos, el sonido (mas prioritario y en el nucleo del juego) mezclaba 4 fotogramas seguidos cada vez que
+    // SDL pedia un bloque y congelaba la logica unos 6 ms. Ahora, por encima de kBajo, mezcla de uno en uno y solo mientras el juego esta
+    // parado esperando al pintor; con kBajo o menos, ya. OBLIVION_AUDIO_HUECO=0: como antes.
+    static const bool kHueco = [] { const char* e = std::getenv("OBLIVION_AUDIO_HUECO"); return !(e && std::atoi(e) == 0); }();
+    static const uint32_t kBajo = [] { const char* e = std::getenv("OBLIVION_AUDIO_BAJO"); return e ? (uint32_t)std::max(1, std::atoi(e)) : 6u; }();
+    uint32_t enHueco = 0, urgentes = 0, normales = 0, colaMin = ~0u;   // desde el ultimo informe
     for (;;)
     {
         if (out)
         {   // el ritmo lo marca la tarjeta de sonido
-            while (g_sdl.GetQueuedAudioSize(g_sdl.dev) > kQueue * frameBytes) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            for (;;)
+            {
+                const uint32_t bytes = g_sdl.GetQueuedAudioSize(g_sdl.dev);
+                if (g_frames > 100) colaMin = std::min(colaMin, bytes / frameBytes);
+                if (bytes > kQueue * frameBytes) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); continue; }
+                const int64_t ult = kHueco ? g_escUltReparto.load(std::memory_order_relaxed) : 0;
+                if (!ult || std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() - ult > 100000000)
+                { normales++; break; }   // sin reparto (menus, cargas, un nucleo)
+                if (bytes <= kBajo * frameBytes) { urgentes++; break; }
+                if (g_escJuegoParado.load(std::memory_order_relaxed)) { enHueco++; break; }
+                std::this_thread::sleep_for(std::chrono::microseconds(500));
+            }
         }
         else
         {
@@ -135,8 +159,10 @@ void AudioThread()
         if (f == 1 || f % 1875 == 0)   // ~cada 10 s
         {
             uint32_t pb = g_peakBits.exchange(0); float pk; std::memcpy(&pk, &pb, 4);
-            std::fprintf(stderr, "[audio] %llu fotogramas de audio, %llu entregados por el juego; ultimos 10 s: nivel maximo %.3f, %u fotogramas con sonido, %u veces sin datos en la tarjeta, %u entregados tarde, %u silencios de relleno\n",
-                         (unsigned long long)f, (unsigned long long)g_submits.load(), pk, g_nonSilent.exchange(0), g_underruns.exchange(0), g_lateFrames.exchange(0), g_silenceFill.exchange(0));
+            std::fprintf(stderr, "[audio] %llu fotogramas de audio, %llu entregados por el juego; ultimos 10 s: nivel maximo %.3f, %u fotogramas con sonido, %u veces sin datos en la tarjeta, %u entregados tarde, %u silencios de relleno; mezclados en hueco %u, urgentes %u, normales %u, cola minima %u\n",
+                         (unsigned long long)f, (unsigned long long)g_submits.load(), pk, g_nonSilent.exchange(0), g_underruns.exchange(0), g_lateFrames.exchange(0), g_silenceFill.exchange(0),
+                         enHueco, urgentes, normales, colaMin == ~0u ? 0u : colaMin);
+            enHueco = urgentes = normales = 0; colaMin = ~0u;
         }
     }
 }
@@ -160,7 +186,8 @@ GUEST_IMPORT(XAudioRegisterRenderDriverClient)
         pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, HostStackSize(false)); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
         pthread_t th; pthread_create(&th, &at, [](void*) -> void* {
 #ifdef __SWITCH__
-            { void SwitchPinThread(int, const char*); SwitchPinThread(2, "sonido"); } svcSetThreadPriority(CUR_THREAD_HANDLE, 59);   // 29DD: ejecuta codigo del juego
+            { void SwitchPinThread(int, const char*); SwitchPinThread(2, "sonido"); } { bool EscalonSolapa(); svcSetThreadPriority(CUR_THREAD_HANDLE, EscalonSolapa() ? 58 : 59); }   /* 30FC */
+            { void SwitchProfRegister(const char*); SwitchProfRegister("sonido"); }   // 30GA    // 29DD: ejecuta codigo del juego
 #endif
             AudioThread(); return nullptr; }, nullptr); pthread_attr_destroy(&at);
     }
@@ -273,8 +300,21 @@ static bool LoadFfmpeg()
     std::fprintf(stderr, "[xma] FFmpeg cargado: decodificador XMA listo\n");
     return true;
 }
+// 30GB: abrir un descodificador (avcodec_open2: tablas del MDCT; alloc_context3: 3,7 MB a cero) era el 4,7 % del hilo de sonido. Se
+// reutilizan. avcodec_flush_buffers NO deja el xma2 como nuevo (no toca flushed, trim, packet_done, los bits guardados...), asi que ademas
+// se restaura su estado privado a la foto tomada recien abierto. La foto guarda solo lo que no es cero. OBLIVION_XMARESERVA=0: como antes.
+// El xma2 descarta las 64 primeras muestras con avctx->internal->skip_samples, que solo pone si su AVFrame interno esta vacio: en uno
+// reutilizado no siempre (Switch, FFmpeg 7.1: 64 muestras de mas). Por eso con reserva el descarte se hace aqui (AV_CODEC_FLAG2_SKIP_MANUAL).
+struct XmaFoto { size_t total = 0, cabeza = 0, cola = 0; std::vector<std::pair<uint32_t, uint32_t>> tramos; std::vector<uint8_t> datos; };
+struct XmaGuardado { AVCodecContext* av; int ch, rate; XmaFoto foto; };
+static std::vector<XmaGuardado> g_reserva;   // (todo bajo g_xmaPumpMu)
+constexpr size_t kReservaMax = 8;
+static std::atomic<uint64_t> g_xmaNuevas{0}, g_xmaReusadas{0};
+static const bool kReserva = [] { const char* e = std::getenv("OBLIVION_XMARESERVA"); return !(e && std::atoi(e) == 0); }();
 struct XmaState
 {
+    XmaFoto foto;
+    int salto = 0;   // muestras que quedan por descartar al principio
     AVCodecContext* av = nullptr; AVPacket* pkt = nullptr; AVFrame* frm = nullptr;
     int ch = 0, rate = 0;
     uint32_t in0 = 0, in1 = 0, cur = 0, packet = 0, expectRead = 0xFFFFFFFFu;
@@ -284,49 +324,158 @@ struct XmaState
 };
 XmaState g_xs[kXmaContexts];
 static std::atomic<uint64_t> g_xmaLoops{0};
+static AVCodecContext* XmaCrea(int ch, int rate, bool original = !kReserva)
+{
+    const AVCodec* codec = g_ff.find_decoder(AV_CODEC_ID_XMA2);
+    if (!codec) { static int n = 0; if (n++ < 1) std::fprintf(stderr, "[xma] este FFmpeg no tiene decodificador XMA2\n"); return nullptr; }
+    AVCodecContext* av = g_ff.alloc_context3(codec);
+    av->sample_rate = rate;
+    g_ff.layout_default(&av->ch_layout, ch);
+    av->extradata = (uint8_t*)g_ff.malloc_(34 + AV_INPUT_BUFFER_PADDING_SIZE);
+    std::memset(av->extradata, 0, 34 + AV_INPUT_BUFFER_PADDING_SIZE);
+    av->extradata[0] = 1;   // XMA2WAVEFORMATEX: 1 flujo (num_streams, LE16), mascara de canales 0 = la de ch_layout
+    av->extradata_size = 34;
+    av->block_align = 2048;
+    if (!original) av->flags2 |= AV_CODEC_FLAG2_SKIP_MANUAL;   // libavcodec no recorta: XmaRecoge quita las 64 primeras
+    if (g_ff.open2(av, codec, nullptr) < 0) { std::fprintf(stderr, "[xma] no se pudo abrir el decodificador (%d canales, %d Hz)\n", ch, rate); g_ff.free_context(&av); return nullptr; }
+    return av;
+}
+// 30GB: el estado privado del xma2 son 8 flujos iguales y una cola; con 1 flujo (lo nuestro) solo se toca el primero y la cola.
+// Se comprueba que lo de en medio esta a cero; si no cuadra (otra version de FFmpeg), no se reutiliza.
+static XmaFoto XmaRetrata(AVCodecContext* av)
+{
+    XmaFoto f;
+    const uint8_t* p = (const uint8_t*)av->priv_data;
+    const size_t n = p ? malloc_usable_size(av->priv_data) : 0;
+    static bool dicho = false;
+    if (n < (1u << 20) || n > (16u << 20)) { if (!dicho) { dicho = true; std::fprintf(stderr, "[xma] sin reserva: estado privado de %zu bytes\n", n); } return f; }
+    const size_t cabeza = n / 8 + 512, cola = n - 16384;
+    for (size_t i = cabeza; i < cola; i++) if (p[i]) { if (!dicho) { dicho = true; std::fprintf(stderr, "[xma] sin reserva: el estado privado no es el esperado (byte %zu de %zu)\n", i, n); } return f; }
+    auto recoge = [&](size_t ini, size_t fin)
+    {
+        static const uint8_t cero[64] = {};
+        for (size_t i = ini; i < fin; i += 64)
+        {
+            const size_t l = std::min<size_t>(64, fin - i);
+            if (!std::memcmp(p + i, cero, l)) continue;
+            if (!f.tramos.empty() && f.tramos.back().first + f.tramos.back().second == i) f.tramos.back().second += (uint32_t)l;
+            else f.tramos.push_back({(uint32_t)i, (uint32_t)l});
+            f.datos.insert(f.datos.end(), p + i, p + i + l);
+        }
+    };
+    recoge(0, cabeza); recoge(cola, n);
+    f.total = n; f.cabeza = cabeza; f.cola = cola;
+    if (!dicho) { dicho = true; std::fprintf(stderr, "[xma] reserva de descodificadores: estado %zu KB, foto %zu bytes\n", n >> 10, f.datos.size()); }
+    return f;
+}
+static void XmaRestaura(AVCodecContext* av, const XmaFoto& f)
+{
+    g_ff.flush_buffers(av);   // colas de muestras y estado generico de libavcodec
+    uint8_t* p = (uint8_t*)av->priv_data;
+    std::memset(p, 0, f.cabeza); std::memset(p + f.cola, 0, f.total - f.cola);
+    size_t d = 0;
+    for (auto& t : f.tramos) { std::memcpy(p + t.first, f.datos.data() + d, t.second); d += t.second; }
+}
 static bool XmaOpen(XmaState& S, int ch, int rate)
 {
-    if (S.av) g_ff.free_context(&S.av);
-    const AVCodec* codec = g_ff.find_decoder(AV_CODEC_ID_XMA2);
-    if (!codec) { static int n = 0; if (n++ < 1) std::fprintf(stderr, "[xma] este FFmpeg no tiene decodificador XMA2\n"); return false; }
-    S.av = g_ff.alloc_context3(codec);
-    S.av->sample_rate = rate;
-    g_ff.layout_default(&S.av->ch_layout, ch);
-    S.av->extradata = (uint8_t*)g_ff.malloc_(34 + AV_INPUT_BUFFER_PADDING_SIZE);
-    std::memset(S.av->extradata, 0, 34 + AV_INPUT_BUFFER_PADDING_SIZE);
-    S.av->extradata[0] = 1;   // XMA2WAVEFORMATEX: 1 flujo (num_streams, LE16), mascara de canales 0 = la de ch_layout
-    S.av->extradata_size = 34;
-    S.av->block_align = 2048;
-    if (g_ff.open2(S.av, codec, nullptr) < 0) { std::fprintf(stderr, "[xma] no se pudo abrir el decodificador (%d canales, %d Hz)\n", ch, rate); g_ff.free_context(&S.av); return false; }
+    if (S.av && kReserva && S.foto.total && S.ch == ch && S.rate == rate) { XmaRestaura(S.av, S.foto); g_xmaReusadas++; }
+    else
+    {
+        // primero se coge de la reserva uno del formato nuevo y luego se deja el viejo. Llena, sale el que mas tiempo lleva: si no, un
+        // formato que no estuviera ya dentro no entraba nunca y se abria de verdad cada vez
+        XmaGuardado otro{nullptr, 0, 0, {}};
+        for (size_t i = 0; kReserva && i < g_reserva.size(); i++)
+            if (g_reserva[i].ch == ch && g_reserva[i].rate == rate) { otro = std::move(g_reserva[i]); g_reserva.erase(g_reserva.begin() + i); break; }
+        if (S.av && kReserva && S.foto.total)
+        {
+            if (g_reserva.size() >= kReservaMax) { g_ff.free_context(&g_reserva.front().av); g_reserva.erase(g_reserva.begin()); }
+            g_reserva.push_back({S.av, S.ch, S.rate, std::move(S.foto)}); S.av = nullptr;
+        }
+        if (S.av) g_ff.free_context(&S.av);
+        S.foto = XmaFoto();
+        if (otro.av) { S.av = otro.av; S.foto = std::move(otro.foto); XmaRestaura(S.av, S.foto); g_xmaReusadas++; }
+        if (!S.av)
+        {
+            if (!(S.av = XmaCrea(ch, rate))) return false;
+            g_xmaNuevas++;
+            if (kReserva) S.foto = XmaRetrata(S.av);
+        }
+    }
     if (!S.pkt) S.pkt = g_ff.packet_alloc();
     if (!S.frm) S.frm = g_ff.frame_alloc();
-    S.ch = ch; S.rate = rate;
+    S.ch = ch; S.rate = rate; S.salto = kReserva ? 64 : 0;
     return true;
 }
-// Recoge el PCM que el decodificador tenga listo y lo anade a S.pending.
-static void XmaCollect(XmaState& S)
+// Recoge el PCM que el decodificador tenga listo y lo anade a out (16 bits big-endian intercalado). La version de muestra en muestra
+static void XmaRecogeLento(AVCodecContext* av, AVFrame* frm, int ch, std::vector<uint8_t>& out, int desde)
 {
-    while (g_ff.receive_frame(S.av, S.frm) >= 0)
+    const int n = frm->nb_samples, nc = frm->ch_layout.nb_channels;
+    size_t o = out.size() - (size_t)(n - desde) * ch * 2;
+    for (int i = desde; i < n; i++)
+        for (int c = 0; c < ch; c++)
+        {
+            float f = 0;
+            if (frm->format == AV_SAMPLE_FMT_FLTP) f = ((const float*)frm->extended_data[c < nc ? c : 0])[i];
+            else if (frm->format == AV_SAMPLE_FMT_FLT) f = ((const float*)frm->data[0])[i * nc + (c < nc ? c : 0)];
+            int v = (int)std::lrint(std::fmax(-1.0f, std::fmin(1.0f, f)) * 32767.0f);
+            out[o++] = (uint8_t)(v >> 8); out[o++] = (uint8_t)v;   // big-endian
+        }
+}
+// 30GB: lo mismo de 8 en 8 (NEON / SSE2): mismo recorte (un NaN da 32767, como con fmin/fmax), mismo redondeo (el del modo actual, como lrint)
+#if defined(__ARM_NEON)
+static inline int16x8_t XmaOcho(const float* s)
+{
+    auto uno = [](float32x4_t v) { v = vminnmq_f32(vdupq_n_f32(1.0f), v); v = vmaxnmq_f32(vdupq_n_f32(-1.0f), v); return vcvtq_s32_f32(vrndiq_f32(vmulq_n_f32(v, 32767.0f))); };
+    return vreinterpretq_s16_u8(vrev16q_u8(vreinterpretq_u8_s16(vcombine_s16(vmovn_s32(uno(vld1q_f32(s))), vmovn_s32(uno(vld1q_f32(s + 4)))))));
+}
+#elif defined(__SSE2__)
+static inline __m128i XmaOcho(const float* s)
+{   // min/max devuelven el segundo si alguno es NaN: fmin(1, NaN) = 1 en libm, y fmax(-1, 1) = 1
+    auto uno = [](__m128 v) { const __m128 num = _mm_cmpord_ps(v, v); v = _mm_or_ps(_mm_and_ps(num, v), _mm_andnot_ps(num, _mm_set1_ps(1.0f))); v = _mm_max_ps(_mm_min_ps(v, _mm_set1_ps(1.0f)), _mm_set1_ps(-1.0f)); return _mm_cvtps_epi32(_mm_mul_ps(v, _mm_set1_ps(32767.0f))); };
+    const __m128i x = _mm_packs_epi32(uno(_mm_loadu_ps(s)), uno(_mm_loadu_ps(s + 4)));
+    return _mm_or_si128(_mm_slli_epi16(x, 8), _mm_srli_epi16(x, 8));
+}
+#endif
+static void XmaRecoge(AVCodecContext* av, AVFrame* frm, int ch, std::vector<uint8_t>& out, int& salto)
+{
+    while (g_ff.receive_frame(av, frm) >= 0)
     {
-        int n = S.frm->nb_samples, nc = S.frm->ch_layout.nb_channels;
-        size_t o = S.pending.size();
-        S.pending.resize(o + (size_t)n * S.ch * 2);
-        for (int i = 0; i < n; i++)
-            for (int c = 0; c < S.ch; c++)
+        const int n = frm->nb_samples, nc = frm->ch_layout.nb_channels;
+        const int d0 = std::min(salto, n); salto -= d0;
+        const size_t o = out.size();
+        out.resize(o + (size_t)(n - d0) * ch * 2);
+        int i = 0;
+#if defined(__ARM_NEON) || defined(__SSE2__)
+        if (kReserva && frm->format == AV_SAMPLE_FMT_FLTP && (ch == 1 || ch == 2))
+        {
+            uint8_t* d = out.data() + o;
+            const float* a = (const float*)frm->extended_data[0] + d0;
+            const float* b = (const float*)frm->extended_data[ch == 2 && nc > 1 ? 1 : 0] + d0;
+            for (; i + 8 <= n - d0; i += 8, d += 16 * ch)
             {
-                float f = 0;
-                if (S.frm->format == AV_SAMPLE_FMT_FLTP) f = ((const float*)S.frm->extended_data[c < nc ? c : 0])[i];
-                else if (S.frm->format == AV_SAMPLE_FMT_FLT) f = ((const float*)S.frm->data[0])[i * nc + (c < nc ? c : 0)];
-                int v = (int)std::lrint(std::fmax(-1.0f, std::fmin(1.0f, f)) * 32767.0f);
-                S.pending[o++] = (uint8_t)(v >> 8); S.pending[o++] = (uint8_t)v;   // big-endian
+#if defined(__ARM_NEON)
+                if (ch == 1) vst1q_s16((int16_t*)d, XmaOcho(a + i));
+                else { const int16x8x2_t par = {{XmaOcho(a + i), XmaOcho(b + i)}}; vst2q_s16((int16_t*)d, par); }
+#else
+                if (ch == 1) _mm_storeu_si128((__m128i*)d, XmaOcho(a + i));
+                else
+                {
+                    const __m128i x = XmaOcho(a + i), y = XmaOcho(b + i);
+                    _mm_storeu_si128((__m128i*)d, _mm_unpacklo_epi16(x, y)); _mm_storeu_si128((__m128i*)(d + 16), _mm_unpackhi_epi16(x, y));
+                }
+#endif
             }
+        }
+#endif
+        if (d0 + i < n) XmaRecogeLento(av, frm, ch, out, d0 + i);
     }
 }
+static void XmaCollect(XmaState& S) { XmaRecoge(S.av, S.frm, S.ch, S.pending, S.salto); }
 // Decodifica un paquete de 2 KB y anade el PCM a S.pending.
-static void XmaDecodePacket(XmaState& S, uint32_t guestAddr)
+static void XmaDecodePacket(XmaState& S, const uint8_t* origen)
 {
     static uint8_t buf[2048 + AV_INPUT_BUFFER_PADDING_SIZE];
-    std::memcpy(buf, g_base + guestAddr, 2048);
+    std::memcpy(buf, origen, 2048);
     std::memset(buf + 2048, 0, AV_INPUT_BUFFER_PADDING_SIZE);
     S.pkt->data = buf; S.pkt->size = 2048;
     if (g_ff.send_packet(S.av, S.pkt) < 0) { static int n = 0; if (n++ < 5) std::fprintf(stderr, "[xma] paquete rechazado\n"); }
@@ -334,7 +483,10 @@ static void XmaDecodePacket(XmaState& S, uint32_t guestAddr)
     XmaCollect(S);
 }
 // 29GJ: fin de un sonido con bucle: FFmpeg retiene ~4000 muestras (y recorta el relleno del final) hasta que se le avisa del fin.
-static void XmaDrain(XmaState& S) { g_ff.send_packet(S.av, nullptr); XmaCollect(S); }
+static void XmaDrain(XmaState& S)
+{
+    g_ff.send_packet(S.av, nullptr); XmaCollect(S);
+}
 // Un paso de un contexto: escribir lo pendiente en la salida y decodificar mas si hace falta.
 static void XmaStep(uint32_t c)
 {
@@ -433,7 +585,7 @@ static void XmaStep(uint32_t c)
             S.cur ^= 1; S.packet = 0; changed = true;
             continue;
         }
-        XmaDecodePacket(S, 0xA0000000u | ((ptr & 0x1FFFFFFF) + S.packet * 2048));
+        XmaDecodePacket(S, g_base + (0xA0000000u | ((ptr & 0x1FFFFFFF) + S.packet * 2048)));
         S.packet++; changed = true;
     }
     // escribir en el anillo de salida (bloques enteros)
@@ -505,7 +657,9 @@ static void XmaThread()
             lastReport = std::chrono::steady_clock::now();
             uint64_t p = 0, o = 0; int act = 0;
             for (auto& S : g_xs) { p += S.packets; o += S.bytesOut; if (S.av) act++; }
-            std::fprintf(stderr, "[xma] %d contextos activos, %llu paquetes decodificados, %llu KB de PCM entregados, %llu vueltas de bucle\n", act, (unsigned long long)p, (unsigned long long)(o >> 10), (unsigned long long)g_xmaLoops.load());
+            static uint64_t an = 0, ar = 0; const uint64_t nu = g_xmaNuevas.load(), re = g_xmaReusadas.load();
+            std::fprintf(stderr, "[xma] %d contextos activos, %llu paquetes decodificados, %llu KB de PCM entregados, %llu vueltas de bucle; en 10 s: %llu aperturas de verdad, %llu reutilizados\n", act, (unsigned long long)p, (unsigned long long)(o >> 10), (unsigned long long)g_xmaLoops.load(), (unsigned long long)(nu - an), (unsigned long long)(re - ar));
+            an = nu; ar = re;
         }
     }
 #else

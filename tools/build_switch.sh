@@ -54,6 +54,9 @@ CXXF="$ARCH $DEFS -std=gnu++20 -w ${EXTRA:-} -include $HERE/runtime/switch_compa
 echo "   codigo generado: $SRCGEN"
 python3 "$HERE/tools/switch_fold.py" "$SRCGEN" "$GEN"
 python3 "$HERE/tools/mitad.py" "$GEN"   # 30DH: lejanos a media velocidad (OBLIVION_MITAD)
+python3 "$HERE/tools/brazos.py" "$GEN"   # 30GE: brazos en primera persona con dos nucleos
+python3 "$HERE/tools/cursor.py" "$GEN"   # 30FC: el juego no limpia el cursor de dibujo con el pintor ocupado
+python3 "$HERE/tools/adelanta.py" "$GEN"   # 30FT: pedir por adelantado (OBLIVION_ADELANTA)
 PGOH=""; [ "$PGO" = no ] || PGOH="-$(echo "$PGOF" | md5sum | cut -c1-6)"; [ "$PGO" = use ] && { PGOH="$PGOH-$(cut -c1-8 "$PGODIR/listo")"; cp -u "$PGODIR"/*.gcda "$OBJ/"; }
 echo "== 1/3  codigo del juego (ARM64, $JOBS procesos; solo lo que cambio)"
 CTXH=$(md5sum "$GEN/ppc_context.h" "$HERE/runtime/switch_compat.h" | md5sum | cut -c1-8)

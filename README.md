@@ -1,6 +1,6 @@
 <p align="center"><img src="switch/icono/icono_1024.png" width="256" alt="NoXblivion"></p>
 
-# NoXblivion 1.4.1
+# NoXblivion 1.5
 
 **[English](#english) · [Castellano](#castellano)**
 
@@ -45,6 +45,7 @@ Highlights (some, such as adaptive resolution, exist in other ports in their own
 - **Selectable game language** without touching the original files (`oblivion/idiomas/<name>`).
 - **No fixed 30 fps cap**, up to 60 where the console allows it.
 - **Heavily optimised for the Switch CPU:** profile-guided build, direct guest memory access, registers as locals, inlined leaf functions.
+- **Two cores for the game:** it computes the next frame while the current one is being drawn (idea taken from viblivion; the code is our own).
 - **Shader cache on the SD card.** Also runs on PC (Linux/WSL) for debugging.
 
 ## Required game version
@@ -151,6 +152,14 @@ The result is `work/switch/oblivion.nro`. `build_uam_switch.sh` also needs `meso
 ## Status
 
 - Playable in everything tested so far (the whole game has not been completed): character creation, interiors, cities, exteriors, combat, saving and loading.
+- **1.5 compared with 1.4.1:**
+
+  | Place (same console, saves and settings) | 1.4.1 | 1.5 |
+  | --- | --- | --- |
+  | Imperial City, street, carrying a torch | 41.3 fps | **59.9 fps** |
+  | Open field by a river, ruins and mountains | 36.1 fps | **59.9 fps** |
+
+  Recommended preset, 720p, stock CPU (1020 MHz), GPU 460 MHz, memory 1600 MHz, dynamic resolution (50 % minimum), standing still, average of 1–2 minutes, one run each. Dynamic resolution settled at 84 % (city) and 55 % (river) in 1.5, against 100 % and 75 % in 1.4.1: part of the gain comes from there. Walking through a forest at night, 1.5 averaged 59.5 fps, with brief dips to about 51. Other places give other figures.
 - **1.4.1** fixes the character shadows that flickered in 1.4 (caused by *Repeat identical draws*; the option can stay on). If you use 1.4, please update.
 - **1.4 compared with 1.3.1**, same console, saves and settings (handheld speeds, stock CPU, 720p, *More fps* preset, standing still, average of about 70 s):
 
@@ -161,12 +170,12 @@ The result is `work/switch/oblivion.nro`. `build_uam_switch.sh` also needs `meso
 
   Curious fact: in that same street, 1.4 with everything at *Maximum quality* (37 fps) is still smoother than 1.3.1 was with its lightest preset (31–32 fps).
 - **Performance in earlier versions,** measured on a Switch with the GPU at 460 MHz (handheld), vsync on: in the Imperial City about 27–41 fps, usually at full resolution (1.0.9 needed 50–55 % at the same spot); interiors about 33–55 fps. Docked at 1080p with dynamic resolution, a crowded street (about 15 people) runs at about 30 fps with the stock CPU speed and about 35 at 1224 MHz (measured with 1.1 on a console with overclocked memory). In handheld at 1080p with dynamic resolution and stock speeds, one demanding street went from about 26 fps to about 31 in 1.1.1. In 1.2, outdoors at the same settings: a forest went from about 25 fps to about 31, and a field with tall grass from about 22 to about 32. It depends a lot on the place; the game's main CPU thread is usually the limit. With the "CPU speed" option at 1785 MHz a busy dungeon went from about 23 to about 35 fps (more heat, fan noise and battery use; the default stays at stock).
-- **Known issues:** the end of some short sounds can be lost, lip movement is not always right, there is a short pause (0.1–0.5 s) when entering new areas.
+- **Known issues:** lights can flicker on the walls inside some buildings (it will be fixed in a coming version; until then, turn off *Repeat identical draws*), the end of some short sounds can be lost, lip movement is not always right, there is a short pause (0.1–0.5 s) when entering new areas.
 - If it crashes, attach `SD:/oblivion/log.txt` to your report.
 
 ## Presets
 
-Choose one in the settings window ("Profile"). Changing any single option switches to *Custom*. The fps are those of version 1.4 in the crowded street above (one run each, two for *More fps*; other places give other figures).
+Choose one in the settings window ("Profile"). Changing any single option switches to *Custom*. The fps were measured with version 1.4 in the crowded street above; 1.5 is faster, but the presets have not been measured again (one run each, two for *More fps*; other places give other figures).
 
 | Preset | What it does | fps |
 | --- | --- | --- |
@@ -176,6 +185,24 @@ Choose one in the settings window ("Profile"). Changing any single option switch
 | Better quality | Medium draw distance, up to 4 character shadows, resolution never below 70 % | 42 |
 | Maximum quality | Far draw distance, up to 8 character shadows, full resolution, distant people at full rate | 37 |
 | Original Xbox 360 | The Xbox 360 distances, shadows and reflections, full resolution | 47 |
+
+### New in 1.5: advanced options
+
+| New option (Advanced settings) | What it does |
+| --- | --- |
+| **Two cores** | The game computes the next frame while drawing the current one |
+| **Mix sound in idle gaps** | Sound is mixed while the game waits, so it does not stall it |
+| **Lighter texture checks** | Textures and meshes that do not change are checked a piece at a time |
+| **Skip what is out of view** | While turning, does not draw what never reaches the screen or the torch light |
+| **Update lights in turns** | Torch light rechecks what it reaches less often |
+| **Stable dynamic resolution** | Keeps some headroom to hold 60 fps |
+| **Catch up after slow frames** | After a slow frame the next ones run faster (controls may feel slightly delayed) |
+| **Water reflection only when visible** | No reflection is drawn when no water is on screen |
+| **Simplified water reflection** | The reflection skips tiny things, fog and ground layers |
+| **Alternate water reflection** | The reflection updates at 30 per second while the camera barely turns |
+| **Simplified distant mountains** | Far mountains are drawn with fewer triangles |
+
+All of them are on by default. *Maximum quality* and *Original Xbox 360* leave out the last three; *Original Xbox 360* also leaves out *Update lights in turns* and *Water reflection only when visible*. Each one can be turned off separately.
 
 ## Contents
 
@@ -190,6 +217,10 @@ Choose one in the settings window ("Profile"). Changing any single option switch
 | [`sd/`](sd) | Sample `config.txt` |
 | [`switch/icono/`](switch/icono) | Original project icon |
 | [`docs/`](docs) | deko3d engine notes (Spanish) |
+
+## License
+
+The code can be read and studied, and you can build it for your own personal use, but it may not be copied directly into other projects or redistributed without permission. See [`LICENSE.md`](LICENSE.md). Third-party parts keep their own licenses.
 
 <a id="thanks"></a>
 ## Thanks
@@ -260,6 +291,7 @@ Características destacadas (algunas, como la resolución adaptable, también ex
 - **Idioma del juego a elegir** sin tocar los ficheros originales (`oblivion/idiomas/<nombre>`).
 - **Sin límite fijo de 30 fps:** hasta 60 donde la consola llega.
 - **Muy optimizado para el procesador de la Switch:** compilación guiada por perfil, acceso directo a la memoria del juego, registros como variables locales y funciones pequeñas integradas.
+- **Dos núcleos para el juego:** calcula la imagen siguiente mientras se dibuja la actual (idea tomada de viblivion; el código es propio).
 - **Shaders guardados en la SD:** no se compilan de nuevo en cada partida.
 - **También funciona en PC** (Linux/WSL), lo que permite depurar sin la consola.
 
@@ -392,6 +424,14 @@ bash tools/build_switch.sh work
 ## Estado
 
 - Jugable en todo lo probado (no se ha completado el juego entero): creación de personaje, interiores, ciudades, exteriores, combate, guardar y cargar.
+- **La 1.5 comparada con la 1.4.1:**
+
+  | Sitio (misma consola, partidas y ajustes) | 1.4.1 | 1.5 |
+  | --- | --- | --- |
+  | Ciudad Imperial, calle, con antorcha en la mano | 41,3 fps | **59,9 fps** |
+  | Campo abierto junto a un río, con ruinas y montañas | 36,1 fps | **59,9 fps** |
+
+  Perfil Recomendado, 720p, procesador normal (1020 MHz), gráfica a 460 MHz, memoria a 1600 MHz, resolución dinámica (mínimo 50 %), quieto, media de 1–2 minutos, una pasada de cada. La resolución dinámica se quedó en el 84 % (ciudad) y el 55 % (río) con la 1.5, frente al 100 % y el 75 % con la 1.4.1: parte de la mejora sale de ahí. Andando por un bosque de noche, la 1.5 dio 59,5 fps de media, con bajones breves a unos 51. En otros sitios saldrán otras cifras.
 - **La 1.4.1** arregla las sombras de los personajes, que parpadeaban en la 1.4 (la causa era *Repetir dibujos iguales*; la opción puede seguir activada). Si usas la 1.4, actualiza.
 - **La 1.4 comparada con la 1.3.1**, con la misma consola, partidas y ajustes (velocidades de portátil, procesador normal, 720p, perfil *Más fps*, quieto, media de unos 70 s):
 
@@ -402,12 +442,12 @@ bash tools/build_switch.sh work
 
   Dato curioso: en esa misma calle, la 1.4 con todo en *Máxima calidad* (37 fps) va más fluida que la 1.3.1 con su perfil más ligero (31–32 fps).
 - **Rendimiento en versiones anteriores,** medido en una Switch con la gráfica a 460 MHz (portátil) y sincronización vertical: en la Ciudad Imperial unos 27–41 fps, normalmente a resolución completa (la 1.0.9 necesitaba bajar al 50–55 % en el mismo punto); interiores unos 33–55 fps. En la base a 1080p con resolución dinámica, una calle llena (unas 15 personas) va a unos 30 fps con el procesador a su velocidad normal y a unos 35 a 1224 MHz (medido con la 1.1 en una consola con la memoria acelerada). En portátil a 1080p con resolución dinámica y velocidades normales, una calle exigente pasó de unos 26 fps a unos 31 en la 1.1.1. En la 1.2, en exteriores con los mismos ajustes: un bosque pasó de unos 25 fps a unos 31, y un prado de hierba alta de unos 22 a unos 32. Depende mucho del sitio; casi siempre limita el hilo principal del juego en el procesador. Con la opción «Procesador» a 1785 MHz, una mazmorra cargada pasó de unos 23 a unos 35 fps (más calor, ruido del ventilador y gasto de batería; de serie sigue en la velocidad normal).
-- **Fallos conocidos:** se puede perder el final de algunos sonidos cortos, los labios no siempre van bien, hay una pausa corta (0,1–0,5 s) al entrar en zonas nuevas.
+- **Fallos conocidos:** las luces pueden parpadear en las paredes de algunos interiores (se arreglará en una próxima versión; mientras tanto, desactiva *Repetir dibujos iguales*), se puede perder el final de algunos sonidos cortos, los labios no siempre van bien, hay una pausa corta (0,1–0,5 s) al entrar en zonas nuevas.
 - Si se cierra, adjunta `SD:/oblivion/log.txt` al informar.
 
 ## Perfiles
 
-Se eligen en la ventana de configuración («Perfil»). Si cambias una opción suelta, pasa a *Personalizado*. Los fps son los de la versión 1.4 en la calle con gente de arriba (una pasada de cada uno, dos de *Más fps*; en otros sitios saldrán otras cifras).
+Se eligen en la ventana de configuración («Perfil»). Si cambias una opción suelta, pasa a *Personalizado*. Los fps se midieron con la versión 1.4 en la calle con gente de arriba; la 1.5 va más fluida, pero no se han vuelto a medir los perfiles (una pasada de cada uno, dos de *Más fps*; en otros sitios saldrán otras cifras).
 
 | Perfil | Qué hace | fps |
 | --- | --- | --- |
@@ -417,6 +457,24 @@ Se eligen en la ventana de configuración («Perfil»). Si cambias una opción s
 | Más calidad | Distancia de dibujado media, hasta 4 sombras de personajes, resolución nunca por debajo del 70 % | 42 |
 | Máxima calidad | Distancia de dibujado lejana, hasta 8 sombras de personajes, resolución completa, la gente lejana a velocidad completa | 37 |
 | Xbox 360 original | Las distancias, sombras y reflejos de la Xbox 360, a resolución completa | 47 |
+
+### Nuevo en la 1.5: opciones avanzadas
+
+| Opción nueva (Ajustes avanzados) | Qué hace |
+| --- | --- |
+| **Dos núcleos** | El juego calcula la imagen siguiente mientras dibuja la actual |
+| **Sonido en los huecos** | El sonido se mezcla mientras el juego espera, para no frenarlo |
+| **Comprobar menos texturas** | Las texturas y mallas que no cambian se comprueban por partes |
+| **Descartar lo que queda fuera de la vista** | Al girar no dibuja lo que no llega a la pantalla ni a la luz de la antorcha |
+| **Repasar luces por turnos** | La luz de las antorchas revisa a quién alumbra menos veces |
+| **Resolución dinámica estable** | Deja un margen para mantener los 60 fps |
+| **Recuperar el ritmo** | Tras una imagen lenta, las siguientes van más deprisa (el mando puede notarse con algo de retraso) |
+| **Reflejo del agua solo si se ve** | No pinta el reflejo si no hay agua en pantalla |
+| **Reflejo del agua simplificado** | El reflejo no pinta lo diminuto, la niebla ni las capas del suelo |
+| **Reflejo del agua por turnos** | El reflejo se actualiza a 30 por segundo si la cámara casi no gira |
+| **Montañas lejanas simplificadas** | Las montañas del fondo se dibujan con menos triángulos |
+
+Todas vienen activadas. *Máxima calidad* y *Xbox 360 original* dejan fuera las tres últimas; *Xbox 360 original* deja fuera también *Repasar luces por turnos* y *Reflejo del agua solo si se ve*. Cada una se puede desactivar por separado.
 
 ## Contenido del repositorio
 
@@ -431,6 +489,10 @@ Se eligen en la ventana de configuración («Perfil»). Si cambias una opción s
 | [`sd/`](sd) | `config.txt` de ejemplo |
 | [`switch/icono/`](switch/icono) | Icono original del proyecto |
 | [`docs/`](docs) | Notas del motor deko3d |
+
+## Licencia
+
+El código se puede mirar y estudiar, y puedes compilarlo para tu uso personal, pero no copiarlo directamente en otros proyectos ni redistribuirlo sin permiso. Ver [`LICENSE.md`](LICENSE.md). Las partes de terceros conservan su propia licencia.
 
 <a id="agradecimientos"></a>
 ## Agradecimientos

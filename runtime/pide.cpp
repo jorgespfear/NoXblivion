@@ -5,6 +5,7 @@
 //  - hijos de los nodos: dibujar (nodos.cpp), actualizar (sub_8259F148, debug_hooks.cpp) y sombras (caras_sombras.cpp);
 //  - texturas de una pasada (sub_82760160, debug_hooks.cpp); huesos que mueve un controlador (sub_821A9AF0) y personajes cercanos (sub_8242F918), aqui.
 #include "pide.h"
+#include "adelanta.h"
 #include <cstdlib>
 bool g_pideOn = true;
 extern const bool kPide = [] { const char* e = std::getenv("OBLIVION_PIDE"); return !e || std::atoi(e) != 0; }();
@@ -17,7 +18,7 @@ void PideLote(const uint8_t* base, uint32_t nodo)
         uint32_t a[N], b[N], c[N]; int n = 0;
         for (; nodo && n < N; nodo = PPC_LOAD_U32(nodo)) if (const uint32_t p = PPC_LOAD_U32(nodo + 8)) { a[n++] = p; Pide(p); }
         int m = 0;
-        for (int i = 0; i < n; i++) if (const uint32_t g = PPC_LOAD_U32(a[i])) { b[m++] = g; Pide(g + 420); Pide(g + 520); Pide2(g); Pide2(g + 352); }
+        for (int i = 0; i < n; i++) if (const uint32_t g = PPC_LOAD_U32(a[i])) { b[m++] = g; TapAdelanta(g); Adel(g + 264); Pide(g + 420); Pide(g + 520); Pide2(g); Pide2(g + 352); }
         for (int i = 0; i < m; i++)
         {
             const uint32_t l = PPC_LOAD_U32(b[i] + 420), d = PPC_LOAD_U32(b[i] + 520), s = PPC_LOAD_U32(b[i] + 528);

@@ -13,6 +13,7 @@
 #include "glfn.h"
 #include "switch_uam.h"
 #include "dk_adapt.h"
+#include "texdes.h"   // 30GS
 #include <switch.h>
 #include <sys/stat.h>
 #include <algorithm>
@@ -174,6 +175,7 @@ int TexDesc(Tex& t, uint32_t sw = 0x688)
     if (!t.has) return 0;
     if (t.descDirty || t.desc <= 0)
     {
+        const td::T td_(td::DESCR);   // 30GS
         for (auto& a : t.alt) FreeImgDesc(a.second);
         t.alt.clear();
         FreeImgDesc(t.desc);
@@ -286,6 +288,7 @@ void MakeImage(Tex& t, uint32_t w, uint32_t h, uint32_t levels, DkImageFormat f)
     }
     dk::ImageLayout l;
     {
+        const td::T td_(td::IMAGEN);   // 30GS
         dk::ImageLayoutMaker mk{dkc::Dev()}; mk.setFormat(f).setDimensions(w, h).setMipLevels(levels);
         static const bool kTile = [] { const char* e = std::getenv("OBLIVION_DKTESELA"); return !(e && std::atoi(e) == 0); }();
         if (IsBC(f) && kTile)
@@ -299,6 +302,7 @@ void MakeImage(Tex& t, uint32_t w, uint32_t h, uint32_t levels, DkImageFormat f)
         else mk.setFlags(flags);
         mk.initialize(l);
     }
+    const td::T tm_(td::MEMORIA);   // 30GS (hasta el final: reservar e iniciar la imagen)
     {   // 29GN: al cargar una zona se crean ~200 MB de texturas en un solo "fotograma": cada 32 MB se mira si queda memoria
         static size_t made = 0; made += (size_t)l.getSize();
         if (made >= (32u << 20)) { made = 0; if (::SwHeapTight() && ::g_lowMemEvict) { ::g_lowMemEvict(96u << 20, 20); dkc::WaitSub(dkc::Submit()); } }
@@ -321,12 +325,13 @@ void Upload(Tex& t, uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32_t
     g_texUpN++; g_texUpB += (uint64_t)dstRow * h;   // 29IA
     const bool swapRB = fmt == GL_BGRA;
     dk::ImageView v{t.img}; v.setMipLevels(level, 1);
-    dkc::g_nSubidas++; if (g_drawnSinceBarrier || g_blitPending) { dkc::g_nBarDibujo++; Barrier(1); }   // los dibujos anteriores pueden estar leyendo la imagen todavia
+    { const td::T to_(td::ORDENES); dkc::g_nSubidas++; if (g_drawnSinceBarrier || g_blitPending) { dkc::g_nBarDibujo++; Barrier(1); } }   // los dibujos anteriores pueden estar leyendo la imagen todavia
     g_needBarrier = true;                 // y el siguiente dibujo debe esperar a la copia
     dk::CmdBuf cmd = dkc::Cmd();
     for (uint32_t r0 = 0; r0 < h;)
     {
         uint32_t rows = std::max<uint32_t>(1, std::min<uint32_t>(h - r0, ((1u << 20) - 512) / std::max<uint32_t>(dstRow, 1)));
+        const td::T tc_(td::COPIA);   // 30GS
         uint8_t* cpu; DkGpuAddr gpu;
         if (!dkc::Transient(rows * dstRow, 256, cpu, gpu)) { std::fprintf(stderr, "[dkgl] fila de textura demasiado grande (%u bytes)\n", dstRow); return; }
         for (uint32_t r = 0; r < rows; r++)
@@ -1067,6 +1072,25 @@ void DrawElements(GLenum mode, GLsizei count, GLenum type, const void* off)
     if (dkc::g_dmOn) dkc::DrawMark(0, (uint32_t)count);
     SerialAfterDraw();
 }
+// 30GV: varios tramos de la misma lista de indices con un solo cambio de estado (terreno lejano por cuadros)
+void DrawRangos(unsigned type, const void* off, const int* first, const int* count, int n)
+{
+    Dbg("dkgl: DrawRangos %d", n);
+    if (type != GL_UNSIGNED_SHORT || n <= 0) return;
+    CheckAttrAddrs();
+    if (!ApplyDraw()) return;
+    DkGpuAddr ib = BufAddr(g_bElement);
+    if (!ib) return;
+    dk::CmdBuf cmd = dkc::Cmd();
+    cmd.bindIdxBuffer(DkIdxFormat_Uint16, ib + (uintptr_t)off);
+    static const uint32_t kCull[2] = {(1u << 29) | (1u << 16) | (0x1940u >> 2), 0x11111000u}, kClip[2] = {kCull[0], 0u};
+    if (g_planosCull) cmd.replayCmds(dk::detail::ArrayProxy<uint32_t const>(2, kCull));
+    uint32_t tot = 0;
+    for (int i = 0; i < n; i++) { cmd.drawIndexed(DkPrimitive_Triangles, (uint32_t)count[i], 1, (uint32_t)first[i], 0, 0); tot += (uint32_t)count[i]; }
+    if (g_planosCull) cmd.replayCmds(dk::detail::ArrayProxy<uint32_t const>(2, kClip));
+    if (dkc::g_dmOn) dkc::DrawMark(0, tot);
+    SerialAfterDraw();
+}
 void DrawArrays(GLenum mode, GLint first, GLsizei count)
 {
     Dbg("dkgl: DrawArrays");
@@ -1124,12 +1148,13 @@ void CompressedTexImage2D(GLenum, GLint level, GLenum ifmt, GLsizei w, GLsizei h
     if ((size_t)size < (size_t)row * bh) return;
     g_texUpN++; g_texUpB += (uint64_t)row * bh;   // 29IA
     dk::ImageView v{t->img}; v.setMipLevels(level, 1);
-    dkc::g_nSubidas++; if (g_drawnSinceBarrier || g_blitPending) { dkc::g_nBarDibujo++; Barrier(1); }
+    { const td::T to_(td::ORDENES); dkc::g_nSubidas++; if (g_drawnSinceBarrier || g_blitPending) { dkc::g_nBarDibujo++; Barrier(1); } }
     g_needBarrier = true;
     dk::CmdBuf cmd = dkc::Cmd();
     for (uint32_t r0 = 0; r0 < bh;)
     {
         const uint32_t rows = std::max<uint32_t>(1, std::min<uint32_t>(bh - r0, ((1u << 20) - 512) / row));
+        const td::T tc_(td::COPIA);   // 30GS
         uint8_t* cpu; DkGpuAddr gpu;
         if (!dkc::Transient(rows * row, 256, cpu, gpu)) { std::fprintf(stderr, "[dkgl] fila de bloques demasiado grande (%u bytes)\n", row); return; }
         std::memcpy(cpu, (const uint8_t*)data + (size_t)r0 * row, (size_t)rows * row);
@@ -1542,6 +1567,10 @@ void PrecompileReport(int total, int fed)
 {
     std::fprintf(stderr, "[shaders] precompilacion del paquete: %d de %d revisados; %ld compilados, %ld ya estaban, %ld fallos\n", fed, total, g_shPreDone, g_shPreHave, g_shPreFail);
 }
+void DesMs(double* v)   // 30GS: shaders leidos o compilados aqui y esperas a la GPU
+{
+    v[0] = g_msLoad + g_msCompile - g_msAsync; v[1] = dkc::g_msFenceRing; v[2] = dkc::g_msFenceOther; v[3] = dkc::g_msPres; v[4] = dkc::g_msAcq; v[5] = dkc::g_msRead; v[6] = dkc::g_msCola;
+}
 // 29HZ: tirones. Un fotograma de mas de 150 ms se apunta con lo que hicieron los shaders en el (hasta 300 lineas).
 unsigned SwapBuffers(void*, void*)
 {
@@ -1572,4 +1601,5 @@ bool Init()
     return InitTables();
 }
 }  // namespace dkgl
+void DkDesMs(double* v) { dkgl::DesMs(v); }   // 30GS (para [texdes], gpu_gl_impl.h)
 #endif

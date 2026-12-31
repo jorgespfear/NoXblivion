@@ -1,5 +1,7 @@
 // Objetos de sincronización, esperas e hilos (xboxkrnl: Nt*/Ke*/Ex*/Ob*).
 // Cada hilo del invitado es un hilo real del anfitrión con su propio contexto de CPU recompilado.
+#include <string>
+#include <set>
 #include <span>
 #include "kobj.h"
 
@@ -235,12 +237,19 @@ static uint32_t WaitFor(std::span<std::shared_ptr<KObj>> objs,   // 30EJ: antes 
     }
 }
 
+// 30FH (solo binario de tortura): quien usa un manejador. OBLIVION_OBJLOG=<hex> (10A8). Apunta cada (operacion, hilo, pila)
+// distinto y guarda los ultimos 96 usos, que se vuelcan en un atasco (ObjLogVuelca, desde Vigilante)
+#define OBJLOG(op, h, ...) do { } while (0)
+#define OBJLOG_PTR(op, o) do { } while (0)
+#define OBJLOG_NUEVO(op, h) do { } while (0)
+
 // NTSTATUS KeWaitForSingleObject(void* object, reason, mode, alertable, LARGE_INTEGER* timeout)
 GUEST_IMPORT(KeWaitForSingleObject)
 {
     TRACE_IMPORT("KeWaitForSingleObject");
     std::vector<std::shared_ptr<KObj>> v{ GuestObjectAt(ctx.r3.u32) };
     uint32_t objAddr = ctx.r3.u32, timeoutPtr = ctx.r7.u32;
+    OBJLOG_PTR("KeWait", v[0]);
     { WAIT_TAG(objAddr); ctx.r3.u64 = WaitFor(v, false, timeoutPtr); }
     static std::atomic<uint64_t> nw{0};
     uint64_t k = ++nw;
@@ -260,7 +269,10 @@ GUEST_IMPORT(NtWaitForSingleObjectEx)
     auto o = HandleGet(ctx.r3.u32);
     if (!o) { ctx.r3.u64 = STATUS_INVALID_PARAMETER; return; }
     WAIT_TAG(ctx.r3.u32);
-    ctx.r3.u64 = WaitFor(std::span<std::shared_ptr<KObj>>(&o, 1), false, ctx.r6.u32);
+    const uint32_t h = ctx.r3.u32, to = ctx.r6.u32; (void)h;
+    OBJLOG("entra", h, to);
+    ctx.r3.u64 = WaitFor(std::span<std::shared_ptr<KObj>>(&o, 1), false, to);
+    OBJLOG("sale", h, to, (uint32_t)ctx.r3.u32);
 }
 
 // NTSTATUS NtWaitForMultipleObjectsEx(count, HANDLE* handles, waitType(0 = todos, 1 = cualquiera), mode, alertable, timeout)
@@ -275,6 +287,7 @@ GUEST_IMPORT(NtWaitForMultipleObjectsEx)
         if (!o) { ctx.r3.u64 = STATUS_INVALID_PARAMETER; return; }
         v.push_back(o);
     }
+    for (uint32_t i = 0; i < count; i++) OBJLOG("esperaM", GLoad32(handles + i * 4));
     WAIT_TAG(count == 0 ? 0u : GLoad32(handles));
     ctx.r3.u64 = WaitFor(v, ctx.r5.u32 == 0, ctx.r8.u32);
 }
@@ -288,7 +301,8 @@ GUEST_IMPORT(NtCreateEvent)
     o->type = KObj::Event;
     o->manual = ctx.r5.u32 == 0;
     o->signaled = (ctx.r6.u32 & 0xFF) != 0;
-    GStore32(ctx.r3.u32, HandleAdd(o));
+    const uint32_t hn = HandleAdd(o); GStore32(ctx.r3.u32, hn);
+    OBJLOG_NUEVO("crea", hn);
     ctx.r3.u64 = STATUS_SUCCESS;
 }
 
@@ -298,6 +312,7 @@ GUEST_IMPORT(NtSetEvent)
     TRACE_IMPORT("NtSetEvent");
     auto o = HandleGet(ctx.r3.u32);
     if (!o) { ctx.r3.u64 = STATUS_INVALID_PARAMETER; return; }
+    OBJLOG("suelta", ctx.r3.u32);
     { KLockWake g; if (ctx.r4.u32) GStore32(ctx.r4.u32, o->signaled); o->signaled = true; SyncToGuest(*o); KObjWake(*o); }
     ctx.r3.u64 = STATUS_SUCCESS;
 }
@@ -307,6 +322,7 @@ GUEST_IMPORT(KeSetEvent)
 {
     TRACE_IMPORT("KeSetEvent");
     auto o = GuestObjectAt(ctx.r3.u32);
+    OBJLOG_PTR("KeSetEvent", o);
     uint32_t prev;
     { KLockWake g; prev = o->signaled; o->signaled = true; SyncToGuest(*o); KObjWake(*o); }
     ctx.r3.u64 = prev;
@@ -317,6 +333,7 @@ GUEST_IMPORT(KeResetEvent)
 {
     TRACE_IMPORT("KeResetEvent");
     auto o = GuestObjectAt(ctx.r3.u32);
+    OBJLOG_PTR("KeResetEvent", o);
     std::lock_guard<std::mutex> g(g_kobjMutex);
     ctx.r3.u64 = o->signaled;
     o->signaled = false;
@@ -332,13 +349,15 @@ GUEST_IMPORT(NtCreateSemaphore)
     o->type = KObj::Semaphore;
     o->count = (int32_t)ctx.r5.u32;
     o->limit = (int32_t)ctx.r6.u32;
-    GStore32(ctx.r3.u32, HandleAdd(o));
+    const uint32_t hn = HandleAdd(o); GStore32(ctx.r3.u32, hn);
+    OBJLOG_NUEVO("crea", hn);
     ctx.r3.u64 = STATUS_SUCCESS;
 }
 
 // NTSTATUS NtReleaseSemaphore(HANDLE h, LONG releaseCount, LONG* previousCount)
 GUEST_IMPORT(NtReleaseSemaphore)
 {
+    OBJLOG("suelta", ctx.r3.u32);
     TRACE_IMPORT("NtReleaseSemaphore");
     auto o = HandleGet(ctx.r3.u32);
     if (!o) { ctx.r3.u64 = STATUS_INVALID_PARAMETER; return; }
@@ -359,13 +378,15 @@ GUEST_IMPORT(NtCreateMutant)
     auto o = std::make_shared<KObj>();
     o->type = KObj::Mutant;
     if (ctx.r5.u32 & 0xFF) { o->owner = t_threadId; o->recursion = 1; }
-    GStore32(ctx.r3.u32, HandleAdd(o));
+    const uint32_t hn = HandleAdd(o); GStore32(ctx.r3.u32, hn);
+    OBJLOG_NUEVO("crea", hn);
     ctx.r3.u64 = STATUS_SUCCESS;
 }
 
 // NTSTATUS NtReleaseMutant(HANDLE h, LONG* previousCount)
 GUEST_IMPORT(NtReleaseMutant)
 {
+    OBJLOG("suelta", ctx.r3.u32);
     TRACE_IMPORT("NtReleaseMutant");
     auto o = HandleGet(ctx.r3.u32);
     if (!o) { ctx.r3.u64 = STATUS_INVALID_PARAMETER; return; }
@@ -381,6 +402,7 @@ GUEST_IMPORT(NtReleaseMutant)
 // ---- Manejadores y referencias ---------------------------------------------------------------
 GUEST_IMPORT(NtClose)
 {
+    OBJLOG("cierra", ctx.r3.u32);
     TRACE_IMPORT("NtClose");
     // 23BG: los pseudo-manejadores (-1 proceso actual, -2 hilo actual) se "cierran" sin error. Al guardar partida el juego
     // cierra -1; el error quedaba como "ultimo error" (GetLastError) y el juego daba el guardado por fallido.
@@ -391,6 +413,7 @@ GUEST_IMPORT(NtClose)
 // NTSTATUS NtDuplicateObject(HANDLE source, HANDLE* target, DWORD options)
 GUEST_IMPORT(NtDuplicateObject)
 {
+    OBJLOG("duplica", ctx.r3.u32);
     TRACE_IMPORT("NtDuplicateObject");
     auto o = HandleGet(ctx.r3.u32);
     if (!o) { ctx.r3.u64 = STATUS_INVALID_PARAMETER; return; }
@@ -403,6 +426,7 @@ GUEST_IMPORT(NtDuplicateObject)
 // Se entrega un puntero del invitado con cabecera DISPATCHER_HEADER ligado al mismo objeto.
 GUEST_IMPORT(ObReferenceObjectByHandle)
 {
+    OBJLOG("referencia", ctx.r3.u32);
     TRACE_IMPORT("ObReferenceObjectByHandle");
     auto o = HandleGet(ctx.r3.u32);
     if (!o) { ctx.r3.u64 = STATUS_INVALID_PARAMETER; return; }

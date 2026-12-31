@@ -22,6 +22,7 @@ call = re.compile(r'\b(?:SWL_|SWH_)?(_*\w+?)\(ctx, base\);')
 fre = re.compile(r'^PPC_FUNC_IMPL\(__imp__(\w+)\) \{\n(.*?)^\}\n', re.M | re.S)
 hooks = set()
 for f in glob.glob(rtdir + '/*.cpp') + glob.glob(rtdir + '/*.h'):
+    if os.path.basename(f).startswith('escalon'): continue   # 30FF: ganchos que pasan ctx intacto (leen r3/r4, que la original ya lee)
     t = open(f, errors='replace').read()
     hooks |= set(re.findall(r'\b(sub_8[0-9A-F]{7})\b', t))          # de sobra: cualquier funcion que el entorno nombre
 if APL:

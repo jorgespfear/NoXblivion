@@ -41,7 +41,7 @@ void Present();                                              // envia y presenta
 extern uint32_t g_outW, g_outH;                              // 30AW: tamano de las imagenes de la pantalla (OBLIVION_SALIDA)
 bool Docked();                                               // en la base
 bool SetOutput(uint32_t w, uint32_t h);                      // entre fotogramas: rehace las imagenes de la pantalla a otro tamano
-extern double g_msPres, g_msAcq, g_msFenceRing, g_msFenceOther, g_msRead;   // 29EG: esperas medidas (las suma dkgl)
+extern double g_msPres, g_msAcq, g_msFenceRing, g_msFenceOther, g_msRead, g_msCola;   // 29EG: esperas medidas (las suma dkgl)
 extern uint64_t g_nBarreras, g_nBarDibujo, g_nSubidas, g_nBarK[8];   // 29HB: barreras completas (todas / las de subir texturas) y subidas de textura
 }
 #endif

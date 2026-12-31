@@ -9,6 +9,7 @@
 #include "repdib.h"   // 30EY
 #include "kobj.h"
 #include "tapados.h"   // 30DJ
+#include "agua.h"   // 30GL
 #include "relojr.h"
 #ifdef __aarch64__
 #include <arm_neon.h>
@@ -17,6 +18,7 @@
 // 30CB: ordenes de la GPU sin trabajo de sobra (OBLIVION_ORDENRAPIDA=0: como antes, para comparar). g_cteEscritas: trozos de 16 registros de
 // las constantes de vertices [0] y de pixeles [1] escritos por el juego desde el ultimo dibujo que los miro (todo en el hilo de la GPU)
 extern const bool g_rapido; extern uint64_t g_cteEscritas[2];
+extern bool g_gk30;   // 30GK (repdib.cpp)
 const bool g_rapido = [] { const char* e = std::getenv("OBLIVION_ORDENRAPIDA"); return !(e && std::atoi(e) == 0); }();
 uint64_t g_cteEscritas[2] = {~0ull, ~0ull};
 
@@ -192,14 +194,17 @@ uint32_t Hash32(const std::vector<uint32_t>& v) { uint32_t h = 2166136261u; for 
 #define CAP(...) do { if (g_swaps == g_capFrame && g_capLines < g_capMaxLines) { g_capLines++; std::fprintf(stderr, __VA_ARGS__); } } while (0)
 uint32_t g_pmLines = 0;
 std::atomic<uint32_t> g_waitTimeouts{0};
+std::chrono::steady_clock::time_point g_loteT0; bool g_enLote = false;   // 30GS: el lote en curso (g_ringBusyMs no lo lleva hasta acabar)
 double g_ringBusyMs = 0;   // tiempo del hilo de la GPU procesando el anillo (el resto espera al juego)
 uint32_t g_ibAddr[4], g_ibLen[4];
 static const bool g_traceC7 = std::getenv("OBLIVION_VBRACE") != nullptr; static uint32_t g_regSrc[0x400]; static uint64_t g_regStamp[0x400];   // 24BX: paquete que escribio cada constante de vertices
 static uint32_t g_ibStk[8][2]; static int g_ibDepthNow = 0;   // 24BX: pila de buferes indirectos en curso
 std::atomic<uint32_t> g_ibN{0};
-char g_recent[64][120];
+struct GRec { const char* f; uint32_t a[3]; };   // 30FE: se formatea al volcar, no en cada paquete
+GRec g_recent[64];
 std::atomic<uint32_t> g_recentN{0};
-#define GREC(...) do { uint32_t _i = g_recentN.fetch_add(1) % 64; std::snprintf(g_recent[_i], sizeof g_recent[_i], __VA_ARGS__); } while (0)
+inline void GRecPon(const char* f, uint32_t a = 0, uint32_t b = 0, uint32_t c = 0) { g_recent[g_recentN.fetch_add(1) % 64] = {f, {a, b, c}}; }   // solo enteros, y formato literal
+#define GREC(...) GRecPon(__VA_ARGS__)
 uint32_t g_trCount[128];
 #define GTR(op, lim, ...) do { if (g_trace && g_trCount[op]++ < (lim)) std::fprintf(stderr, __VA_ARGS__); } while (0)
 
@@ -373,6 +378,22 @@ void CaptureDraw(uint32_t op, uint32_t count, uint32_t d)
 // Ejecuta un paquete que empieza en `p` (dwords restantes `left`). Devuelve los dwords consumidos.
 // 30EY: orden de repdib.cpp. Si es "repite", se cambian los registros y sombreadores y se dibuja; los registros se devuelven al llegar
 // cualquier paquete que no sea otra orden (RepdibRestaura en Packet)
+// 30GK (medida): OBLIVION_NSDIB=1 da los ns por dibujo del hilo de la GPU (SoftDraw y repeticion); 2 = alterna GL30GK cada 120 fotogramas
+static const int kNsDib = [] { const char* e = std::getenv("OBLIVION_NSDIB"); return e ? std::atoi(e) : 0; }();
+static double g_nsT[2]; static long g_nsN[2];
+struct NsDib
+{
+    std::chrono::steady_clock::time_point t;
+    NsDib() { if (kNsDib) t = std::chrono::steady_clock::now(); }
+    ~NsDib() { if (kNsDib) { g_nsT[g_gk30] += std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t).count(); g_nsN[g_gk30]++; } }
+};
+static void NsDibFotograma()
+{
+    static uint32_t f = 0; if (++f % 120) return;
+    if (f % 960 == 0) std::fprintf(stderr, "[nsdib] con 30GK %.0f ns por dibujo (%ld), sin %.0f (%ld)\n", g_nsN[1] ? g_nsT[1] / g_nsN[1] : 0.0, g_nsN[1], g_nsN[0] ? g_nsT[0] / g_nsN[0] : 0.0, g_nsN[0]);
+    if (f % 960 == 0) g_nsT[0] = g_nsT[1] = 0, g_nsN[0] = g_nsN[1] = 0;
+    if (kNsDib == 2) g_gk30 = !g_gk30;
+}
 static void RepMarca()
 {
     const uint32_t v = g_regs[kRepReg];
@@ -380,12 +401,15 @@ static void RepMarca()
     if (!d) return;
     const uint32_t h0 = g_shaderHash[0], h1 = g_shaderHash[1];
     g_shader[0].swap(*d->vs); g_shader[1].swap(*d->ps); g_shaderHash[0] = d->hv; g_shaderHash[1] = d->hp;
+    const NsDib ns_;
     RepdibPon(g_regs);
     if ((g_regs[0x2208] & 7) != 6)
     {
         g_drawNo++;
         g_curIdxA.store(d->idx, std::memory_order_relaxed); g_curIdxN.store(d->nidx * 4, std::memory_order_relaxed);
+        if (g_aguaModo) AguaDibujo(g_regs, g_shader[1], g_shaderHash[1], g_shaderHash[0]);   // 30GL
         SoftDraw(g_regs, g_shader[0], g_shader[1], d->prim, d->nidx, d->autoIdx, d->idx, d->idx32, d->endian);
+        AguaDibujado();
         if (const uint32_t tg = g_regs[kTapReg]) { g_tapDiag[0]++; if (!g_tapHecho) { g_tapDiag[1]++; TapResultado(tg, 1u << 24); } g_tapHecho = false; }
     }
     g_shader[0].swap(*d->vs); g_shader[1].swap(*d->ps); g_shaderHash[0] = h0; g_shaderHash[1] = h1;
@@ -598,11 +622,15 @@ uint32_t Packet(uint32_t p, uint32_t left, int depth)
                 }
                 if ((g_regs[0x2208] & 7) == 6) {
                     if (g_repActivo) ::RepdibResuelve(g_regs);
+                    if (g_aguaModo) AguaResuelve(g_regs);   // 30GL
                     SoftResolve(g_regs); }
                 else { g_curIdxA.store(op == 0x22 ? D(2) : 0, std::memory_order_relaxed); g_curIdxN.store(nidx * 4, std::memory_order_relaxed);
                 struct T_ { RClk::time_point t = RClk::now(); ~T_() { g_drawMs += std::chrono::duration<double, std::milli>(RClk::now() - t).count(); } } t_;
+                const NsDib ns_;
+                if (g_aguaModo) AguaDibujo(g_regs, g_shader[1], g_shaderHash[1], g_shaderHash[0]);   // 30GL
                 SoftDraw(g_regs, g_shader[0], g_shader[1], prim, nidx, op == 0x36 || srcSel == 2,
                               op == 0x22 ? D(2) : 0, (flags >> 11) & 1, op == 0x22 ? D(3) >> 30 : 0); 
+                    AguaDibujado();
                     if (const uint32_t tg = g_regs[kTapReg]) { g_tapDiag[0]++; if (!g_tapHecho) { g_tapDiag[1]++; TapResultado(tg, 1u << 24); } g_tapHecho = false; }   // 30DJ: sin consulta cuenta como visible
                     if (g_repMira) ::RepdibDibujo(g_regs, g_shader, g_shaderHash, prim, nidx, op == 0x36 || srcSel == 2, op == 0x22 ? D(2) : 0, (flags >> 11) & 1, op == 0x22 ? D(3) >> 30 : 0);
                 }
@@ -705,16 +733,24 @@ uint32_t Packet(uint32_t p, uint32_t left, int depth)
                 // 29GU: OBLIVION_FPS=20..60 (ventana de configuracion). Con 30 y 20 el motor deko3d presenta cada 2 o 3 refrescos: ahi el
                 // periodo es un pelo mas largo que el de la pantalla, para que las imagenes no se acumulen en la cola.
                 static const int us = [] {
+                    if (std::getenv("OBLIVION_SINTOPE")) return 0;   // 30FC: para medir
                     const char* e = std::getenv("OBLIVION_FPS"); const int f = e ? std::atoi(e) : 60;
                     if (f < 20 || f >= 60) return 16667;
                     return f == 30 ? 33400 : f == 20 ? 50100 : 1000000 / f; }();
                 static auto next = std::chrono::steady_clock::now();
                 next += std::chrono::microseconds(us);
                 auto now = std::chrono::steady_clock::now();
-                if (next > now) std::this_thread::sleep_until(next); else next = now;
+                // 30GZ: tras una imagen lenta, las siguientes pueden ir mas deprisa hasta recuperar lo perdido (como mucho OBLIVION_RITMO_DEUDA
+                // fotogramas); antes la cuenta empezaba de cero, la cola de la pantalla no se rellenaba y cada pico era un refresco perdido.
+                // Solo a 60 con sincronia vertical: ahi quien pone el tope de verdad es la pantalla. 0 = como antes.
+                static const std::chrono::microseconds deuda = [] {
+                    const char* v = std::getenv("OBLIVION_DKVSYNC"); const char* e = std::getenv("OBLIVION_RITMO_DEUDA");
+                    return std::chrono::microseconds(us == 16667 && !(v && std::atoi(v) == 0) ? (e ? std::max(0, std::min(3, std::atoi(e))) : 2) * us : 0); }();
+                if (next > now) std::this_thread::sleep_until(next); else if (now - next > deuda) next = now - deuda;
             }
             PresentFrame(D(1));
             SoftFrameStart();
+            if (kNsDib) NsDibFotograma();
             if (g_trace && g_swaps < 10) std::fprintf(stderr, "[gpu] swap #%u\n", g_swaps);
             break;
         default:                                          // dibujo, estado, constantes, etc.: se ignoran
@@ -799,7 +835,7 @@ void* GpuThread(void*)
             if (wptr < dw)
             {
                 bool moved = false;
-                auto tb0 = std::chrono::steady_clock::now();
+                auto tb0 = std::chrono::steady_clock::now(); g_loteT0 = tb0; g_enLote = true;
                 while (g_rptr != wptr)
                 {
                     if (!GuestIsCommitted(g_ringBase + 4 * g_rptr)) { static int nl = 0; if (nl++ < 3) std::fprintf(stderr, "[gpu] el anillo ya no esta en memoria (el juego esta saliendo): no se lee\n"); g_rptr = wptr; break; }   // 29HX
@@ -859,6 +895,7 @@ void* GpuThread(void*)
                     }
                 }
                 if (moved) g_ringBusyMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tb0).count();
+                g_enLote = false;
                 if (moved) GpuCopyDrainRing();   // 29HS
                 if (moved && g_wbAddr)
                 {
@@ -911,6 +948,8 @@ void StartGpuThread()
 }
 }  // namespace
 double GpuRingBusyMsPub() { return g_ringBusyMs; }   // 29IB: para [tiron gl] (lo lee el mismo hilo de la GPU)
+void GpuDesMs(double& hilo, double& dibujos)   // 30GS: con el lote en curso (lo llama el hilo de la GPU)
+{ hilo = g_ringBusyMs + (g_enLote ? std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_loteT0).count() : 0); dibujos = g_drawMs; }
 
 // ---- Interfaz con kernel_vd.cpp --------------------------------------------------------------
 void GpuSetRing(uint32_t physBase, uint32_t sizeLog2)
@@ -953,7 +992,7 @@ void GpuDumpState()
 {
     std::fprintf(stderr, "[gpu] === VOLCADO === rptr=%u swaps=%u frame=%u\n", g_rptr, g_swaps, g_frame);
     uint32_t n = g_recentN.load();
-    for (uint32_t i = n > 40 ? n - 40 : 0; i < n; i++) std::fprintf(stderr, "[gpu] reciente: %s\n", g_recent[i % 64]);
+    for (uint32_t i = n > 40 ? n - 40 : 0; i < n; i++) { const GRec r = g_recent[i % 64]; char b[120] = ""; if (r.f) std::snprintf(b, sizeof b, r.f, r.a[0], r.a[1], r.a[2]); std::fprintf(stderr, "[gpu] reciente: %s\n", b); }
     std::fprintf(stderr, "[gpu] bloque de fences 03C10020:");
     for (int i = 0; i < 12; i++) std::fprintf(stderr, " %08X", GLoad32(0xA3C10020 + 4 * i));
     std::fprintf(stderr, "\n");

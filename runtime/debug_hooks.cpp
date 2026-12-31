@@ -1,9 +1,12 @@
+#include "guest.h"
+#include "escalon.h"   // 30FC
 #include <cstring>
 #include <atomic>
 #include <ctime>
 // Ganchos de diagnóstico: sustituyen (por ser débiles las originales) funciones del juego
 // para registrar lo que ocurre sin tocar el código recompilado.
 #include "pide.h"
+#include "adelanta.h"   // 30FT
 #include "guest.h"
 #ifdef NOX_FASES
 #include "relojr.h"
@@ -221,6 +224,7 @@ static void DumpGuestThreads(const char* tag)
     }
 }
 void DumpGuestThreadsPub(const char* tag) { std::lock_guard<std::mutex> g(g_wdMutex); DumpGuestThreads(tag); }
+// 30FH (solo tortura, PC): con 8 s sin fotogramas, pila del anfitrion de TODOS los hilos y quien espera en que manejador
 static void StallDetectorStart()
 {
     const char* e = std::getenv("OBLIVION_STALLDET"); if (e && std::atoi(e) == 0) return;
@@ -407,7 +411,7 @@ void FenceReport()
 }
 // sub_8255CE38(heap, tamaño, ?, alineación) = reserva del asignador principal. Anota las grandes y las que tardan.
 PPC_FUNC(sub_8255CE38)
-{
+{ 
     uint32_t heap = ctx.r3.u32, size = ctx.r4.u32, r5 = ctx.r5.u32, r6 = ctx.r6.u32, lr = (uint32_t)ctx.lr;
     g_waitDev = heap; g_waitArg = size;
     static int grandes = 0;
@@ -500,7 +504,7 @@ static bool CaraCopiada(uint32_t a)
 extern "C" PPC_FUNC(__imp__sub_822B41F8); extern "C" PPC_FUNC(MenImp_822B41F8);
 PPC_EXTERN_FUNC(sub_828E34C8);
 PPC_FUNC(sub_822B41F8)
-{
+{ 
     uint32_t v0 = 0; const bool prev = t_caraSkip; t_caraSkip = false;
     if (CaraPend(v0))
     {
@@ -1039,13 +1043,14 @@ PPC_FUNC(sub_822AC4F0) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[22]++; sta
 PPC_FUNC_IMPL(__imp__sub_822ACAB0);
 PPC_FUNC(sub_822ACAB0) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[23]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ACAB0 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ACAB0(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822ACB20);
-PPC_FUNC(sub_822ACB20) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[24]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ACB20 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ACB20(ctx, base); }
+PPC_FUNC(sub_822ACB20) { ESC_TOCA("822ACB20"); if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[24]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822ACB20 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822ACB20(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822AD0F8);
 PPC_FUNC(sub_822AD0F8) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[25]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822AD0F8 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822AD0F8(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_822C2D18);
 PPC_FUNC(sub_822C2D18) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[26]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_822C2D18 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_822C2D18(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_8259F268);
-PPC_FUNC(sub_8259F268) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[27]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_8259F268 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); __imp__sub_8259F268(ctx, base); }
+static void Nodo8259F268(PPCContext& ctx, uint8_t* base);   // 30GC, mas abajo
+PPC_FUNC(sub_8259F268) { if (__builtin_expect(g_faceDiag, 0)) g_fgCnt[27]++; static std::atomic<int> n{0}; if (g_faceDiag && n++ < 2) std::fprintf(stderr, "[facegen] sub_8259F268 r3=%08X r4=%08X r5=%08X f1=%g desde %08X\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.f1.f64, (uint32_t)ctx.lr); Nodo8259F268(ctx, base); }
 PPC_FUNC_IMPL(__imp__sub_825A1628);
 // (sub_825A1628: ver 30EE)
 PPC_FUNC_IMPL(__imp__sub_825A12B8);
@@ -1468,7 +1473,7 @@ void OtraEsperaReport()
 // ---- 30AF: parametros del bufer de ordenes de Direct3D (sub_8255D7A8 = SetRingBufferParameters(dispositivo, parametros)) ----------
 // parametros: +0 Flags, +4 PrimarySize (0 = 32 KB), +8 pPrimary, +12 SecondarySize (0 = 2 MB), +16 pSecondary, +20 SegmentCount (0 = 32).
 // El juego pide 64 KB / 2 MB / 32 trozos (registro del PC). OJO: la espera de tipo 15 (sub_8255D210, ~5 % del hilo del juego en la
-// .135) NO es falta de sitio en este anillo: sale una vez por fotograma desde Present (sub_8255F5E0) y espera la valla del fotograma
+// consola) NO es falta de sitio en este anillo: sale una vez por fotograma desde Present (sub_8255F5E0) y espera la valla del fotograma
 // de hace dos (+14040/+14044 alternando): es el limite de Direct3D de 2 fotogramas en cola. Agrandar el anillo no la cambia.
 // OBLIVION_ANILLO_MB=n pone el secundario a n MB si el juego no da su propia memoria (prueba; 0 = como lo pida el juego).
 extern "C" PPC_FUNC(__imp__sub_8255D7A8);
@@ -1494,7 +1499,7 @@ PPC_FUNC(sub_8255D7A8)
     __imp__sub_8255D7A8(ctx, base);
 }
 PPC_FUNC(sub_82569A20)
-{
+{ ESC_TOCA("82569A20");
     if (t_otraEspera && t_lkArm && t_bofDev) g_otraArmada++;   // (la 29HJ y anteriores respondian "hecho" aqui)
     extern std::atomic<long> g_bofPreUs, g_bofChecks, g_bofAtajo; extern thread_local std::chrono::steady_clock::time_point t_bofT0; extern thread_local bool t_inBof;
     if (t_inBof && !t_otraEspera)
@@ -1786,7 +1791,7 @@ static inline void LlamaMarco(PPCContext& ctx, uint8_t* base, uint32_t fn, uint3
     GStore32(r1 - marco, r1); ctx.r1.u32 = r1 - marco; PPC_CALL_INDIRECT_FUNC(fn); ctx.r1.u32 = r1; ctx.lr = lr;
 }
 PPC_FUNC(sub_825A1628)
-{
+{ 
     if (!kAtajos || !g_edOn) { __imp__sub_825A1628(ctx, base); return; }
     const uint32_t n = ctx.r3.u32, p = GLoad32(n + 260); uint8_t w[64];
     if (p)
@@ -1895,6 +1900,7 @@ PPC_FUNC(sub_82593360)
     if (kAtajos && vacia) { ctx.r3.u64 = 0; return; }
     __imp__sub_82593360(ctx, base);
 }
+#include "escalon_manos.h"
 // 30CD: sub_8278D790 (dibujante r3, piel r4, transformacion r5, r6 = traspuesta, r7 = filas por hueso, r8 = sin multiplicar por la raiz) =
 // matrices de los huesos de una malla con esqueleto para el shader, una vez por fotograma y malla. El original hace por hueso dos
 // sub_8229DDA0 con copias por la pila y escribe los numeros de uno en uno. Aqui igual, pero por filas. Si hay que reservar memoria (la
@@ -1909,11 +1915,22 @@ PPC_FUNC(sub_8278D790)
     const uint32_t fot = GLoad32(GLoad32(dib + 2060) + 60);
     if (GLoad32(piel + 24) == fot) return;
     const uint32_t datos = GLoad32(piel + 8), n = GLoad32(datos + 80), sal = GLoad32(piel + 32), raiz = GLoad32(piel + 40);
-    if (!kHuesos || !kAtajos || n > GLoad32(piel + 28) || filas != GLoad32(piel + 36) || (suelta && !raiz)) { __imp__sub_8278D790(ctx, base); return; }
+    if (!kHuesos || !kAtajos || n > GLoad32(piel + 28) || filas != GLoad32(piel + 36) || (suelta && !raiz))
+    {
+        if (HayManos() && n && EscMano(GLoad32(GLoad32(piel + 20)))) EscManosOriginal();   // 30FK: esta lee los huesos vivos
+        __imp__sub_8278D790(ctx, base); return;
+    }
     const bool tras = filas == 3 || (ctx.r6.u32 & 0xFF) != 0;
     const PPCContext antes = ctx;
     // raiz: transformacion del mundo * (piel * inversa de la raiz)
     ctx.r1.u64 = ctx.r1.u32 - 464; ctx.r3.u64 = piel; ctx.r4.u64 = ctx.r1.u32 + 208; const uint32_t tmp = ctx.r4.u32;
+    if (HayManos())
+        if (const uint8_t* rm = EscMano(GLoad32(piel + 16)))
+        {   // 30FK: 8278B798 solo lee +8 y +16 de la piel; se le da una de mentira cuyo nodo raiz tiene la copia en +352
+            const uint32_t falsa = ctx.r1.u32 + 288, mundoR = ctx.r1.u32 + 320;
+            GStore32(falsa + 8, GLoad32(piel + 8)); GStore32(falsa + 16, mundoR - 352); std::memcpy(base + GFOLD(mundoR), rm, 64);
+            ctx.r3.u64 = falsa;
+        }
     sub_8278B798(ctx, base); ctx.r1 = antes.r1;
     ctx.fpscr.disableFlushMode();
     const float hi = GuestF(base + 0x820B3F64ull, 0), lo = GuestF(base + 0x8203AC4Cull, 0), cero = GuestF(base + 0x82083468ull, 0);
@@ -1927,9 +1944,14 @@ PPC_FUNC(sub_8278D790)
     if (suelta) { const F4 k = F4Igual(R[3][3]); for (int i = 0; i < 3; i++) F4Pon3(pr + 16 * i, R[i] * k); F4Pon3(pr + 48, R[3]); }
     const TrLado LR = TrPrepara(R[0], R[1], R[2], R[3]);
     const uint32_t lista = GLoad32(piel + 20), bind = GLoad32(datos + 84); F4 org = F4Lee(base + 0x82A9662Cull); org[3] = 0;
+    static const uint8_t* hm[256];   // 30FQb: las copias de todos los huesos de una vez (30FT: solo el pintor, con HayManos)
+    const bool copias = HayManos() && n && n <= 256;
+    if (copias) EscManoHuesos(base, piel, lista, n, hm);
     for (uint32_t h = 0; h < n; h++)
     {
         const uint32_t hueso = GLoad32(lista + 4 * h); F4 T[4]; lee(hueso + 352, a); lee(bind + 96 * h, b);
+        if (h + 3 < n) { const uint32_t h3 = AdelLee(lista + 4 * h + 12); Adel(h3 + 352); Adel(h3 + 384); Adel(bind + 96 * (h + 3)); }   // 30FT
+        if (const uint8_t* m = copias ? hm[h] : HayManos() ? EscMano(hueso) : nullptr) for (int i = 0; i < 4; i++) a[i] = F4Lee(m + 16 * i);   // 30FK
         TrMul(TrPrepara(a[0], a[1], a[2], a[3]), b, cero, T);
         if (a[3][3] < hi && a[3][3] > lo) marca = true;
         if (!suelta) { F4 U[4]; TrMul(LR, T, cero, U); T[0] = U[0]; T[1] = U[1]; T[2] = U[2]; T[3] = U[3]; }
@@ -2031,7 +2053,8 @@ extern "C" PPC_FUNC(__imp__sub_825A3108);
 static std::atomic<long> g_atCuN{0};
 PPC_FUNC(sub_825A3108)
 {
-    if (!kAtajos || kAtajoVerif) { __imp__sub_825A3108(ctx, base); return; }
+    const bool mano = __builtin_expect(HayManos(), 0) && EscManoArbol(ctx.r4.u32);   // 30FL: arbol en primera persona, sin recorte
+    if ((!kAtajos && !mano) || kAtajoVerif) { __imp__sub_825A3108(ctx, base); return; }
     const uint32_t cu = ctx.r3.u32, ob = ctx.r4.u32;
     const uint32_t mask0 = GLoad32(cu + 140);
     auto vcall = [&]() {
@@ -2045,6 +2068,7 @@ PPC_FUNC(sub_825A3108)
         ctx.r1.u32 = r1; ctx.lr = lr;
     };
     if (mask0 == 0) { vcall(); return; }
+    if (mano) { GStore32(cu + 140, 0); vcall(); GStore32(cu + 140, mask0); return; }
     ctx.fpscr.disableFlushMode();
     const double ox = GuestF(base + ob, 264), oy = GuestF(base + ob, 268), oz = GuestF(base + ob, 272), rad = GuestF(base + ob, 276);
     int i = 0;
@@ -2082,18 +2106,73 @@ static inline void GuestCallFrame(PPCContext& ctx, uint8_t* base, uint32_t fn, u
 // primera se copia, las demas con NiBound::Merge). ~0,9 % del hilo del juego (sin contar los hijos). Mismas lecturas (el numero de
 // hijos y la tabla se releen en cada vuelta), comparaciones y llamadas que el original.
 PPC_EXTERN_FUNC(sub_821A97B0);
+// 30GC: la esfera de un nodo (+264, 16 bytes) es la union de las de sus hijos, y el original la rehace empezando por radio 0. Con el pintor
+// en marcha eso se ve (el nodo entero desaparece un fotograma): entonces se une aparte, en la pila del invitado, y se escribe al final.
+static inline bool EsferaAparte() { return __builtin_expect(g_escArboles && g_escActivo, 0) && EscProtege(); }
+static inline void UneHijo(PPCContext& ctx, uint8_t* base, uint32_t dest, uint32_t ch, double k0, uint32_t lr)
+{
+    const double cr = GuestF(base + ch, 276);
+    if (!(cr == k0)) // bne: distinto o NaN
+    {
+        const double nrad = GuestF(base + dest, 12);
+        if (nrad == k0) std::memcpy(base + dest, base + ch + 264, 16);
+        else { ctx.r3.u64 = dest; ctx.r4.u64 = ch + 264; ctx.lr = lr; sub_825ADBC0(ctx, base); }
+    }
+}
+// OBLIVION_ESCALON_ARBOLES=2: la union tambien como el original (en el nodo, desde radio 0) y se compara byte a byte
+static void EsferaComprueba(PPCContext& ctx, uint8_t* base, uint32_t node, uint32_t tmp, const uint8_t* antes, double k0)
+{
+    static std::atomic<long> n{0}, mal{0};
+    uint8_t mia[16]; std::memcpy(mia, base + tmp, 16); std::memcpy(base + node + 264, antes, 16);
+    { float f = (float)k0; uint32_t u; std::memcpy(&u, &f, 4); GStore32(node + 276, u); }
+    for (uint32_t i = 0; i < GLoad16(node + 522); i++) if (const uint32_t ch = GLoad32(GLoad32(node + 516) + 4 * i)) UneHijo(ctx, base, node + 264, ch, k0, 0x8259F240);
+    if (std::memcmp(mia, base + node + 264, 16) && mal++ < 20) std::fprintf(stderr, "[esfera] DISTINTA en el nodo %08X\n", node);
+    if (++n % 5000 == 0) std::fprintf(stderr, "[esfera] %ld comprobadas, %ld distintas\n", n.load(), mal.load());
+}
+// Los tres comparten el final: preparar la copia aparte, unir y escribir
+struct Esfera
+{
+    uint32_t node, dest, tmp; double k0; uint8_t antes[16];
+    Esfera(uint8_t* base, uint32_t node, uint32_t tmp) : node(node), tmp(tmp)
+    {
+        dest = EsferaAparte() ? tmp : node + 264;
+        k0 = GuestF(base + 0x82083468ull, 0);
+        std::memcpy(antes, base + node + 264, 16);
+        if (dest == tmp) std::memcpy(base + tmp, antes, 16);
+        float f = (float)k0; uint32_t u; std::memcpy(&u, &f, 4); GStore32(dest + 12, u);
+    }
+    void Fin(PPCContext& ctx, uint8_t* base)
+    {
+        if (dest != tmp) return;
+        if (g_escArboles == 2) EsferaComprueba(ctx, base, node, tmp, antes, k0);
+        std::memcpy(base + node + 264, base + tmp, 16);
+    }
+};
+// sub_8259EC30(nodo r3) = la union hacia arriba (sin actualizar a los hijos). Solo la version aparte; si no, el original
+extern "C" PPC_FUNC(__imp__sub_8259EC30);
+PPC_FUNC(sub_8259EC30)
+{
+    if (!EsferaAparte()) { __imp__sub_8259EC30(ctx, base); return; }
+    const uint32_t node = ctx.r3.u32, r1 = ctx.r1.u32, nr1 = r1 - 128; const uint64_t lr = ctx.lr;
+    GStore32(nr1, r1); ctx.r1.u32 = nr1;
+    ctx.fpscr.disableFlushMode();
+    Esfera e(base, node, nr1 + 80);
+    for (uint32_t i = 0; i < GLoad16(node + 522); i++) if (const uint32_t ch = GLoad32(GLoad32(node + 516) + 4 * i)) UneHijo(ctx, base, e.dest, ch, e.k0, 0x8259ECD8);
+    e.Fin(ctx, base);
+    ctx.r1.u32 = r1; ctx.lr = lr;
+}
 extern "C" PPC_FUNC(__imp__sub_8259F148);
 PPC_FUNC(sub_8259F148)
-{
-    if (!kAtajos || kAtajoVerif) { __imp__sub_8259F148(ctx, base); return; }
+{ 
+    if ((!kAtajos || kAtajoVerif) && !EsferaAparte()) { __imp__sub_8259F148(ctx, base); return; }
     const uint32_t node = ctx.r3.u32; const double ft = ctx.f1.f64; const uint64_t r5in = ctx.r5.u64;
     const uint32_t r1 = ctx.r1.u32, nr1 = r1 - 144; const uint64_t lr = ctx.lr;
     GStore32(nr1, r1); ctx.r1.u32 = nr1;
     if (r5in & 0xFF) { ctx.r5.u64 = 1; ctx.lr = 0x8259F17C; sub_821A97B0(ctx, base); }
     ctx.r3.u64 = node; ctx.lr = 0x8259F190;
     PPC_CALL_INDIRECT_FUNC(GLoad32(GLoad32(node) + 116));
-    const float k0f = GuestF(base + 0x82083468ull, 0); const double k0 = k0f;
-    { float f = (float)k0; uint32_t u; std::memcpy(&u, &f, 4); GStore32(node + 276, u); }
+    ctx.fpscr.disableFlushMode();
+    Esfera e(base, node, nr1 + 96);
     for (uint32_t i = 0; i < GLoad16(node + 522); i++)
     {
         const uint32_t ch = GLoad32(GLoad32(node + 516) + 4 * i);
@@ -2101,14 +2180,39 @@ PPC_FUNC(sub_8259F148)
         if (!ch) continue;
         ctx.r3.u64 = ch; ctx.r5.u64 = r5in; ctx.f1.f64 = ft; ctx.lr = 0x8259F1DC;
         PPC_CALL_INDIRECT_FUNC(GLoad32(GLoad32(ch) + 96));
-        const double cr = GuestF(base + ch, 276);
-        if (!(cr == k0)) // bne: distinto o NaN
-        {
-            const double nrad = GuestF(base + node, 276);
-            if (nrad == k0) std::memcpy(base + node + 264, base + ch + 264, 16);
-            else { ctx.r3.u64 = node + 264; ctx.r4.u64 = ch + 264; ctx.lr = 0x8259F240; sub_825ADBC0(ctx, base); }
-        }
+        ctx.fpscr.disableFlushMode();
+        UneHijo(ctx, base, e.dest, ch, e.k0, 0x8259F240);
     }
+    e.Fin(ctx, base);
+    ctx.r1.u32 = r1; ctx.lr = lr;
+}
+// 30GC: sub_8259F268 = NiNode::UpdateSelectedDownwardPass. Como 8259F148 pero solo actualiza los hijos marcados (+256 & 2); los
+// controladores y los datos del mundo, segun las marcas del nodo (8 y 4). Solo se usa la version nativa con el pintor en marcha.
+static void Nodo8259F268(PPCContext& ctx, uint8_t* base)
+{
+    if (!EsferaAparte()) { __imp__sub_8259F268(ctx, base); return; }
+    const uint32_t node = ctx.r3.u32; const double ft = ctx.f1.f64;
+    const uint32_t r1 = ctx.r1.u32, nr1 = r1 - 144; const uint64_t lr = ctx.lr;
+    GStore32(nr1, r1); ctx.r1.u32 = nr1;
+    ctx.r5.u64 = (GLoad16(node + 256) & 8) != 0; ctx.f1.f64 = ft; ctx.r3.u64 = node; ctx.lr = 0x8259F2AC; sub_821A97B0(ctx, base);
+    if (GLoad16(node + 256) & 4) { ctx.r3.u64 = node; const uint32_t vt = GLoad32(node); ctx.r4.u64 = GLoad32(vt + 116); ctx.r5.u64 = vt; ctx.lr = 0x8259F2E4; PPC_CALL_INDIRECT_FUNC(ctx.r4.u32); }
+    ctx.fpscr.disableFlushMode();
+    Esfera e(base, node, nr1 + 96);
+    for (uint32_t i = 0; i < GLoad16(node + 522); i++)
+    {
+        const uint32_t ch = GLoad32(GLoad32(node + 516) + 4 * i);
+        if (!ch) continue;
+        const uint32_t fl = GLoad16(ch + 256);
+        if (fl & 2)
+        {
+            const bool sel = (fl & 0x10) != 0; const uint32_t vt = GLoad32(ch);
+            ctx.r3.u64 = ch; ctx.r4.u64 = vt; ctx.r5.u64 = sel; ctx.f1.f64 = ft; ctx.lr = 0x8259F380;
+            PPC_CALL_INDIRECT_FUNC(GLoad32(vt + (sel ? 104 : 100)));
+            ctx.fpscr.disableFlushMode();
+        }
+        UneHijo(ctx, base, e.dest, ch, e.k0, 0x8259F3E4);
+    }
+    e.Fin(ctx, base);
     ctx.r1.u32 = r1; ctx.lr = lr;
 }
 extern "C" PPC_FUNC(__imp__sub_825A60F8);

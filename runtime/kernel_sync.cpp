@@ -145,15 +145,18 @@ static void CsDiag(const char* what, uint32_t a, uint32_t lr)
     static std::atomic<int> n{0};
     if (lo && a >= lo && a < lo + 0x1000 && n++ < 200) std::fprintf(stderr, "[csdiag] %s %08X hilo=%u lr=%08X\n", what, a, CurrentThreadId(), lr);
 }
-// 30AG: caminos rapidos de las secciones criticas (perfil de la .135 con la 1.0.8+: Enter 0,9 % + CsLeave 0,8 % del hilo del juego).
+// 30AG: caminos rapidos de las secciones criticas (perfil de la consola con la 1.0.8+: Enter 0,9 % + CsLeave 0,8 % del hilo del juego).
 // La parte lenta va en funciones aparte (antes el camino rapido de Enter guardaba y restauraba 6 registros en cada llamada solo porque
 // el diagnostico estaba en la misma funcion) y se escribe directamente en g_base + cs, sin el plegado de alias 0xC0/0xE0 de
 // GLoad/GStore (3 instrucciones por acceso): CsLockCountPtr ya lo hacia asi; el duenio se copia tal cual (doble bswap = nada).
 static void __attribute__((noinline)) RtlEnterCsLento(PPCContext& ctx);
+thread_local std::atomic<uint32_t>* t_csEspera = nullptr;   // 30FF: el pintor del escalonado publica por que cerrojo espera
 static void __attribute__((noinline)) CsEnterEsperando(PPCContext& ctx)
 {
     const uint32_t cs = ctx.r3.u32;
-    WAIT_TAG(cs); CsEnter(cs, CsMe(ctx));
+    WAIT_TAG(cs);
+    if (__builtin_expect(t_csEspera != nullptr, 0)) { t_csEspera->store(cs); CsEnter(cs, CsMe(ctx)); t_csEspera->store(0); return; }
+    CsEnter(cs, CsMe(ctx));
 }
 static void __attribute__((noinline)) CsLeaveConEspera(uint32_t cs) { CsLeave(cs); }
 GUEST_IMPORT(RtlEnterCriticalSection)

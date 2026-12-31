@@ -35,3 +35,6 @@ GUEST_IMPORT(KeTlsSetValue)
     t_tls[ctx.r3.u32] = ctx.r4.u32;
     ctx.r3.u64 = 1;
 }
+
+// 30FC: mapa KeTls del hilo actual (el pintor recibe una copia del del hilo del juego)
+std::unordered_map<uint32_t, uint32_t>& TlsMapa() { return t_tls; }

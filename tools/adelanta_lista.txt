@@ -1,0 +1,23 @@
+# 30FT: sitios donde adelantar (tools/adelanta.py). Perfil de Mariko con la LX4, partida 48 quieto. % = muestras de la lectura que se quiere cubrir.
+# 8242F918 (2,2 % del hilo del juego): lista {dato+0, siguiente+4}; se lee dato+8 y dato+88 -> objeto
+8242F918 8242F9DC "lwz r31,0(r30)" puntero {r31}+88 0 si {r31}!=0
+8242F918 8242F9E0 "mr r30,r10" puntero {r30} 8,88 si {r30}!=0
+# 8231C6A0 (0,40 % juego): lista {dato+0, siguiente+4}; dato+4 -> objeto+8
+8231C6A0 8231C9DC "lwz r25,4(r25)" cadena {r25} 4 8 si {r25}!=0
+# 8259EC30 (0,31 % juego): hijos en +516, cuenta en +522; hijo+276 (4 por delante; r29 = indice, r30 = 4*indice)
+8259EC30 8259EC64 "lwz r11,516(r31)" puntero {r11}+{r30}+16 276 si ({r29}+4<PPC_LOAD_U16((uint32_t){r31}+522))
+# 82368C60 (1,22 % juego): no es un bucle; el objeto sale de 8236AD78 una llamada virtual antes de leer objeto+40
+8236AD78 8236ADA8 "mr r30,r3" campo {r30} 40
+8236AD78 8236ADC0 "mr r29,r3" campo {r29} 40
+# 8277F660 (0,21 + 0,20 % pintor): r30 = pase (+0 geo, +12 luces); r31 = propiedad devuelta por 82594C70, se lee +552 tras una llamada
+8277F660 8277F694 "lwz r3,0(r30)" puntero {r30}+12 0
+8277F660 8277F69C "mr r31,r3" campo {r31} 552
+# 827839D8 (0,33+0,31+0,17 % pintor): lista de pases {siguiente+0, pase+8}
+827839D8 82783B00 "lwz r21,24(r30)" campo {r21} 0
+827839D8 8278480C "lwz r28,0(r11)" puntero {r27}+8 0 si {r27}!=0
+# 82792840 (0,18 % pintor): objeto+520 -> propiedad, +52
+82792840 82792854 "lwz r31,520(r29)" puntero {r31}+52 0
+# 82847080 (0,16 % pintor): r3+648 se lee ~1000 instrucciones despues
+82847080 828470A8 "mr r17,r3" campo {r17} 648
+# 821D09F8: vector en r28+16 recorrido hacia atras; el objeto de cada elemento lo mira 822C5660 (0,73 % pintor, tabla virtual)
+821D09F8 821D0A24 "lwz r11,16(r28)" puntero {r11}+4*({r30}-2) 0 si {r30}>=2

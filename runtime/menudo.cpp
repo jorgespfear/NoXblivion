@@ -11,6 +11,9 @@
 //    entradas encendidas al principio: casi siempre ya lo estan y basta con mirar).
 // OBLIVION_MENUDO: 0 original, 1 normal, 2 comprobar 30EG, 30EH y 30EL contra el original (linea [menudo]).
 #include "guest.h"
+#include "escalon.h"   // 30FC
+#include "adelanta.h"   // 30FT
+#include "guest.h"
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -20,6 +23,7 @@
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #endif
+#define PZ(x)
 bool g_menudoOn = true;
 extern "C" PPC_FUNC(__imp__sub_82499088);
 extern "C" PPC_FUNC(__imp__sub_82499138);
@@ -163,20 +167,29 @@ PPC_FUNC(sub_82555368) { if (!kMen || !g_menudoOn) __imp__sub_82555368(ctx, base
 PPC_FUNC(sub_825554B0) { if (!kMen || !g_menudoOn) __imp__sub_825554B0(ctx, base); else Ctes<376, 24>(ctx, base, __imp__sub_825554B0, 4); }
 #endif
 PPC_FUNC(sub_8214C6B8)
-{
+{ 
     Sueltas& s = t_su;
-    if (!s.cab || !kMen || !g_menudoOn || s.ep != g_epoca.load(std::memory_order_relaxed)) { __imp__sub_8214C6B8(ctx, base); return; }
+    if (!s.cab || !kMen || !g_menudoOn || s.ep != g_epoca.load(std::memory_order_relaxed)) { __imp__sub_8214C6B8(ctx, base); PZ(PzSacada(ctx.r3.u32);) return; }
     const uint32_t p = s.cab; s.cab = PPC_LOAD_U32(p); s.n--;
+    Adel(s.cab);   // 30FT: la siguiente pieza se lee al sacarla
     PPC_STORE_U32(p + 8, 0); PPC_STORE_U32(p, 0); PPC_STORE_U32(p + 4, 0); ctx.r3.u64 = p;
+    PZ(PzSacada(p);)
 }
+static void DevuelvePieza(PPCContext& ctx, uint8_t* base);
 PPC_FUNC(sub_8214C748)
+{   // 30FF: la pieza no vuelve a la lista con el pintor ocupado
+    PZ(PzDevuelta(ctx.r4.u32);)   // 30FJ: cuenta como devuelta tambien la aplazada, ahora
+    if (__builtin_expect(g_escActivo, 0) && EscAplaza(ctx, DevuelvePieza)) return;
+    DevuelvePieza(ctx, base);
+}
+static void DevuelvePieza(PPCContext& ctx, uint8_t* base)
 {
     Sueltas& s = t_su; const uint32_t ep = g_epoca.load(std::memory_order_relaxed);
     if (s.ep != ep) { s.cab = s.n = 0; s.ep = ep; }
     if (!kMen || !g_menudoOn || s.n >= 16384) { __imp__sub_8214C748(ctx, base); return; }
     const uint32_t p = ctx.r4.u32; PPC_STORE_U32(p + 4, 0); PPC_STORE_U32(p, s.cab); s.cab = p; s.n++;
 }
-PPC_FUNC(sub_825C9E00) { g_epoca++; __imp__sub_825C9E00(ctx, base); }
+PPC_FUNC(sub_825C9E00) { EscVacia(ctx, base); g_epoca++; PZ(PzOlvida();) __imp__sub_825C9E00(ctx, base); }
 extern "C" PPC_FUNC(__imp__sub_822B41F8);
 PPC_EXTERN_FUNC(sub_822B4178);
 extern "C" PPC_FUNC(MenImp_822B41F8)   // (la llama debug_hooks.cpp)
