@@ -1,3 +1,3 @@
-version=1.5
-es=Última versión de 2026, ¡feliz Navidad! Cerca de 60 fps en más sitios, dos núcleos para el juego y once opciones avanzadas nuevas.
-en=Last 2026 version, merry Christmas! Close to 60 fps in more places, two cores for the game and eleven new advanced options.
+version=1.5.1
+es=Arregla las luces que parpadeaban en las paredes de algunos interiores. Mantiene todas las mejoras de la 1.5.
+en=Fixes the lights that flickered on the walls inside some buildings. Keeps all the improvements of 1.5.

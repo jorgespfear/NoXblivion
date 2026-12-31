@@ -35,12 +35,19 @@ namespace
 const uint32_t kRev = [] { const char* e = std::getenv("OBLIVION_REPDIB_REV"); const int n = e ? std::atoi(e) : 16; return (uint32_t)(n < 1 ? 1 : n > 240 ? 240 : n); }();
 constexpr uint32_t kPase = 0x82AFC554u, kNum = 0x82AFC538u, kTabla = 0x82B00DF0u, kLuz = 0x82AFFF88u, kCamW = 0x82A9662Cu, kRend = 0x82A96628u;
 
+// 30HG: el pase de luz lleva hasta 7 luces (1 direccional y 6 puntuales, c9-c22) y solo se guardaban 4: la 5a-7a quedaban con las del
+// ultimo dibujo original y a la pared le faltaba la luz de la vela. OBLIVION_REPDIB_LUCES=4: como antes.
+constexpr uint32_t kMaxLuz = 8;
+const uint32_t kLuces = [] { const char* e = std::getenv("OBLIVION_REPDIB_LUCES"); const int n = e ? std::atoi(e) : (int)kMaxLuz; return (uint32_t)(n < 4 ? 4 : n > (int)kMaxLuz ? (int)kMaxLuz : n); }();
+// palabra de la clave con el puntero a la luz i (las 4 primeras en 51..54; las demas, al final)
+inline int PalLuz(uint32_t i) { return i < 4 ? 51 + (int)i : 73 + (int)i - 4; }
+static_assert(73 + kMaxLuz - 4 <= 80, "la clave no tiene sitio para tantas luces");
 uint32_t g_ids = 0;
 struct M4 { float m[4][4]; };
 struct Pred   // lo que calcula el hilo del juego para un dibujo
 {
     uint32_t k = 0, frame = 0, luz = 0; uint8_t fase = 0, revision = 0, cambio = 0, nueva = 0;   // cambio: que grupo de la clave
-    float mvp[16], ojo[4], lpos[4][4], lcol[4][4], amb[4], cubo[16], sombra[16], mundo[16], tras[16], alfa[4], emit[4], niebla[4], nieblaCol[4];
+    float mvp[16], ojo[4], lpos[kMaxLuz][4], lcol[kMaxLuz][4], amb[4], cubo[16], sombra[16], mundo[16], tras[16], alfa[4], emit[4], niebla[4], nieblaCol[4];
     uint8_t emit4 = 0, hayNiebla = 0; uint32_t geo = 0, num = 0, vt = 0, f46 = 0;
 };
 struct Ent   // lo guardado por clave (hilo del juego)
@@ -116,7 +123,7 @@ void Punto(const M4& A, const float* p, float* o)
 }
 const char* const kGrupo[] = {"", "transformacion", "shader/propiedades/malla", "contenido de propiedades o malla", "pase", "luces (punteros)", "nueva", "material, propiedades o texturas"};
 
-// clave corta: palabras leidas en bruto. [0..15] transformacion, 16-18 geo+520/524/528, 19-26 *(geo+520), 27-42 *(geo+524), 43-50 pase, 51-54 luces
+// clave corta: palabras leidas en bruto. [0..15] transformacion, 16-18 geo+520/524/528, 19-26 *(geo+520), 27-42 *(geo+524), 43-50 pase, 51-54 y 73-76 luces
 void LeeClave(uint32_t geo, uint32_t P, uint32_t* w)
 {
     std::memset(w, 0, 80 * 4);
@@ -128,8 +135,8 @@ void LeeClave(uint32_t geo, uint32_t P, uint32_t* w)
     const uint32_t pase = L32(kPase);
     if (Vale(pase)) for (int i = 0; i < 3; i++) w[43 + i] = L32(pase + 4 * i);   // +0 geometria, +4 enum, +8 cuantas luces
     w[45] &= 0xFF000000u;   // +9..11 es relleno
-    const uint32_t arr = Vale(pase) ? L32(pase + 12) : 0, n = std::min<uint32_t>(w[45] >> 24, 4);   // +12 = punteros a las luces
-    if (Vale(arr)) for (uint32_t i = 0; i < n; i++) w[51 + i] = L32(arr + 4 * i);
+    const uint32_t arr = Vale(pase) ? L32(pase + 12) : 0, n = std::min<uint32_t>(w[45] >> 24, kLuces);   // +12 = punteros a las luces
+    if (Vale(arr)) for (uint32_t i = 0; i < n; i++) w[PalLuz(i)] = L32(arr + 4 * i);
     // 30EY 1C: estado de propiedades del objeto en curso (renderer+12): alfa, niebla, material, propiedad del shader
     w[55] = P;
     if (!Vale(P)) return;
@@ -220,7 +227,7 @@ void Predice(PPCContext& ctx, uint8_t* base, uint32_t geo, Ent& e, Pred& p)
     if (pasada - 258u <= 6u) for (int k = 0; k < 3; k++) p.ojo[k] = luz[k] - cam[k];
     else Punto(e.A, luz, p.ojo);
     p.ojo[3] = 1.0f;
-    const int nLuz = std::max(1, (int)std::min<uint32_t>(w[45] >> 24, 4));
+    const int nLuz = std::max(1, (int)std::min<uint32_t>(w[45] >> 24, kLuces));
     for (int i = 0; i < nLuz; i++)   // tabla de luces del pase: color en +144+32i, posicion o direccion en +160+32i
     {
         simde_mm_storeu_ps(p.lcol[i], V4(kTabla + 144 + 32 * i));
@@ -286,7 +293,7 @@ Que Nombre(const Pred& p, uint32_t vs, uint32_t ps, bool esPs, int r)
         if (r == 1 && (ps == 0xB6840F41u || ps == 0x19375058u || ps == 0xD8C9421Du || ps == 0x03144133u || ps == 0xB333A7C3u || ps == 0x96A44DC9u || ps == 0x60A1087Eu || ps == 0xBB08B9F8u || ps == 0x0A8C6D83u)) return {1, p.ojo, "EyePosition"};
         if (r == 3) return {1, p.alfa, "MatAlpha"};
         if (r == 4 && p.emit4) return {1, p.emit, "MatEmit"};
-        if (r >= 9 && r < 17) return (r - 9) & 1 ? Que{1, p.lpos[(r - 9) / 2], "LightData.pos"} : Que{1, p.lcol[(r - 9) / 2], "LightData.color"};
+        if (r >= 9 && r < 9 + 2 * (int)kLuces) return (r - 9) & 1 ? Que{1, p.lpos[(r - 9) / 2], "LightData.pos"} : Que{1, p.lcol[(r - 9) / 2], "LightData.color"};
     }
     return {0, nullptr, "pc"};
 }
@@ -385,6 +392,11 @@ PPC_FUNC(sub_8278EFF8)
     if (f != j.frame) Fotograma(ctx, base, dev, f);
     const uint32_t num = L32(kNum);
     if (!EsFamilia(num & 0xFFFFFFFFu) || Dinamica(geo)) { Original(ctx, base); return; }
+    if (kLuces > 4)
+    {   // 30HG: mas luces de las que caben en la ficha: original
+        const uint32_t pase = L32(kPase);
+        if (Vale(pase) && (L32(pase + 8) >> 24) > kLuces) { Original(ctx, base); return; }
+    }
     Ent* pe = BuscaDibujo(geo, num, RepdibCam(), f);
     if (!pe) { Original(ctx, base); return; }
     Ent& e = *pe; const uint32_t idx = (uint32_t)(pe - g_ents);
@@ -579,7 +591,7 @@ void Captura(const uint32_t* regs, const std::vector<uint32_t>* sh, const uint32
     const Orden& o = *g_cur; Ficha& f = g_fichas[o.ficha];
     const bool misma = f.seq && f.vs == hash[0] && f.ps == hash[1] && f.tex == g_visto.tex && f.nVb == g_visto.nVb && !std::memcmp(f.vb, g_visto.vb, 4 * (size_t)g_visto.nVb);
     f.seq = o.seq; f.vs = hash[0]; f.ps = hash[1]; f.prim = prim; f.nidx = nidx; f.autoIdx = autoIdx; f.idx = idx; f.idx32 = idx32; f.endian = endian;
-    float c6[2]; std::memcpy(c6, &regs[0x4400 + 24], 8); f.nl = (uint32_t)std::min(4, std::max(1, (int)(c6[0] + c6[1])));
+    float c6[2]; std::memcpy(c6, &regs[0x4400 + 24], 8); f.nl = (uint32_t)std::min((int)kLuces, std::max(1, (int)(c6[0] + c6[1])));
     if (!misma)
     {
         for (int t = 0; t < 2; t++) { auto& c = g_codigo[t][hash[t]]; if (c.empty()) c = sh[t]; }
@@ -612,14 +624,14 @@ void Termina()
 }
 }
 void RepdibResuelve(const uint32_t* regs) { g_copias.insert(regs[0x2319] & 0x1FFFF000u); }
-void RepdibMascaraPS(const void* prog, const std::string& src)   // literales uC[N] y, por cada uC[(N+a0)], N..N+7 (hasta 4 luces)
+void RepdibMascaraPS(const void* prog, const std::string& src)   // literales uC[N] y, por cada uC[(N+a0)], N..N+2*kLuces-1
 {
     std::vector<uint64_t> m(4, 0); size_t p = 0;
     while ((p = src.find("uC[", p)) != std::string::npos)
     {
         p += 3; const bool rel = src[p] == '('; const int n = std::atoi(src.c_str() + p + (rel ? 1 : 0));
         if (!rel && !std::isdigit((unsigned char)src[p])) return;
-        for (int i = n; i < n + (rel ? 8 : 1) && i < 256; i++) m[i >> 6] |= 1ull << (i & 63);
+        for (int i = n; i < n + (rel ? 2 * (int)kLuces : 1) && i < 256; i++) m[i >> 6] |= 1ull << (i & 63);
     }
     g_mascPS[prog] = m;
 }

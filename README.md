@@ -1,6 +1,6 @@
 <p align="center"><img src="switch/icono/icono_1024.png" width="256" alt="NoXblivion"></p>
 
-# NoXblivion 1.5
+# NoXblivion 1.5.1
 
 **[English](#english) · [Castellano](#castellano)**
 
@@ -152,6 +152,7 @@ The result is `work/switch/oblivion.nro`. `build_uam_switch.sh` also needs `meso
 ## Status
 
 - Playable in everything tested so far (the whole game has not been completed): character creation, interiors, cities, exteriors, combat, saving and loading.
+- **1.5.1** fixes the lights that flickered on the walls inside some buildings (caused by *Repeat identical draws*, in every version since 1.4; the option can stay on).
 - **1.5 compared with 1.4.1:**
 
   | Place (same console, saves and settings) | 1.4.1 | 1.5 |
@@ -170,7 +171,7 @@ The result is `work/switch/oblivion.nro`. `build_uam_switch.sh` also needs `meso
 
   Curious fact: in that same street, 1.4 with everything at *Maximum quality* (37 fps) is still smoother than 1.3.1 was with its lightest preset (31–32 fps).
 - **Performance in earlier versions,** measured on a Switch with the GPU at 460 MHz (handheld), vsync on: in the Imperial City about 27–41 fps, usually at full resolution (1.0.9 needed 50–55 % at the same spot); interiors about 33–55 fps. Docked at 1080p with dynamic resolution, a crowded street (about 15 people) runs at about 30 fps with the stock CPU speed and about 35 at 1224 MHz (measured with 1.1 on a console with overclocked memory). In handheld at 1080p with dynamic resolution and stock speeds, one demanding street went from about 26 fps to about 31 in 1.1.1. In 1.2, outdoors at the same settings: a forest went from about 25 fps to about 31, and a field with tall grass from about 22 to about 32. It depends a lot on the place; the game's main CPU thread is usually the limit. With the "CPU speed" option at 1785 MHz a busy dungeon went from about 23 to about 35 fps (more heat, fan noise and battery use; the default stays at stock).
-- **Known issues:** lights can flicker on the walls inside some buildings (it will be fixed in a coming version; until then, turn off *Repeat identical draws*), the end of some short sounds can be lost, lip movement is not always right, there is a short pause (0.1–0.5 s) when entering new areas.
+- **Known issues:** the end of some short sounds can be lost, lip movement is not always right, there is a short pause (0.1–0.5 s) when entering new areas.
 - If it crashes, attach `SD:/oblivion/log.txt` to your report.
 
 ## Presets
@@ -424,6 +425,7 @@ bash tools/build_switch.sh work
 ## Estado
 
 - Jugable en todo lo probado (no se ha completado el juego entero): creación de personaje, interiores, ciudades, exteriores, combate, guardar y cargar.
+- **La 1.5.1** arregla las luces que parpadeaban en las paredes de algunos interiores (la causa era *Repetir dibujos iguales*, en todas las versiones desde la 1.4; la opción puede seguir activada).
 - **La 1.5 comparada con la 1.4.1:**
 
   | Sitio (misma consola, partidas y ajustes) | 1.4.1 | 1.5 |
@@ -442,7 +444,7 @@ bash tools/build_switch.sh work
 
   Dato curioso: en esa misma calle, la 1.4 con todo en *Máxima calidad* (37 fps) va más fluida que la 1.3.1 con su perfil más ligero (31–32 fps).
 - **Rendimiento en versiones anteriores,** medido en una Switch con la gráfica a 460 MHz (portátil) y sincronización vertical: en la Ciudad Imperial unos 27–41 fps, normalmente a resolución completa (la 1.0.9 necesitaba bajar al 50–55 % en el mismo punto); interiores unos 33–55 fps. En la base a 1080p con resolución dinámica, una calle llena (unas 15 personas) va a unos 30 fps con el procesador a su velocidad normal y a unos 35 a 1224 MHz (medido con la 1.1 en una consola con la memoria acelerada). En portátil a 1080p con resolución dinámica y velocidades normales, una calle exigente pasó de unos 26 fps a unos 31 en la 1.1.1. En la 1.2, en exteriores con los mismos ajustes: un bosque pasó de unos 25 fps a unos 31, y un prado de hierba alta de unos 22 a unos 32. Depende mucho del sitio; casi siempre limita el hilo principal del juego en el procesador. Con la opción «Procesador» a 1785 MHz, una mazmorra cargada pasó de unos 23 a unos 35 fps (más calor, ruido del ventilador y gasto de batería; de serie sigue en la velocidad normal).
-- **Fallos conocidos:** las luces pueden parpadear en las paredes de algunos interiores (se arreglará en una próxima versión; mientras tanto, desactiva *Repetir dibujos iguales*), se puede perder el final de algunos sonidos cortos, los labios no siempre van bien, hay una pausa corta (0,1–0,5 s) al entrar en zonas nuevas.
+- **Fallos conocidos:** se puede perder el final de algunos sonidos cortos, los labios no siempre van bien, hay una pausa corta (0,1–0,5 s) al entrar en zonas nuevas.
 - Si se cierra, adjunta `SD:/oblivion/log.txt` al informar.
 
 ## Perfiles
