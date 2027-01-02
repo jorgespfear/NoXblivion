@@ -88,7 +88,7 @@ FFLIBS=""
 if [ -f "$PORTLIBS/include/libavcodec/avcodec.h" ]; then
     PKGC="$PORTLIBS/bin/aarch64-none-elf-pkg-config"
     if [ -x "$PKGC" ]; then FFLIBS=$("$PKGC" --libs --static libavcodec libavutil 2>/dev/null || true); fi
-    [ -n "$FFLIBS" ] || FFLIBS="-lavcodec -lavutil"
+    [ -n "$FFLIBS" ] || FFLIBS="-lavcodec -lswresample -lavutil -ldav1d -lz"
     echo "   FFmpeg: $FFLIBS"
 else
     echo "   (sin switch-ffmpeg: el juego no tendra musica ni efectos; sudo dkp-pacman -S switch-ffmpeg)"

@@ -87,27 +87,27 @@ Launch it from the Homebrew Menu opened by **holding R while starting any game**
 The installer contains nothing from the game: it takes **your** `default.xex`, checks that it is the supported version, installs the tools it needs (asking first), builds the port and leaves a folder ready to copy to the SD card.
 
 **Windows 10/11**
-1. Once only: open PowerShell as administrator, run the command below, restart and open *Ubuntu* once to create your user.
+1. Download this project ([Code → Download ZIP](https://github.com/jorgespfear/NoXblivion/archive/refs/heads/main.zip)) and unzip it.
+2. Double-click **`NoXblivion-Installer.bat`** and choose your `default.xex` (or drag it, or the folder of the extracted disc, onto the file).
+3. Answer the questions at the beginning and leave it working. At the end it offers to copy everything to the SD card; you can also copy the contents of `SD_NoXblivion` to its root yourself.
 
-```powershell
-wsl --install -d Ubuntu
-```
+- There is nothing to prepare. If Windows does not have WSL (its Linux subsystem), the installer asks for permission to install it; if a restart is needed, it continues by itself afterwards.
+- It builds the port in its own small Linux, called *NoXblivion*, with no user or password to create. Other Linux systems you have in WSL are not touched.
+- To remove that Linux, run `NoXblivion-Installer.bat /uninstall`. Your `SD_NoXblivion` folder is kept.
+- It needs Windows 10 version 2004 or newer, 64-bit (not ARM), virtualization enabled in the BIOS and 15 GB free.
 
-2. Download this project ([Code → Download ZIP](https://github.com/jorgespfear/NoXblivion/archive/refs/heads/main.zip)) and unzip it.
-3. Drag your `default.xex` (or the folder of the extracted disc) onto **`NoXblivion-Installer.bat`**.
-4. Copy the contents of `SD_NoXblivion` to the root of the SD card.
-
-**Linux** (Debian/Ubuntu; on other systems install the tools yourself first)
+**Linux** (Debian/Ubuntu; on other systems install the other programs yourself first)
 
 ```bash
 ./install.sh /path/to/disc/default.xex
 ```
 
-- About 15 minutes on a 12-thread laptop, 4 GB of free disk and Internet for the first run. Later runs only redo what changed.
+- About 15 minutes on a 12-thread laptop and about 1.5 GB of downloads for the first run (on Linux, 4 GB of free disk). Later runs only redo what changed.
 - If `data` and `Data2` are next to `default.xex`, it offers to copy them too. `--help` lists the options.
 - If it finds the game data, it also compiles the game's pixel shaders on the PC (about 420, a few seconds) into `oblivion/cache/dksh`, the same files the console would make, so the first game does not have to compile them. Vertex shaders depend on what is drawn and are still compiled on the console the first time they appear.
 - Your saves, `config.txt` and settings on the SD card are not overwritten when updating.
-- Tested on Ubuntu 26.04 under WSL with the tools already installed; automatic installation of the tools on a clean system is untested.
+- If devkitPro's website refuses the download, the installer uses devkitPro's official image from Docker Hub instead (Docker is not needed). It carries an older compiler, so the port is built without the profile; in our test on the console, standing still in the city, it held the same 60 fps.
+- Tested from scratch on an empty Ubuntu 26.04 under WSL. Installing WSL itself and continuing after the restart have not been tested on a Windows without WSL yet: if something fails there, please open an issue.
 
 ## Updating
 
@@ -350,27 +350,27 @@ SD:/
 El instalador no lleva nada del juego: usa **tu** `default.xex`, comprueba que es la versión admitida, instala los programas que falten (preguntando antes), genera el port y deja una carpeta lista para copiar a la SD.
 
 **Windows 10/11**
-1. Solo la primera vez: abre PowerShell como administrador, ejecuta esta orden, reinicia y abre *Ubuntu* una vez para crear tu usuario.
+1. Descarga este proyecto ([Code → Download ZIP](https://github.com/jorgespfear/NoXblivion/archive/refs/heads/main.zip)) y descomprímelo.
+2. Haz doble clic en **`NoXblivion-Installer.bat`** y elige tu `default.xex` (o arrastra el fichero, o la carpeta del disco extraído, sobre el instalador).
+3. Responde a las preguntas del principio y déjalo trabajar. Al final ofrece copiarlo todo a la tarjeta SD; también puedes copiar tú el contenido de `SD_NoXblivion` a su raíz.
 
-```powershell
-wsl --install -d Ubuntu
-```
+- No hay que preparar nada. Si Windows no tiene WSL (su subsistema de Linux), el instalador pide permiso para instalarlo; si hace falta reiniciar, después sigue solo.
+- Genera el port en un Linux pequeño y propio, llamado *NoXblivion*, sin usuario ni contraseña que crear. No toca otros Linux que tengas en WSL.
+- Para quitar ese Linux, ejecuta `NoXblivion-Installer.bat /quitar`. La carpeta `SD_NoXblivion` se conserva.
+- Necesita Windows 10 versión 2004 o posterior, de 64 bits (no ARM), la virtualización activada en la BIOS y 15 GB libres.
 
-2. Descarga este proyecto ([Code → Download ZIP](https://github.com/jorgespfear/NoXblivion/archive/refs/heads/main.zip)) y descomprímelo.
-3. Arrastra tu `default.xex` (o la carpeta del disco extraído) sobre **`NoXblivion-Installer.bat`**.
-4. Copia el contenido de `SD_NoXblivion` a la raíz de la SD.
-
-**Linux** (Debian/Ubuntu; en otros sistemas instala antes los programas)
+**Linux** (Debian/Ubuntu; en otros sistemas instala antes los demás programas)
 
 ```bash
 ./install.sh /ruta/al/disco/default.xex
 ```
 
-- Unos 15 minutos en un portátil de 12 hilos, 4 GB libres e Internet la primera vez. Después solo rehace lo que cambie.
+- Unos 15 minutos en un portátil de 12 hilos y unos 1,5 GB de descargas la primera vez (en Linux, 4 GB libres). Después solo rehace lo que cambie.
 - Si `data` y `Data2` están junto a `default.xex`, ofrece copiarlas también. `--help` muestra las opciones.
 - Si encuentra los datos del juego, compila también en el PC los shaders de píxeles del juego (unos 420, en pocos segundos) en `oblivion/cache/dksh`: los mismos ficheros que haría la consola, así la primera partida no tiene que compilarlos. Los de vértices dependen de lo que se dibuja y la consola los sigue compilando la primera vez que aparecen.
 - Al actualizar no se pisan tus partidas, `config.txt` ni tus ajustes de la SD.
-- Probado en Ubuntu 26.04 con WSL y los programas ya instalados; la instalación automática de los programas en un sistema limpio está sin probar.
+- Si la web de devkitPro rechaza la descarga, el instalador usa la imagen oficial de devkitPro en Docker Hub (no hace falta Docker). Lleva un compilador anterior, así que el port se compila sin el perfil; en nuestra prueba en la consola, quieto en la ciudad, mantuvo los mismos 60 fps.
+- Probado desde cero en un Ubuntu 26.04 vacío con WSL. Instalar el propio WSL y seguir tras el reinicio aún no se ha probado en un Windows sin WSL: si algo falla ahí, abre una incidencia.
 
 ## Actualizar
 

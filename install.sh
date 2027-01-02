@@ -51,7 +51,7 @@ export DEVKITPRO=${DEVKITPRO:-/opt/devkitpro}
 [ -d "$HOME/local/root/usr/bin" ] && BUSCA="$HOME/local/root/usr/bin:$PATH" || BUSCA=$PATH
 falta=""
 hay() { PATH="$BUSCA" command -v "$1" >/dev/null 2>&1; }
-for c in git:git cmake:cmake ninja:ninja-build clang++:clang python3:python3 c++:build-essential meson:meson bison:bison flex:flex m4:m4 xz:xz-utils curl:curl; do hay "${c%%:*}" || falta="$falta ${c##*:}"; done
+for c in git:git cmake:cmake ninja:ninja-build clang++:clang python3:python3 c++:build-essential meson:meson bison:bison flex:flex m4:m4 xz:xz-utils curl:curl pkg-config:pkg-config; do hay "${c%%:*}" || falta="$falta ${c##*:}"; done
 PYTHONPATH="$HOME/local/root/usr/lib/python3/dist-packages" python3 -c 'import mako' 2>/dev/null || falta="$falta python3-mako"
 if [ -n "$falta" ]; then
   echo "     missing:$falta"
@@ -59,24 +59,64 @@ if [ -n "$falta" ]; then
   pregunta "     Install them now (asks for your password)?" || mal "they are required"
   sudo apt-get update && sudo apt-get install -y $falta
 fi
-dkp=""
-[ -x "$DEVKITPRO/devkitA64/bin/aarch64-none-elf-g++" ] && [ -f "$DEVKITPRO/libnx/lib/libnx.a" ] || dkp="$dkp switch-dev"
-[ -f "$DEVKITPRO/libnx/lib/libdeko3d.a" ] || dkp="$dkp deko3d"
-[ -f "$DEVKITPRO/portlibs/switch/lib/libEGL.a" ] || dkp="$dkp switch-mesa"
-[ -f "$DEVKITPRO/portlibs/switch/lib/libSDL2.a" ] || dkp="$dkp switch-sdl2"
-[ -f "$DEVKITPRO/portlibs/switch/lib/libavcodec.a" ] || dkp="$dkp switch-ffmpeg"
-[ -x "$DEVKITPRO/tools/bin/uam" ] || dkp="$dkp uam"   # para dejar hechos en el PC los shaders de la cache de la SD
+DEVKITPRO=${DEVKITPRO%/}
+faltan_dkp() {
+  dkp=""
+  [ -x "$DEVKITPRO/devkitA64/bin/aarch64-none-elf-g++" ] && [ -f "$DEVKITPRO/libnx/lib/libnx.a" ] || dkp="$dkp switch-dev"
+  [ -f "$DEVKITPRO/libnx/lib/libdeko3d.a" ] || dkp="$dkp deko3d"
+  [ -f "$DEVKITPRO/portlibs/switch/lib/libEGL.a" ] || dkp="$dkp switch-mesa"
+  [ -f "$DEVKITPRO/portlibs/switch/lib/libSDL2.a" ] || dkp="$dkp switch-sdl2"
+  [ -f "$DEVKITPRO/portlibs/switch/lib/libavcodec.a" ] || dkp="$dkp switch-ffmpeg"
+  [ -x "$DEVKITPRO/tools/bin/uam" ] || dkp="$dkp uam"   # para dejar hechos en el PC los shaders de la cache de la SD
+}
+mtab() { [ -e /etc/mtab ] || sudo ln -s /proc/self/mounts /etc/mtab; }
+# la via oficial (apt.devkitpro.org y dkp-pacman); 1 si algo falla
+dkp_oficial() {
+  command -v apt-get >/dev/null || return 1
+  local t l=/etc/apt/sources.list.d/devkitpro.list habia=0
+  [ -e "$l" ] && habia=1
+  t=$(mktemp -d)
+  curl -fsSL -o "$t/install-devkitpro-pacman" https://apt.devkitpro.org/install-devkitpro-pacman 2>/dev/null || return 1
+  head -1 "$t/install-devkitpro-pacman" | grep -q '^#!' || return 1
+  mtab
+  sudo bash "$t/install-devkitpro-pacman" && command -v dkp-pacman >/dev/null && sudo dkp-pacman -Sy --needed --noconfirm $dkp && return 0
+  [ "$habia" = 1 ] || [ ! -e "$l" ] || sudo rm -f "$l"   # una fuente a medias romperia apt-get update
+  return 1
+}
+# sin su web: la imagen oficial devkitpro/devkita64 (tools/dkp_image.py). Nunca pisa nada que ya haya en DEVKITPRO
+dkp_imagen() {
+  # vale si no existe, esta vacia o solo tiene el gestor de paquetes (sin SDK); cualquier otra cosa no se toca
+  if [ -e "$DEVKITPRO" ] && { [ ! -d "$DEVKITPRO" ] || [ -n "$(ls -A "$DEVKITPRO" | grep -vx pacman)" ]; }; then
+    mal "$1, and $DEVKITPRO already exists and is not empty, so it is not overwritten.
+   Install these packages into it yourself:$dkp
+   or rename that folder and run this again"
+  fi
+  echo "     $1: using the official devkitPro container image instead (about 700 MB)"
+  local img="$BASE/devkitpro-image" tmp="$DEVKITPRO.nox-part" c
+  mkdir -p "$BASE"
+  python3 -I "$AQUI/tools/dkp_image.py" "$img" || mal "could not get devkitPro; check your Internet connection and run this again (the download resumes)"
+  sudo mkdir -p "$(dirname "$DEVKITPRO")"
+  sudo rm -rf "$tmp"                 # resto de una copia cortada
+  sudo mv "$img" "$tmp"
+  sudo chown -R root:root "$tmp"
+  if [ -d "$DEVKITPRO" ]; then
+    for c in "$tmp"/* "$tmp"/.nox-image; do [ -e "$DEVKITPRO/$(basename "$c")" ] || sudo mv "$c" "$DEVKITPRO/"; done
+    sudo rm -rf "$tmp"
+  else sudo mv "$tmp" "$DEVKITPRO"; fi
+}
+faltan_dkp
 if [ -n "$dkp" ]; then
   echo "     missing devkitPro or these packages:$dkp"
-  if ! command -v dkp-pacman >/dev/null; then
-    command -v apt-get >/dev/null || mal "install devkitPro: https://devkitpro.org/wiki/Getting_Started"
-    pregunta "     Install devkitPro from apt.devkitpro.org (asks for your password)?" || mal "devkitPro is required"
-    t=$(mktemp -d); curl -fsSL -A Mozilla/5.0 -o "$t/install-devkitpro-pacman" https://apt.devkitpro.org/install-devkitpro-pacman || mal "could not download devkitPro; install it by hand: https://devkitpro.org/wiki/Getting_Started"
-    head -1 "$t/install-devkitpro-pacman" | grep -q '^#!' || mal "the devkitPro download is not a script; install it by hand: https://devkitpro.org/wiki/Getting_Started"
-    sudo bash "$t/install-devkitpro-pacman"
-  else pregunta "     Install those packages (asks for your password)?" || mal "they are required"; fi
-  [ -e /etc/mtab ] || sudo ln -s /proc/self/mounts /etc/mtab
-  sudo dkp-pacman -Sy --needed --noconfirm $dkp
+  if command -v dkp-pacman >/dev/null; then
+    pregunta "     Install those packages (asks for your password)?" || mal "they are required"
+    mtab
+    sudo dkp-pacman -Sy --needed --noconfirm $dkp || dkp_imagen "dkp-pacman failed"
+  else
+    pregunta "     Install devkitPro (asks for your password)?" || mal "devkitPro is required"
+    dkp_oficial || dkp_imagen "devkitPro's own installer is not available"
+  fi
+  faltan_dkp
+  [ -z "$dkp" ] || mal "devkitPro is still missing:$dkp"
 fi
 echo "     everything installed"
 
@@ -88,9 +128,29 @@ libre=$(df -Pk "$BASE" | awk 'NR==2 {print int($4 / 1048576)}')
 SRC="$BASE/src"; W="$BASE/work"; LOG="$BASE/instalador.log"; mkdir -p "$SRC" "$W/switch"; : > "$LOG"
 for d in runtime tools config patches switch; do rm -rf "${SRC:?}/$d"; cp -r "$AQUI/$d" "$SRC/"; done
 mem=$(awk '/MemAvailable/ {print int($2 / 1048576)}' /proc/meminfo); n=$(nproc); m=$(( mem > 1 ? mem * 2 : 2 )); export JOBS=${JOBS:-$(( n < m ? n : m ))}
+# avisos cada NOX_LATIDO segundos (30; 0 = ninguno) mientras una orden larga sigue viva: sin ellos parece colgado
+CADA=${NOX_LATIDO:-30}; latido=""
+parar() { if [ -n "$latido" ]; then kill "$latido" 2>/dev/null || true; wait "$latido" 2>/dev/null || true; latido=""; fi; }
+trap parar EXIT   # tambien con Ctrl+C: en segundo plano no le llega la senal
+avisa() { # avisa <inicio> <total de ficheros, o vacio>
+  local fd n
+  exec {fd}<> <(:)   # tuberia que nunca da nada: read -t espera sin crear procesos que luego queden sueltos
+  while ! read -r -t "$CADA" -u "$fd"; do
+    kill -0 $$ 2>/dev/null || return 0
+    if [ -z "$2" ]; then echo "     ... $(( SECONDS - $1 )) s"
+    else
+      n=$(find "$W/switch" -maxdepth 2 \( -name 'ppc_recomp*.o' -o -name 'rt_*.o' \) -newer "$W/latido_marca" 2>/dev/null | wc -l) || true
+      echo "     $n of $2 files ($(( SECONDS - $1 )) s)"
+    fi
+  done
+}
 paso() { # paso <orden...>: al registro; si falla, ensena el final
-  local t0=$SECONDS
-  if ! "$@" >> "$LOG" 2>&1 < /dev/null; then echo; tail -n 15 "$LOG" | cut -c1-300; mal "failed: $* (full log: $LOG)"; fi
+  local t0=$SECONDS total="" bien=1
+  case "$*" in *build_switch.sh*) : > "$W/latido_marca"; total=$(ls "$W"/game_sw/ppc_out_opt/ppc_recomp*.cpp "$SRC"/runtime/*.cpp 2>/dev/null | wc -l) || true;; esac
+  if [ "$CADA" != 0 ]; then avisa "$t0" "$total" < /dev/null & latido=$!; fi
+  "$@" >> "$LOG" 2>&1 < /dev/null || bien=0
+  parar
+  if [ "$bien" = 0 ]; then echo; tail -n 15 "$LOG" | cut -c1-300; mal "failed: $* (full log: $LOG)"; fi
   echo "     ($(( SECONDS - t0 )) s)"
 }
 # carpetas de compilacion hechas en otra ruta (carpeta movida o renombrada): cmake y meson guardan la ruta y fallan; se rehacen
@@ -138,7 +198,7 @@ if [ -n "$D" ] && [ ! -d "$SD/oblivion/disco1" ]; then
   if [ "$DATOS" = 1 ] || { [ "$SI" = 0 ] && pregunta "     Also copy the game data (data and Data2, about 6 GB)?"; }; then
     nec=$(du -skc "$D"/[Dd]ata "$D"/[Dd]ata2 2>/dev/null | tail -1 | cut -f1); lib=$(df -Pk "$SD" | awk 'NR==2 {print $4}')
     [ "$lib" -gt "$nec" ] || mal "the data does not fit in $SD"
-    mkdir "$SD/oblivion/disco1.parte"
+    rm -rf "${SD:?}/oblivion/disco1.parte"; mkdir "$SD/oblivion/disco1.parte"   # una copia cortada no impide repetir
     for c in "$D"/*; do case "$(basename "$c" | tr A-Z a-z)" in data|data2) cp -r "$c" "$SD/oblivion/disco1.parte/";; esac; done
     find "$SD/oblivion/disco1.parte" -name '*:Zone.Identifier' -delete
     mv "$SD/oblivion/disco1.parte" "$SD/oblivion/disco1"
